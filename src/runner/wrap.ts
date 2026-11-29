@@ -75,25 +75,14 @@ function shaOf(file: string): string | null {
 }
 
 /**
- * Report-change detection, stat-first: size+mtime identify unchanged files
- * without re-reading them; sha256 runs only when the stat differs. Walking
- * the globs on EVERY attempt is deliberate — that is how newly created
- * report files are caught.
+ * Fingerprint report content as well as metadata. A runner can rewrite a
+ * same-size report while preserving its timestamp.
  */
-function snapshotReports(
-  cwd: string,
-  cfg: ResolvedConfig,
-  previous?: Map<string, FileStamp>,
-): Map<string, FileStamp> {
+function snapshotReports(cwd: string, cfg: ResolvedConfig): Map<string, FileStamp> {
   const snapshot = new Map<string, FileStamp>();
   for (const file of matchGlobs(cwd, cfg.reports)) {
     const stat = statOf(file);
     if (!stat) continue; // vanished between walk and stat
-    const prev = previous?.get(file);
-    if (prev && prev.size === stat.size && prev.mtimeMs === stat.mtimeMs && prev.sha !== null) {
-      snapshot.set(file, prev); // unchanged: reuse the hash, skip the read
-      continue;
-    }
     snapshot.set(file, { ...stat, sha: shaOf(file) });
   }
   return snapshot;
@@ -726,7 +715,7 @@ export async function runLive(
       }
       exitCodes.push(code);
 
-      const after = snapshotReports(cwd, cfg, snapshot);
+      const after = snapshotReports(cwd, cfg);
       const changedFiles: string[] = [];
       for (const [file, stamp] of after) {
         // Every attempt ingests exactly the files it WROTE — new, or

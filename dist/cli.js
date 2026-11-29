@@ -5909,16 +5909,11 @@ function shaOf(file) {
     return null;
   }
 }
-function snapshotReports(cwd, cfg, previous) {
+function snapshotReports(cwd, cfg) {
   const snapshot = /* @__PURE__ */ new Map();
   for (const file of matchGlobs(cwd, cfg.reports)) {
     const stat = statOf(file);
     if (!stat) continue;
-    const prev = previous?.get(file);
-    if (prev && prev.size === stat.size && prev.mtimeMs === stat.mtimeMs && prev.sha !== null) {
-      snapshot.set(file, prev);
-      continue;
-    }
     snapshot.set(file, { ...stat, sha: shaOf(file) });
   }
   return snapshot;
@@ -6337,7 +6332,7 @@ Runner.prototype.grep = function (pattern, invert) {
         );
       }
       exitCodes.push(code);
-      const after = snapshotReports(cwd, cfg, snapshot);
+      const after = snapshotReports(cwd, cfg);
       const changedFiles = [];
       for (const [file, stamp] of after) {
         const prev = snapshot.get(file);

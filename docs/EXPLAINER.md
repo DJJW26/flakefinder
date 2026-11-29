@@ -882,10 +882,9 @@ pass because it needs the *suite-wide* median context.
 `runLive(command, cfg, opts)` is the `flakefinder run` implementation. The
 full walk-through:
 
-1. **Snapshot** the report globs: walk once, record size+mtime per file, and
-   sha256 only for files that need it (stat-first — unchanged files skip the
-   hash on later attempts). This pre-run snapshot is what distinguishes
-   *stale* reports (from a previous job — ignored) from this run's output.
+1. **Snapshot the reports.** Record the size, modification time, and SHA-256
+   of each matching file before running the command and after each attempt.
+   This detects changed content even when a reporter preserves the timestamp.
 2. **Spawn attempt 1.** The command runs with `stdio: 'inherit'` so the user
    sees their own test output live, in color, unfiltered.
 3. **Re-snapshot and ingest.** Every attempt records newly created or changed

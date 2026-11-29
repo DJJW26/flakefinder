@@ -134,6 +134,34 @@ process.exit(1);`,
 });
 
 describe('report freshness uses mtime, not only content (QA RUN-13)', () => {
+  it('records changed bytes even when report size and mtime are unchanged', async () => {
+    const cwd = tmpCwd();
+    const fail = JEST_REPORT('failed');
+    const pass = JEST_REPORT('passed').padEnd(fail.length);
+    expect(Buffer.byteLength(pass)).toBe(Buffer.byteLength(fail));
+    const time = 1_700_000_000;
+    const file = path.join(cwd, 'out.json');
+    writeFileSync(file, pass);
+    utimesSync(file, time, time);
+    writeFileSync(
+      path.join(cwd, 'gen.js'),
+      `const fs = require('node:fs');
+const first = !fs.existsSync('counter');
+fs.writeFileSync('counter', '');
+fs.writeFileSync('out.json', first ? ${JSON.stringify(fail)} : ${JSON.stringify(pass)});
+fs.utimesSync('out.json', ${time}, ${time});
+process.exit(first ? 1 : 0);`,
+    );
+    quiet();
+    const result = await runLive(['node', 'gen.js'], cfg(), {
+      retries: 1,
+      cwd,
+      applyQuarantine: false,
+    });
+    expect(result.attempts.map((record) => record.results[0]?.status)).toEqual(['fail', 'pass']);
+    expect(result.verdicts[0]?.retryRescues).toBe(1);
+  });
+
   it('a byte-identical report rewritten by attempt 1 is recorded', async () => {
     const cwd = tmpCwd();
     writeFileSync(
