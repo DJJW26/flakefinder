@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.2.1
 
 - Reject conflicting report scopes before writing history. The GitHub Action
   finds nested reports from bare config includes and still honors glob exclusions.
