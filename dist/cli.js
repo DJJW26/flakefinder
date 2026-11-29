@@ -550,13 +550,25 @@ function recordBaseline(storeDir, runId, previous, file = baselinePath(storeDir)
   writeFileSync2(file, JSON.stringify(record), "utf8");
 }
 
+// src/engine/classification.ts
+var FLAKY_BY_CLASS = {
+  "flaky-confirmed": true,
+  "flaky-retry": true,
+  "flaky-suspected": true,
+  failing: false,
+  "new-failure": false,
+  passing: false,
+  skipped: false,
+  gone: false
+};
+function isFlakyVerdict(verdict) {
+  return FLAKY_BY_CLASS[verdict.classification];
+}
+
 // src/action/diff.ts
-var FLAKY = /* @__PURE__ */ new Set(["flaky-confirmed", "flaky-retry", "flaky-suspected"]);
 function computeNewFlakes(current, previous) {
-  const prevFlaky = new Set(
-    (previous ?? []).filter((v) => FLAKY.has(v.classification)).map((v) => v.testId)
-  );
-  return current.filter((v) => FLAKY.has(v.classification) && !prevFlaky.has(v.testId));
+  const prevFlaky = new Set((previous ?? []).filter((v) => isFlakyVerdict(v)).map((v) => v.testId));
+  return current.filter((v) => isFlakyVerdict(v) && !prevFlaky.has(v.testId));
 }
 
 // src/parsers/index.ts
@@ -981,15 +993,15 @@ ${output}`;
         durationMs: reported.durationMs
       };
       let message = reported.status === "pass" ? void 0 : messageFromOutputs(reported.outputs);
-      const isFlaky2 = failed.length > 0 && acc.runs.some((r) => r.status === "pass");
-      if (isFlaky2) {
+      const isFlaky = failed.length > 0 && acc.runs.some((r) => r.status === "pass");
+      if (isFlaky) {
         const note = `flaky: failed ${failed.length} of ${acc.runs.length} runs in this report`;
         message = message !== void 0 ? `${note}
 ${message}` : note;
       }
       if (message !== void 0) result.message = message;
       if (acc.runs.length > 1) result.attempts = runAttempts(acc.runs, result.status);
-      rows.push({ acc, result, dangling: false, flaky: isFlaky2 });
+      rows.push({ acc, result, dangling: false, flaky: isFlaky });
     }
     const hasChildren = /* @__PURE__ */ new Set();
     const hasFailingChild = /* @__PURE__ */ new Set();
@@ -3971,10 +3983,6 @@ function truncateCodePoints(s, max) {
 
 // src/report/markdown.ts
 var PR_COMMENT_MARKER = "<!-- flakefinder:report -->";
-var FLAKY_CLASSES = ["flaky-confirmed", "flaky-retry", "flaky-suspected"];
-function isFlaky(v) {
-  return FLAKY_CLASSES.includes(v.classification);
-}
 function escapeMarkdownInline(s) {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/[[\]]/g, "\\$&").replace(/@(?=[A-Za-z0-9_-])/g, "@\u200D").replace(/\|/g, "\\|");
 }
@@ -4021,7 +4029,7 @@ function table(rows) {
   return lines.join("\n");
 }
 function flakeRows(verdicts) {
-  return verdicts.filter(isFlaky).sort((a, b) => b.flakeScore - a.flakeScore).map((v) => ({ v, delta: "" }));
+  return verdicts.filter(isFlakyVerdict).sort((a, b) => b.flakeScore - a.flakeScore).map((v) => ({ v, delta: "" }));
 }
 function renderMarkdown(verdicts, opts) {
   const flaky = flakeRows(verdicts);
@@ -4061,9 +4069,9 @@ var PR_COMMENT_MAX_CHARS = 6e4;
 function buildPrComment(verdicts, previous, opts = {}) {
   const maxRows = opts.maxRows ?? PR_COMMENT_MAX_ROWS;
   const maxChars = opts.maxChars ?? PR_COMMENT_MAX_CHARS;
-  const prevFlaky = new Set((previous ?? []).filter(isFlaky).map((v) => v.testId));
+  const prevFlaky = new Set((previous ?? []).filter(isFlakyVerdict).map((v) => v.testId));
   const prevScore = new Map((previous ?? []).map((v) => [v.testId, v.flakeScore]));
-  const flaky = verdicts.filter(isFlaky).sort((a, b) => b.flakeScore - a.flakeScore);
+  const flaky = verdicts.filter(isFlakyVerdict).sort((a, b) => b.flakeScore - a.flakeScore);
   const newFlakes = flaky.filter((v) => !prevFlaky.has(v.testId));
   const failing = verdicts.filter(
     (v) => v.classification === "failing" || v.classification === "new-failure"
@@ -6395,7 +6403,7 @@ Runner.prototype.grep = function (pattern, invert) {
     return (v.classification === "failing" || v.classification === "new-failure") && (last === "fail" || last === "error");
   });
   let finalExitCode = deterministicFail || lastExit !== 0 ? 1 : 0;
-  if (cfg.failOnFlakes && (gated.some((v) => v.classification.startsWith("flaky-")) || suiteFlake)) {
+  if (cfg.failOnFlakes && (gated.some(isFlakyVerdict) || suiteFlake)) {
     finalExitCode = 1;
   }
   if (interrupted) finalExitCode = 130;
@@ -7220,7 +7228,7 @@ async function main(argv) {
     );
     printStoreWarnings(store);
     console.log(renderTerminal(verdicts, { color: false, flakesOnly: false }));
-    for (const v of verdicts.filter((x) => x.classification.startsWith("flaky-"))) {
+    for (const v of verdicts.filter(isFlakyVerdict)) {
       console.log(
         `::warning title=flakefinder::${ghEscape(escapeControlChars(`${redact(v.suite)} :: ${redact(v.name)} (${v.classification}, score ${v.flakeScore})`))}`
       );

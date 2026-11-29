@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { ingestReports, reportDiagnosticMessage } from '../application/ingest-reports.js';
 import { detectRunner } from '../config.js';
+import { isFlakyVerdict } from '../engine/classification.js';
 import { classifyAll } from '../engine/classify.js';
 import {
   ambiguousQuarantineName,
@@ -823,10 +824,7 @@ export async function runLive(
     );
   });
   let finalExitCode = deterministicFail || lastExit !== 0 ? 1 : 0;
-  if (
-    cfg.failOnFlakes &&
-    (gated.some((v) => v.classification.startsWith('flaky-')) || suiteFlake)
-  ) {
+  if (cfg.failOnFlakes && (gated.some(isFlakyVerdict) || suiteFlake)) {
     finalExitCode = 1;
   }
   if (interrupted) finalExitCode = 130; // an interrupt takes precedence over the flake gate

@@ -1,6 +1,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { loadConfig, resolveConfig } from '../config.js';
+import { isFlakyVerdict } from '../engine/classification.js';
 import { summarizeRuns } from '../engine/runs.js';
 import { validateReportScopes } from '../parsers/index.js';
 import { renderDashboard } from '../report/html.js';
@@ -159,7 +160,7 @@ export async function runAction(deps: ActionDeps): Promise<void> {
   if (useCache) await saveHistory(deps.cache, core, storeDir, saveKey);
 
   // 6. outputs + summary
-  const flakyCount = verdicts.filter((v) => v.classification.startsWith('flaky-')).length;
+  const flakyCount = verdicts.filter(isFlakyVerdict).length;
   const failingCount = verdicts.filter(
     (v) => v.classification === 'failing' || v.classification === 'new-failure',
   ).length;

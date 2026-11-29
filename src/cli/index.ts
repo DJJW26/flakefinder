@@ -24,6 +24,7 @@ import {
   TIMEOUT_MAX_SECONDS,
 } from '../config.js';
 import { runDoctor } from '../doctor.js';
+import { isFlakyVerdict } from '../engine/classification.js';
 import { classifyAll } from '../engine/classify.js';
 import { summarizeRuns } from '../engine/runs.js';
 import {
@@ -774,7 +775,7 @@ export async function main(argv: string[]): Promise<number> {
 
       console.log(renderTerminal(verdicts, { color: false, flakesOnly: false }));
 
-      for (const v of verdicts.filter((x) => x.classification.startsWith('flaky-'))) {
+      for (const v of verdicts.filter(isFlakyVerdict)) {
         console.log(
           `::warning title=flakefinder::${ghEscape(escapeControlChars(`${redact(v.suite)} :: ${redact(v.name)} (${v.classification}, score ${v.flakeScore})`))}`,
         );

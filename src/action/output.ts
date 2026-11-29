@@ -1,3 +1,4 @@
+import { isFlakyVerdict } from '../engine/classification.js';
 import { escapeControlChars, truncateCodePoints } from '../report/text.js';
 import type { TestVerdict } from '../types.js';
 import { redact } from '../util/redact.js';
@@ -20,7 +21,7 @@ function label(v: TestVerdict): string {
 /** Rows (without header) for the job-summary table: redacted and HTML-escaped. */
 export function summaryRows(verdicts: TestVerdict[], limit = 20): string[][] {
   return verdicts
-    .filter((v) => v.classification.startsWith('flaky-'))
+    .filter(isFlakyVerdict)
     .sort((a, b) => b.flakeScore - a.flakeScore)
     .slice(0, limit)
     .map((v) => [escapeHtml(label(v)), escapeHtml(v.classification), String(v.flakeScore)]);
@@ -38,7 +39,7 @@ export function jobSummaryHtml(
   failingCount: number,
   limit = 20,
 ): string {
-  const flakyTotal = verdicts.filter((v) => v.classification.startsWith('flaky-')).length;
+  const flakyTotal = verdicts.filter(isFlakyVerdict).length;
   const out = [
     '<h1>flakefinder</h1>',
     `<p><strong>${flakyTotal} flaky</strong> (${newFlakeCount} new) · ${failingCount} failing · ${verdicts.length} tracked</p>`,

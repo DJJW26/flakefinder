@@ -1,14 +1,9 @@
+import { isFlakyVerdict } from '../engine/classification.js';
 import type { TestVerdict } from '../types.js';
 import { redact } from '../util/redact.js';
 import { escapeControlChars, truncateCodePoints } from './text.js';
 
 export const PR_COMMENT_MARKER = '<!-- flakefinder:report -->';
-
-const FLAKY_CLASSES = ['flaky-confirmed', 'flaky-retry', 'flaky-suspected'] as const;
-
-function isFlaky(v: TestVerdict): boolean {
-  return (FLAKY_CLASSES as readonly string[]).includes(v.classification);
-}
 
 /**
  * Neutralise untrusted text (test names, suites — anyone who can open a PR
@@ -86,7 +81,7 @@ function table(rows: Array<{ v: TestVerdict; delta: string }>): string {
 
 function flakeRows(verdicts: TestVerdict[]): Array<{ v: TestVerdict; delta: string }> {
   return verdicts
-    .filter(isFlaky)
+    .filter(isFlakyVerdict)
     .sort((a, b) => b.flakeScore - a.flakeScore)
     .map((v) => ({ v, delta: '' }));
 }
@@ -166,9 +161,9 @@ export function buildPrComment(
 ): string {
   const maxRows = opts.maxRows ?? PR_COMMENT_MAX_ROWS;
   const maxChars = opts.maxChars ?? PR_COMMENT_MAX_CHARS;
-  const prevFlaky = new Set((previous ?? []).filter(isFlaky).map((v) => v.testId));
+  const prevFlaky = new Set((previous ?? []).filter(isFlakyVerdict).map((v) => v.testId));
   const prevScore = new Map((previous ?? []).map((v) => [v.testId, v.flakeScore]));
-  const flaky = verdicts.filter(isFlaky).sort((a, b) => b.flakeScore - a.flakeScore);
+  const flaky = verdicts.filter(isFlakyVerdict).sort((a, b) => b.flakeScore - a.flakeScore);
   const newFlakes = flaky.filter((v) => !prevFlaky.has(v.testId));
   const failing = verdicts.filter(
     (v) => v.classification === 'failing' || v.classification === 'new-failure',
