@@ -9,6 +9,7 @@ import path from 'node:path';
 import { discoverReportFiles } from './application/report-discovery.js';
 import { detectRunner, loadConfig, readConfigFile, resolveConfig } from './config.js';
 import { QuarantineManager } from './quarantine/manager.js';
+import { runnerCatalog } from './runner/catalog.js';
 import { HistoryStore } from './store/history-store.js';
 import type { QuarantineEntry, ResolvedConfig } from './types.js';
 
@@ -182,7 +183,7 @@ export function runDoctor(cwd: string, opts: DoctorOptions = {}): DoctorResult {
       });
       return { lines, ok };
     }
-    const unsupported = runner === 'go' || runner === 'generic';
+    const unsupported = runnerCatalog[runner].quarantine === 'none';
     lines.push({
       status: unsupported ? 'warn' : 'ok',
       message: `quarantine: ${entries.length} entr${entries.length === 1 ? 'y' : 'ies'}${unsupported ? ` — runner "${runner}" cannot auto-exclude them` : ''}`,

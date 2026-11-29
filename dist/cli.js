@@ -1,13 +1,69 @@
 #!/usr/bin/env node
 
 // src/cli/index.ts
-import { existsSync as existsSync8, mkdirSync as mkdirSync4, statSync as statSync6, writeFileSync as writeFileSync6 } from "fs";
-import path15 from "path";
+import { existsSync as existsSync9, mkdirSync as mkdirSync4, statSync as statSync7, writeFileSync as writeFileSync7 } from "fs";
+import path18 from "path";
 import { Command } from "commander";
 
-// src/config.ts
-import { existsSync, readFileSync, statSync } from "fs";
+// src/runner/catalog.ts
+import { readFileSync, statSync } from "fs";
 import path from "path";
+var generalHint = '  configure "reports" globs in flakefinder.config.json';
+var runnerCatalog = {
+  auto: { reports: [], hint: generalHint, quarantine: "none" },
+  pytest: {
+    reports: ["junit*.xml"],
+    hint: "  pytest: ensure reports are written, e.g. in pytest.ini:\n    [pytest]\n    addopts = --junitxml=junit.xml",
+    quarantine: "node-ids"
+  },
+  jest: {
+    reports: ["junit.xml", "test-results/junit*.xml"],
+    hint: "  jest: add the jest-junit reporter (npm i -D jest-junit), jest.config:\n    reporters: ['default', ['jest-junit', { outputDirectory: '.', outputName: 'junit.xml' }]]",
+    quarantine: "names"
+  },
+  mocha: {
+    reports: ["test-results/report.json", "mocha-report.json"],
+    hint: "  mocha: emit JSON reports:\n    mocha --reporter json --reporter-options output=test-results/report.json",
+    quarantine: "names"
+  },
+  go: {
+    reports: ["test-output.jsonl"],
+    hint: "  go: write the JSON stream to the expected file:\n    go test -json ./... > test-output.jsonl",
+    quarantine: "none"
+  },
+  generic: { reports: [], hint: generalHint, quarantine: "none" }
+};
+var RUNNER_NAMES = Object.keys(runnerCatalog);
+function detectRunner(cwd) {
+  const has = (f) => {
+    try {
+      statSync(path.join(cwd, f));
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  if (has("package.json")) {
+    try {
+      const pkg = JSON.parse(readFileSync(path.join(cwd, "package.json"), "utf8"));
+      const deps = { ...pkg.dependencies, ...pkg.devDependencies };
+      const scripts = JSON.stringify(pkg.scripts ?? {});
+      if (deps.jest || deps.vitest || /\b(jest|vitest)\b/.test(scripts)) return "jest";
+      if (deps.mocha || /\bmocha\b/.test(scripts)) return "mocha";
+    } catch {
+    }
+  }
+  if (has("pyproject.toml") || has("pytest.ini") || has("setup.py") || has("setup.cfg"))
+    return "pytest";
+  if (has(".mocharc.yml") || has(".mocharc.json") || has(".mocharc.js") || has(".mocharc.cjs"))
+    return "mocha";
+  if (has("go.mod")) return "go";
+  return "generic";
+}
+
+// src/config.ts
+import { existsSync, readFileSync as readFileSync2 } from "fs";
+import path2 from "path";
 var CONFIG_FILE_NAME = "flakefinder.config.json";
 function stripJsonComments(text2) {
   let out = "";
@@ -96,7 +152,6 @@ var KNOWN_KEYS = /* @__PURE__ */ new Set([
   "retryMode",
   "timeoutSeconds"
 ]);
-var VALID_RUNNERS = ["auto", "pytest", "jest", "mocha", "go", "generic"];
 function describe(v) {
   if (typeof v === "string") return `"${v}" (string)`;
   if (v === null) return "null";
@@ -156,12 +211,12 @@ function validateConfig(config) {
     problems.push(`quarantineFile: expected non-empty string, got ${describe(c.quarantineFile)}`);
   }
   if (c.runner !== void 0) {
-    if (typeof c.runner !== "string" || !VALID_RUNNERS.includes(c.runner)) {
-      const guess = VALID_RUNNERS.find(
+    if (typeof c.runner !== "string" || !RUNNER_NAMES.includes(c.runner)) {
+      const guess = RUNNER_NAMES.find(
         (r) => typeof c.runner === "string" && r.toLowerCase() === c.runner.toLowerCase()
       );
       problems.push(
-        `runner: expected one of ${VALID_RUNNERS.join("|")}, got ${describe(c.runner)}` + (guess ? ` (did you mean "${guess}"?)` : "")
+        `runner: expected one of ${RUNNER_NAMES.join("|")}, got ${describe(c.runner)}` + (guess ? ` (did you mean "${guess}"?)` : "")
       );
     }
   }
@@ -208,17 +263,17 @@ function anchorConfigPaths(config, configDir) {
   const out = { ...config };
   for (const key of ["storeDir", "quarantineFile"]) {
     const v = out[key];
-    if (typeof v === "string" && v.trim() !== "" && !path.isAbsolute(v)) {
-      out[key] = path.resolve(configDir, v);
+    if (typeof v === "string" && v.trim() !== "" && !path2.isAbsolute(v)) {
+      out[key] = path2.resolve(configDir, v);
     }
   }
   return out;
 }
 function readConfigFile(file) {
-  const abs = path.resolve(file);
+  const abs = path2.resolve(file);
   let raw;
   try {
-    raw = readFileSync(abs, "utf8");
+    raw = readFileSync2(abs, "utf8");
   } catch (err) {
     throw new Error(`cannot read config ${abs}: ${err.message}`);
   }
@@ -233,60 +288,34 @@ function readConfigFile(file) {
       `invalid config in ${abs}: config must be a JSON object, got ${describe(parsed)}`
     );
   }
-  return anchorConfigPaths(parsed, path.dirname(abs));
+  return anchorConfigPaths(parsed, path2.dirname(abs));
 }
 function loadConfig(cwd) {
-  let dir = path.resolve(cwd);
+  let dir = path2.resolve(cwd);
   for (let depth = 0; depth <= 3; depth++) {
-    const candidate = path.join(dir, CONFIG_FILE_NAME);
+    const candidate = path2.join(dir, CONFIG_FILE_NAME);
     if (existsSync(candidate)) {
       return { config: readConfigFile(candidate), path: candidate };
     }
-    const parent = path.dirname(dir);
+    const parent = path2.dirname(dir);
     if (parent === dir) break;
     dir = parent;
   }
   return { config: {}, path: null };
 }
-function detectRunner(cwd) {
-  const has = (f) => {
-    try {
-      statSync(path.join(cwd, f));
-      return true;
-    } catch {
-      return false;
-    }
-  };
-  if (has("package.json")) {
-    try {
-      const pkg = JSON.parse(readFileSync(path.join(cwd, "package.json"), "utf8"));
-      const deps = { ...pkg.dependencies, ...pkg.devDependencies };
-      const scripts = JSON.stringify(pkg.scripts ?? {});
-      if (deps.jest || deps.vitest || /\b(jest|vitest)\b/.test(scripts)) return "jest";
-      if (deps.mocha || /\bmocha\b/.test(scripts)) return "mocha";
-    } catch {
-    }
-  }
-  if (has("pyproject.toml") || has("pytest.ini") || has("setup.py") || has("setup.cfg"))
-    return "pytest";
-  if (has(".mocharc.yml") || has(".mocharc.json") || has(".mocharc.js") || has(".mocharc.cjs"))
-    return "mocha";
-  if (has("go.mod")) return "go";
-  return "generic";
-}
 
 // src/doctor.ts
 import { spawnSync } from "child_process";
 import { existsSync as existsSync4, statSync as statSync4 } from "fs";
-import path6 from "path";
+import path7 from "path";
 
 // src/application/report-discovery.ts
 import { realpathSync } from "fs";
-import path3 from "path";
+import path4 from "path";
 
 // src/util/glob.ts
 import { readdirSync } from "fs";
-import path2 from "path";
+import path3 from "path";
 var SKIP_DIRS = /* @__PURE__ */ new Set(["node_modules", ".git", "dist", "coverage"]);
 function globToRegExp(pattern, caseInsensitive) {
   const parts = pattern.split("/").filter((p) => p.length > 0);
@@ -339,9 +368,9 @@ function matchGlobs(cwd, patterns) {
       if (entry.isDirectory()) {
         const name = caseInsensitive ? entry.name.toLowerCase() : entry.name;
         if (entry.name.startsWith(".") || SKIP_DIRS.has(name)) continue;
-        walk3(path2.join(dir, entry.name), relPath);
+        walk3(path3.join(dir, entry.name), relPath);
       } else if (entry.isFile()) {
-        if (regexps.some((re) => re.test(relPath))) matches.add(path2.join(dir, entry.name));
+        if (regexps.some((re) => re.test(relPath))) matches.add(path3.join(dir, entry.name));
       }
     }
   };
@@ -355,7 +384,7 @@ function discoverReportFiles(cwd, patterns, explicit = []) {
   const seen = /* @__PURE__ */ new Set();
   const files = [];
   for (const file of explicit) {
-    const resolved = path3.resolve(cwd, file);
+    const resolved = path4.resolve(cwd, file);
     let identity = resolved;
     try {
       identity = realpathSync.native(resolved);
@@ -369,8 +398,8 @@ function discoverReportFiles(cwd, patterns, explicit = []) {
 }
 
 // src/quarantine/manager.ts
-import { existsSync as existsSync2, linkSync, readFileSync as readFileSync2, rmSync, statSync as statSync2, writeFileSync } from "fs";
-import path4 from "path";
+import { existsSync as existsSync2, linkSync, readFileSync as readFileSync3, rmSync, statSync as statSync2, writeFileSync } from "fs";
+import path5 from "path";
 
 // src/runner/adapters.ts
 function escapeRegExp(s) {
@@ -489,7 +518,7 @@ function removeQuietly(target) {
 }
 function removePartialLock(lockPath, token) {
   try {
-    const content = readFileSync2(lockPath, "utf8");
+    const content = readFileSync3(lockPath, "utf8");
     if (content !== "" && !token.startsWith(content)) return;
   } catch {
     return;
@@ -519,7 +548,7 @@ function tryCreateLock(lockPath) {
         throw fallbackErr;
       }
       try {
-        if (readFileSync2(lockPath, "utf8") !== token) return null;
+        if (readFileSync3(lockPath, "utf8") !== token) return null;
       } catch {
         return null;
       }
@@ -549,7 +578,7 @@ function lockState(lockPath) {
   let content;
   let mtimeMs;
   try {
-    content = readFileSync2(lockPath, "utf8");
+    content = readFileSync3(lockPath, "utf8");
     mtimeMs = statSync2(lockPath).mtimeMs;
   } catch (err) {
     const code = err.code;
@@ -566,7 +595,7 @@ function tryTakeBreaker(breakPath) {
     const token = tryCreateLock(breakPath);
     if (token !== null) return token;
     try {
-      const content = readFileSync2(breakPath, "utf8");
+      const content = readFileSync3(breakPath, "utf8");
       const age = Date.now() - statSync2(breakPath).mtimeMs;
       if (contentIsStale(content, age)) {
         if (!removeQuietly(breakPath)) return null;
@@ -586,7 +615,7 @@ function breakStaleLock(lockPath, observed) {
     let content;
     let mtimeMs;
     try {
-      content = readFileSync2(lockPath, "utf8");
+      content = readFileSync3(lockPath, "utf8");
       mtimeMs = statSync2(lockPath).mtimeMs;
     } catch {
       return false;
@@ -595,7 +624,7 @@ function breakStaleLock(lockPath, observed) {
     return removeQuietly(lockPath);
   } finally {
     try {
-      if (readFileSync2(breakPath, "utf8") === breakerToken) removeQuietly(breakPath);
+      if (readFileSync3(breakPath, "utf8") === breakerToken) removeQuietly(breakPath);
     } catch {
     }
   }
@@ -629,7 +658,7 @@ function withFileLock(target, fn) {
     return fn();
   } finally {
     try {
-      const current = readFileSync2(lockPath, "utf8");
+      const current = readFileSync3(lockPath, "utf8");
       const ours = current === token;
       if (ours) {
         rmSync(lockPath, { force: true });
@@ -649,7 +678,7 @@ var QuarantineManager = class {
   load() {
     if (!existsSync2(this.filePath)) return { ...EMPTY, entries: [] };
     try {
-      const parsed = JSON.parse(readFileSync2(this.filePath, "utf8"));
+      const parsed = JSON.parse(readFileSync3(this.filePath, "utf8"));
       if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
         throw new Error("expected a JSON object");
       }
@@ -748,11 +777,11 @@ var QuarantineManager = class {
 };
 var ROOT_MARKERS = ["pytest.ini", "pyproject.toml", "tox.ini", "setup.cfg", "setup.py", ".git"];
 function existsUpward(cwd, rel) {
-  let dir = path4.resolve(cwd);
+  let dir = path5.resolve(cwd);
   for (; ; ) {
-    if (existsSync2(path4.join(dir, rel))) return true;
-    const parent = path4.dirname(dir);
-    if (parent === dir || ROOT_MARKERS.some((m) => existsSync2(path4.join(dir, m)))) return false;
+    if (existsSync2(path5.join(dir, rel))) return true;
+    const parent = path5.dirname(dir);
+    if (parent === dir || ROOT_MARKERS.some((m) => existsSync2(path5.join(dir, m)))) return false;
     dir = parent;
   }
 }
@@ -833,7 +862,7 @@ def pytest_collection_modifyitems(config, items):
 `;
 function pytestExactDeselectEnv(nodeIds, pluginDir, env = process.env) {
   const plugins = (env.PYTEST_PLUGINS ?? "").split(",").map((p) => p.trim()).filter((p) => p !== "" && p !== PYTEST_EXACT_PLUGIN_MODULE);
-  const pythonPath = env.PYTHONPATH ? `${pluginDir}${path4.delimiter}${env.PYTHONPATH}` : pluginDir;
+  const pythonPath = env.PYTHONPATH ? `${pluginDir}${path5.delimiter}${env.PYTHONPATH}` : pluginDir;
   return {
     ...env,
     PYTEST_PLUGINS: [...plugins, PYTEST_EXACT_PLUGIN_MODULE].join(","),
@@ -856,16 +885,16 @@ import {
   linkSync as linkSync2,
   mkdirSync,
   openSync,
-  readFileSync as readFileSync3,
+  readFileSync as readFileSync4,
   readSync,
   rmSync as rmSync2,
   statSync as statSync3,
   writeFileSync as writeFileSync2
 } from "fs";
 import { hostname } from "os";
-import path5 from "path";
+import path6 from "path";
 function snapshotPath(storeDir) {
-  return path5.join(storeDir, "verdicts-snapshot.json");
+  return path6.join(storeDir, "verdicts-snapshot.json");
 }
 var STORE_FORMAT_VERSION = 1;
 var StoreBusyError = class extends Error {
@@ -924,7 +953,7 @@ function breakStaleLock2(lockPath, observed) {
     return false;
   }
   try {
-    const current = readFileSync3(lockPath, "utf8");
+    const current = readFileSync4(lockPath, "utf8");
     const age = lockAgeMs(lockPath, current);
     if (current !== observed || age === null || age <= LOCK_STALE_MS2) return false;
     rmSync2(lockPath);
@@ -964,7 +993,7 @@ function hasValidRunData(record) {
 var HistoryStore = class _HistoryStore {
   constructor(storeDir, onWarning) {
     this.onWarning = onWarning;
-    this.path = path5.join(storeDir, "history.jsonl");
+    this.path = path6.join(storeDir, "history.jsonl");
   }
   onWarning;
   path;
@@ -993,7 +1022,7 @@ var HistoryStore = class _HistoryStore {
     this.onWarning?.(message);
   }
   ensureStoreDir() {
-    mkdirSync(path5.dirname(this.path), { recursive: true });
+    mkdirSync(path6.dirname(this.path), { recursive: true });
   }
   ensureLoaded() {
     if (this.loaded) return;
@@ -1001,7 +1030,7 @@ var HistoryStore = class _HistoryStore {
     if (!existsSync3(this.path)) return;
     let raw;
     try {
-      raw = readFileSync3(this.path, "utf8");
+      raw = readFileSync4(this.path, "utf8");
     } catch (err) {
       const e = err;
       const code = e.code ?? "error";
@@ -1114,7 +1143,7 @@ var HistoryStore = class _HistoryStore {
       }
       let content;
       try {
-        content = readFileSync3(this.lockPath, "utf8");
+        content = readFileSync4(this.lockPath, "utf8");
       } catch (err) {
         const code = err.code;
         if (code === "ENOENT") continue;
@@ -1179,7 +1208,7 @@ var HistoryStore = class _HistoryStore {
     const token = this.lockToken;
     this.lockToken = null;
     try {
-      if (readFileSync3(this.lockPath, "utf8") === token) rmSync2(this.lockPath, { force: true });
+      if (readFileSync4(this.lockPath, "utf8") === token) rmSync2(this.lockPath, { force: true });
     } catch {
     }
   }
@@ -1247,7 +1276,7 @@ var HistoryStore = class _HistoryStore {
       return;
     }
     try {
-      const fresh = new _HistoryStore(path5.dirname(this.path), this.onWarning);
+      const fresh = new _HistoryStore(path6.dirname(this.path), this.onWarning);
       const source = fresh.runs();
       if (fresh.unreadable !== null) {
         if (this.loaded) {
@@ -1304,7 +1333,7 @@ function runDoctor(cwd, opts = {}) {
   const lines = [];
   let ok = true;
   let config;
-  const explicit = opts.configPath ? path6.resolve(cwd, opts.configPath) : null;
+  const explicit = opts.configPath ? path7.resolve(cwd, opts.configPath) : null;
   try {
     let configPath;
     if (explicit) {
@@ -1344,10 +1373,10 @@ function runDoctor(cwd, opts = {}) {
   } else {
     lines.push({
       status: "ok",
-      message: `reports: ${reportFiles.length} file(s) match (${reportFiles.slice(0, 3).map((f) => path6.basename(f)).join(", ")}${reportFiles.length > 3 ? ", \u2026" : ""})`
+      message: `reports: ${reportFiles.length} file(s) match (${reportFiles.slice(0, 3).map((f) => path7.basename(f)).join(", ")}${reportFiles.length > 3 ? ", \u2026" : ""})`
     });
   }
-  const store = new HistoryStore(path6.resolve(cwd, config.storeDir));
+  const store = new HistoryStore(path7.resolve(cwd, config.storeDir));
   if (existsSync4(store.path)) {
     try {
       const runs = store.runs().filter((record) => record.results.length > 0);
@@ -1416,7 +1445,7 @@ function runDoctor(cwd, opts = {}) {
   } catch {
     lines.push({ status: "warn", message: "git: could not check" });
   }
-  const qPath = path6.resolve(cwd, config.quarantineFile);
+  const qPath = path7.resolve(cwd, config.quarantineFile);
   if (existsSync4(qPath)) {
     let entries;
     try {
@@ -1430,7 +1459,7 @@ function runDoctor(cwd, opts = {}) {
       });
       return { lines, ok };
     }
-    const unsupported = runner === "go" || runner === "generic";
+    const unsupported = runnerCatalog[runner].quarantine === "none";
     lines.push({
       status: unsupported ? "warn" : "ok",
       message: `quarantine: ${entries.length} entr${entries.length === 1 ? "y" : "ies"}${unsupported ? ` \u2014 runner "${runner}" cannot auto-exclude them` : ""}`
@@ -3747,20 +3776,20 @@ function shouldColor(flag, stream, env = process.env) {
 
 // src/cli/commands/ci.ts
 import { randomUUID } from "crypto";
-import { existsSync as existsSync6, mkdirSync as mkdirSync3, readdirSync as readdirSync2, readFileSync as readFileSync6, rmSync as rmSync3, writeFileSync as writeFileSync4 } from "fs";
-import path11 from "path";
+import { existsSync as existsSync6, mkdirSync as mkdirSync3, readdirSync as readdirSync2, readFileSync as readFileSync7, rmSync as rmSync3, writeFileSync as writeFileSync4 } from "fs";
+import path12 from "path";
 
 // src/action/baseline.ts
 import { createHash as createHash2 } from "crypto";
-import { existsSync as existsSync5, mkdirSync as mkdirSync2, readFileSync as readFileSync4, writeFileSync as writeFileSync3 } from "fs";
-import path7 from "path";
+import { existsSync as existsSync5, mkdirSync as mkdirSync2, readFileSync as readFileSync5, writeFileSync as writeFileSync3 } from "fs";
+import path8 from "path";
 function baselinePath(storeDir) {
-  return path7.join(storeDir, "action-baseline.json");
+  return path8.join(storeDir, "action-baseline.json");
 }
 function readJson(file) {
   if (!existsSync5(file)) return null;
   try {
-    return { ok: true, value: JSON.parse(readFileSync4(file, "utf8")) };
+    return { ok: true, value: JSON.parse(readFileSync5(file, "utf8")) };
   } catch {
     return { ok: false };
   }
@@ -3798,7 +3827,7 @@ function resolveBaseline(storeDir, runId, file = baselinePath(storeDir)) {
 }
 function recordBaseline(storeDir, runId, previous, file = baselinePath(storeDir)) {
   if (runId === "") return;
-  mkdirSync2(path7.dirname(file), { recursive: true });
+  mkdirSync2(path8.dirname(file), { recursive: true });
   const record = { runId, previous };
   writeFileSync3(file, JSON.stringify(record), "utf8");
 }
@@ -3811,22 +3840,22 @@ function computeNewFlakes(current, previous) {
 
 // src/parsers/index.ts
 import { createHash as createHash4 } from "crypto";
-import path9 from "path";
+import path10 from "path";
 
 // src/util/test-id.ts
 import { createHash as createHash3 } from "crypto";
 import { realpathSync as realpathSync2 } from "fs";
-import path8 from "path";
+import path9 from "path";
 function testFileScope(file, cwd) {
   const normalized = file.replace(/\\/g, "/");
   const windows = /^(?:[a-z]:\/|\/\/)/i.test(normalized);
-  const paths = windows ? path8.win32 : path8.posix;
+  const paths = windows ? path9.win32 : path9.posix;
   const root = cwd?.replace(/\\/g, "/");
   const withinWorkspace = (relative) => relative !== "" && relative !== ".." && !relative.startsWith("../") && !paths.isAbsolute(relative);
   if (root && windows === /^(?:[a-z]:\/|\/\/)/i.test(root) && paths.isAbsolute(normalized)) {
     const relative = paths.relative(root, normalized).replace(/\\/g, "/");
     if (withinWorkspace(relative)) return relative;
-    if (paths === path8) {
+    if (paths === path9) {
       try {
         const parent = realpathSync2.native(paths.dirname(normalized));
         const physical = paths.join(parent, paths.basename(normalized));
@@ -5050,9 +5079,9 @@ var OUTCOMES = {
 };
 function junitAddress(nodeid) {
   const bracket = nodeid.indexOf("[");
-  const path16 = bracket === -1 ? nodeid : nodeid.slice(0, bracket);
+  const path19 = bracket === -1 ? nodeid : nodeid.slice(0, bracket);
   const params = bracket === -1 ? "" : nodeid.slice(bracket);
-  const names = path16.split("::");
+  const names = path19.split("::");
   names[0] = names[0].replace(/\//g, ".").replace(/\.py$/, "");
   names[names.length - 1] += params;
   return { classname: names.slice(0, -1).join("."), name: names[names.length - 1] };
@@ -5571,7 +5600,7 @@ function detectParser(content) {
   return null;
 }
 function reportScope(file, cwd, scopes) {
-  const relative = path9.relative(cwd, file);
+  const relative = path10.relative(cwd, file);
   const matching = new Set(
     Object.entries(scopes).filter(([glob]) => matchesReportGlob(relative, glob)).map(([, scope]) => scope)
   );
@@ -5645,7 +5674,7 @@ function unrecognizedReason(content) {
 }
 
 // src/util/read-text.ts
-import { readFileSync as readFileSync5 } from "fs";
+import { readFileSync as readFileSync6 } from "fs";
 import { gunzipSync } from "zlib";
 function decodeText(buf) {
   if (buf.length >= 2 && buf[0] === 31 && buf[1] === 139) {
@@ -5683,7 +5712,7 @@ function swap16(buf) {
   return out;
 }
 function readTextFile(file) {
-  return decodeText(readFileSync5(file));
+  return decodeText(readFileSync6(file));
 }
 
 // src/application/ingest-reports.ts
@@ -5839,10 +5868,10 @@ async function findOwnNote(call, headers, notesUrl, myId, warn) {
 
 // src/cli/context.ts
 import { spawnSync as spawnSync2 } from "child_process";
-import path10 from "path";
+import path11 from "path";
 function resolveCfg(g, overrides = {}) {
   if (g.config) {
-    return resolveConfig(readConfigFile(path10.resolve(g.cwd, g.config)), overrides);
+    return resolveConfig(readConfigFile(path11.resolve(g.cwd, g.config)), overrides);
   }
   const { config } = loadConfig(g.cwd);
   return resolveConfig(config, overrides);
@@ -5852,7 +5881,7 @@ function gitSha(cwd) {
   return r.status === 0 ? r.stdout.trim() : void 0;
 }
 function storeFor(g, cfg) {
-  return new HistoryStore(path10.resolve(g.cwd, cfg.storeDir));
+  return new HistoryStore(path11.resolve(g.cwd, cfg.storeDir));
 }
 function printStoreWarnings(store) {
   for (const w of store.warnings) console.warn(`flakefinder: ${w}`);
@@ -5878,7 +5907,7 @@ function readSnapshot(file) {
   if (!existsSync6(file)) return null;
   let parsed;
   try {
-    parsed = JSON.parse(readFileSync6(file, "utf8"));
+    parsed = JSON.parse(readFileSync7(file, "utf8"));
   } catch (err) {
     console.warn(
       `flakefinder: ignoring unreadable verdict snapshot ${file} (${err.message}) \u2014 no baseline this run, every current flake counts as new; it is rewritten below`
@@ -5897,7 +5926,7 @@ function readSnapshot(file) {
 }
 function pruneWorkflowBaselines(dir, maxRuns) {
   const baselines = readdirSync2(dir, { withFileTypes: true }).filter((entry) => entry.isFile() && /^\d+\.json$/.test(entry.name)).map((entry) => entry.name).sort((a, b) => b.length - a.length || b.localeCompare(a));
-  for (const name of baselines.slice(maxRuns)) rmSync3(path11.join(dir, name), { force: true });
+  for (const name of baselines.slice(maxRuns)) rmSync3(path12.join(dir, name), { force: true });
 }
 function ghEscape(s) {
   return s.replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
@@ -5953,19 +5982,19 @@ function registerCi(program, globals, setExitCode) {
         `::warning title=flakefinder::${ghEscape(escapeControlChars(`${redact(v.suite)} :: ${redact(v.name)} (${v.classification}, score ${v.flakeScore})`))}`
       );
     }
-    const reportPath = path11.resolve(g.cwd, "flakefinder-report.json");
+    const reportPath = path12.resolve(g.cwd, "flakefinder-report.json");
     writeFileSync4(reportPath, renderJson(verdicts, cfg), "utf8");
     console.log(`json report \u2192 ${reportPath}`);
-    const storeDir = path11.resolve(g.cwd, cfg.storeDir);
+    const storeDir = path12.resolve(g.cwd, cfg.storeDir);
     const snap = snapshotPath(storeDir);
     const workflowRunId = process.env.GITHUB_RUN_ID?.trim() ?? "";
-    const baselineDir = path11.join(storeDir, "ci-baselines");
-    const baselineFile = /^\d+$/.test(workflowRunId) ? path11.join(baselineDir, `${workflowRunId}.json`) : null;
+    const baselineDir = path12.join(storeDir, "ci-baselines");
+    const baselineFile = /^\d+$/.test(workflowRunId) ? path12.join(baselineDir, `${workflowRunId}.json`) : null;
     const baseline = baselineFile ? resolveBaseline(storeDir, workflowRunId, baselineFile) : null;
     for (const warning of baseline?.warnings ?? []) console.warn(`flakefinder: ${warning}`);
     const previous = baseline ? baseline.previous : readSnapshot(snap);
     const newFlakes = computeNewFlakes(verdicts, previous);
-    mkdirSync3(path11.dirname(snap), { recursive: true });
+    mkdirSync3(path12.dirname(snap), { recursive: true });
     if (baselineFile && baseline?.source !== "earlier-attempt") {
       recordBaseline(storeDir, workflowRunId, previous, baselineFile);
       pruneWorkflowBaselines(baselineDir, cfg.maxRuns);
@@ -6077,13 +6106,13 @@ function registerIngest(program, globals, setExitCode) {
 }
 
 // src/cli/commands/quarantine.ts
-import path12 from "path";
+import path13 from "path";
 var esc = escapeControlChars;
 function registerQuarantine(program, globals, setExitCode) {
   program.command("quarantine").description("manage the quarantine list (tests excluded from runs)").argument("<action>", "list | add | remove | prune").argument("[testId]", "testId for add/remove").option("--reason <text>", "reason recorded with the entry", "flaky").action((action, testId, opts) => {
     const g = globals();
     const cfg = resolveCfg(g);
-    const qPath = path12.resolve(g.cwd, cfg.quarantineFile);
+    const qPath = path13.resolve(g.cwd, cfg.quarantineFile);
     const qm = new QuarantineManager(qPath);
     if (action === "list") {
       const entries = qm.list();
@@ -6098,7 +6127,7 @@ function registerQuarantine(program, globals, setExitCode) {
         );
       }
       const runner = cfg.runner === "auto" ? detectRunner(g.cwd) : cfg.runner;
-      if (runner === "go" || runner === "generic") {
+      if (runnerCatalog[runner].quarantine === "none") {
         console.log(
           `note: runner "${runner}" has no per-test exclusion \u2014 entries are informational only`
         );
@@ -6126,7 +6155,7 @@ function registerQuarantine(program, globals, setExitCode) {
         return;
       }
       const runner = cfg.runner === "auto" ? detectRunner(g.cwd) : cfg.runner;
-      if ((runner === "jest" || runner === "mocha") && ambiguousQuarantineName([v.name], history)) {
+      if (runnerCatalog[runner].quarantine === "names" && ambiguousQuarantineName([v.name], history)) {
         console.error(
           `flakefinder: quarantine cannot exclude ${JSON.stringify(v.name)} in only one file or report scope with ${runner}`
         );
@@ -6185,23 +6214,14 @@ function registerQuarantine(program, globals, setExitCode) {
 // src/runner/wrap.ts
 import { spawn, spawnSync as spawnSync4 } from "child_process";
 import { createHash as createHash6, randomUUID as randomUUID3 } from "crypto";
-import {
-  existsSync as existsSync7,
-  mkdtempSync,
-  readFileSync as readFileSync7,
-  rmdirSync,
-  rmSync as rmSync4,
-  statSync as statSync5,
-  writeFileSync as writeFileSync5
-} from "fs";
-import { tmpdir } from "os";
-import path14 from "path";
+import { existsSync as existsSync8, readFileSync as readFileSync8, statSync as statSync6 } from "fs";
+import path17 from "path";
 
 // src/runner/git-state.ts
 import { spawnSync as spawnSync3 } from "child_process";
 import { createHash as createHash5 } from "crypto";
 import { closeSync as closeSync2, lstatSync, openSync as openSync2, readlinkSync, readSync as readSync2, realpathSync as realpathSync3 } from "fs";
-import path13 from "path";
+import path14 from "path";
 var GIT_TIMEOUT_MS = 15e3;
 function git(cwd, args) {
   const r = spawnSync3("git", args, {
@@ -6216,8 +6236,8 @@ function real(p) {
   try {
     return realpathSync3.native(p);
   } catch {
-    const parent = path13.dirname(p);
-    return parent === p ? p : path13.join(real(parent), path13.basename(p));
+    const parent = path14.dirname(p);
+    return parent === p ? p : path14.join(real(parent), path14.basename(p));
   }
 }
 function parsePorcelainZ(out) {
@@ -6239,14 +6259,14 @@ function detectCodeState(cwd, exclude = []) {
   const top = git(cwd, ["rev-parse", "--show-toplevel"])?.trim();
   if (status === null || !top) return { commitSha: void 0, dirtyFiles: [], uncertain: true };
   const root = real(top);
-  const excluded = exclude.map((p) => real(path13.resolve(cwd, p)));
-  const isExcluded = (abs) => excluded.some((e) => abs === e || abs.startsWith(e + path13.sep));
-  const dirtyFiles = parsePorcelainZ(status).filter((rel) => !isExcluded(path13.join(root, rel))).sort();
+  const excluded = exclude.map((p) => real(path14.resolve(cwd, p)));
+  const isExcluded = (abs) => excluded.some((e) => abs === e || abs.startsWith(e + path14.sep));
+  const dirtyFiles = parsePorcelainZ(status).filter((rel) => !isExcluded(path14.join(root, rel))).sort();
   if (dirtyFiles.length === 0) return { commitSha: head, dirtyFiles };
   const h = createHash5("sha256");
   const buffer = Buffer.allocUnsafe(128 * 1024);
   for (const rel of dirtyFiles) {
-    const abs = path13.join(root, rel);
+    const abs = path14.join(root, rel);
     h.update(rel).update("\0");
     try {
       const st = lstatSync(abs);
@@ -6277,10 +6297,168 @@ function detectCodeState(cwd, exclude = []) {
   return { commitSha: `${head}-dirty-${h.digest("hex").slice(0, 12)}`, dirtyFiles };
 }
 
+// src/runner/prepare-attempt.ts
+import { rmSync as rmSync5 } from "fs";
+
+// src/runner/mocha-adapter.ts
+import { mkdtempSync, rmdirSync, rmSync as rmSync4, writeFileSync as writeFileSync5 } from "fs";
+import { tmpdir } from "os";
+import path15 from "path";
+function createMochaFilter() {
+  let file;
+  return {
+    prepare(args) {
+      if (args[0] !== "--grep" || args[1] === void 0) return args;
+      file ??= path15.join(mkdtempSync(path15.join(tmpdir(), "ff-mocha-")), "filter.cjs");
+      writeFileSync5(
+        file,
+        `const allowed = new RegExp(${JSON.stringify(args[1])});
+const { createRequire } = require("node:module");
+const { resolve } = require("node:path");
+const { Runner } = createRequire(resolve(process.argv[1] || "mocha.cjs"))("mocha");
+const grep = Runner.prototype.grep;
+Runner.prototype.grep = function (pattern, invert) {
+  const combined = /(?:)/;
+  combined.test = title => Boolean(pattern.test(title)) !== Boolean(invert) && allowed.test(title);
+  return grep.call(this, combined, false);
+};
+`,
+        "utf8"
+      );
+      return ["--require", file];
+    },
+    cleanup() {
+      if (!file) return;
+      rmSync4(file, { force: true });
+      rmdirSync(path15.dirname(file));
+    }
+  };
+}
+
+// src/runner/pytest-adapter.ts
+import { existsSync as existsSync7, mkdtempSync as mkdtempSync2, statSync as statSync5, writeFileSync as writeFileSync6 } from "fs";
+import { tmpdir as tmpdir2 } from "os";
+import path16 from "path";
+function setUpExactDeselect(flags) {
+  const ids = deselectedNodeIds(flags);
+  if (ids.length === 0) return null;
+  try {
+    const dir = mkdtempSync2(path16.join(tmpdir2(), "flakefinder-pytest-"));
+    writeFileSync6(path16.join(dir, `${PYTEST_EXACT_PLUGIN_MODULE}.py`), PYTEST_EXACT_PLUGIN_SOURCE);
+    return { env: pytestExactDeselectEnv(ids, dir), dir };
+  } catch {
+    return null;
+  }
+}
+function argvDisablesCache(tokens) {
+  return tokens.some(
+    (t, i) => t === "-pno:cacheprovider" || t === "-p=no:cacheprovider" || t === "no:cacheprovider" && tokens[i - 1] === "-p"
+  );
+}
+var PYTEST_CONFIGS = [
+  { file: "pytest.ini", section: /^\[pytest\]\s*$/ },
+  { file: ".pytest.ini", section: /^\[pytest\]\s*$/ },
+  { file: "pyproject.toml", section: /^\[tool\.pytest(?:\.ini_options)?\]\s*$/ },
+  { file: "tox.ini", section: /^\[pytest\]\s*$/ },
+  { file: "setup.cfg", section: /^\[tool:pytest\]\s*$/ }
+];
+function pytestSection(text2, header) {
+  const lines = text2.split(/\r?\n/);
+  const start = lines.findIndex((l) => header.test(l.trim()));
+  if (start < 0) return null;
+  const body = [];
+  for (const l of lines.slice(start + 1)) {
+    if (/^\[[^\]]+\]\s*$/.test(l)) break;
+    if (/^\s*[#;]/.test(l)) continue;
+    body.push(l);
+  }
+  return body.join("\n");
+}
+function readIfFile(file) {
+  try {
+    return statSync5(file).isFile() ? readTextFile(file) : null;
+  } catch {
+    return null;
+  }
+}
+function sectionDisablesCache(section) {
+  return /-p\s*["',\s]*=?\s*["']?no:cacheprovider/.test(section);
+}
+function pytestCacheDisabled(command, cwd, env = process.env) {
+  if (argvDisablesCache(command)) return true;
+  if (argvDisablesCache((env.PYTEST_ADDOPTS ?? "").split(/\s+/).filter(Boolean))) return true;
+  if (cwd === void 0) return false;
+  let explicit;
+  command.forEach((t, i) => {
+    if ((t === "-c" || t === "--config-file") && command[i + 1]) explicit = command[i + 1];
+    else if (t.startsWith("--config-file=")) explicit = t.slice("--config-file=".length);
+  });
+  if (explicit !== void 0) {
+    const text2 = readIfFile(path16.resolve(cwd, explicit));
+    if (text2 === null) return false;
+    const header = PYTEST_CONFIGS.find((c) => explicit.endsWith(c.file))?.section;
+    const section = header ? pytestSection(text2, header) : null;
+    return sectionDisablesCache(section ?? text2);
+  }
+  let dir = path16.resolve(cwd);
+  for (; ; ) {
+    for (const { file, section: header } of PYTEST_CONFIGS) {
+      const text2 = readIfFile(path16.join(dir, file));
+      if (text2 === null) continue;
+      const section = pytestSection(text2, header);
+      if (section !== null) return sectionDisablesCache(section);
+      if (file === "pytest.ini" || file === ".pytest.ini") return false;
+    }
+    const parent = path16.dirname(dir);
+    if (parent === dir || existsSync7(path16.join(dir, ".git"))) return false;
+    dir = parent;
+  }
+}
+
+// src/runner/prepare-attempt.ts
+var SELECTOR_BUDGET_CHARS = process.platform === "win32" ? 6e3 : 32768;
+function createAttemptAdapter(runner, command, cwd, quarantineFlags) {
+  const exact = runner === "pytest" ? setUpExactDeselect(quarantineFlags) : null;
+  const mocha = runner === "mocha" ? createMochaFilter() : void 0;
+  return {
+    prepare(failed, quarantined, mode) {
+      let args = quarantineFlags;
+      let note = "";
+      let warning;
+      if (failed !== void 0 && mode !== "full") {
+        const cacheDisabled = runner === "pytest" && failed.length > 0 && pytestCacheDisabled(command, cwd);
+        let targeted = cacheDisabled ? null : failedOnlyArgs(runner, failed, quarantined);
+        if (runner === "pytest" && targeted) targeted = [...quarantineFlags, ...targeted];
+        const chars = targeted?.reduce((n, arg) => n + arg.length + 1, 0) ?? 0;
+        if (targeted && chars > SELECTOR_BUDGET_CHARS) {
+          note = `full re-run (${failed.length} failures: selector would be ${chars} chars, over the ${SELECTOR_BUDGET_CHARS}-char budget)`;
+        } else if (targeted) {
+          args = targeted;
+          note = `targeted: re-running ${failed.length} failed test(s)`;
+        } else if (failed.length === 0) {
+          note = "full re-run (no failures recorded)";
+        } else if (cacheDisabled) {
+          note = "full re-run (-p no:cacheprovider disables pytest --lf)";
+        } else {
+          if (mode === "failed") {
+            warning = `flakefinder: no targeted-rerun adapter for runner "${runner}" \u2014 falling back to a full re-run`;
+          }
+          note = "full re-run (no targeted adapter)";
+        }
+      }
+      return { args: mocha?.prepare(args) ?? args, env: exact?.env, note, warning };
+    },
+    cleanup() {
+      if (exact) rmSync5(exact.dir, { recursive: true, force: true });
+      mocha?.cleanup();
+    }
+  };
+}
+
 // src/runner/wrap.ts
 function statOf(file) {
   try {
-    const s = statSync5(file);
+    const s = statSync6(file);
     return { size: s.size, mtimeMs: s.mtimeMs };
   } catch {
     return null;
@@ -6288,7 +6466,7 @@ function statOf(file) {
 }
 function shaOf(file) {
   try {
-    return createHash6("sha256").update(readFileSync7(file)).digest("hex");
+    return createHash6("sha256").update(readFileSync8(file)).digest("hex");
   } catch {
     return null;
   }
@@ -6353,15 +6531,15 @@ function commandResolvable(word, cwd, env = process.env, platform = process.plat
   const exts = platform === "win32" ? ["", ...(env.PATHEXT ?? ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean)] : [""];
   const isFile = (p) => {
     try {
-      return statSync5(p).isFile();
+      return statSync6(p).isFile();
     } catch {
       return false;
     }
   };
-  if (/[\\/]/.test(word)) return exts.some((e) => isFile(path14.resolve(cwd, word + e)));
+  if (/[\\/]/.test(word)) return exts.some((e) => isFile(path17.resolve(cwd, word + e)));
   const dirs = (env.PATH ?? env.Path ?? "").split(platform === "win32" ? ";" : ":");
   if (platform === "win32") dirs.unshift(cwd);
-  return dirs.some((d) => d !== "" && exts.some((e) => isFile(path14.join(d, word + e))));
+  return dirs.some((d) => d !== "" && exts.some((e) => isFile(path17.join(d, word + e))));
 }
 function missingCommandWord(command, cwd) {
   for (const seg of shellSegments(command)) {
@@ -6545,9 +6723,9 @@ function spawnCommand(command, cwd, timeoutSeconds, currentChild, env = process.
   });
 }
 async function runLive(command, cfg, opts) {
-  const cwd = path14.resolve(opts.cwd);
+  const cwd = path17.resolve(opts.cwd);
   const runId = randomUUID3();
-  const storeDir = path14.resolve(cwd, cfg.storeDir);
+  const storeDir = path17.resolve(cwd, cfg.storeDir);
   const { commitSha, dirtyFiles, uncertain } = detectCodeState(cwd, [
     ...[
       "history.jsonl",
@@ -6557,7 +6735,7 @@ async function runLive(command, cfg, opts) {
       "action-baseline.json",
       "action-streams",
       "ci-baselines"
-    ].map((name) => path14.join(storeDir, name)),
+    ].map((name) => path17.join(storeDir, name)),
     cfg.quarantineFile,
     "flakefinder.config.json",
     ...discoverReportFiles(cwd, cfg.reports)
@@ -6575,13 +6753,13 @@ async function runLive(command, cfg, opts) {
   let quarantineFlags = [];
   let quarantinedNames = [];
   let quarantinedIds = /* @__PURE__ */ new Set();
-  let exactDeselect = null;
+  const exclusionKind = runnerCatalog[runner].quarantine;
   if (opts.applyQuarantine) {
-    const entries = loadQuarantine(path14.resolve(cwd, cfg.quarantineFile));
+    const entries = loadQuarantine(path17.resolve(cwd, cfg.quarantineFile));
     quarantinedIds = new Set(entries.map((e) => e.testId));
-    if (runner === "pytest" || runner === "jest" || runner === "mocha") {
+    if (exclusionKind !== "none") {
       if (entries.length > 0) {
-        if (runner !== "pytest") {
+        if (exclusionKind === "names") {
           const runs = new HistoryStore(storeDir, opts.onStoreWarning).runs();
           const ambiguous = ambiguousQuarantineName(
             entries.map((e) => e.name),
@@ -6594,13 +6772,12 @@ async function runLive(command, cfg, opts) {
           }
         }
         quarantineFlags = exclusionArgs(runner, entries, cwd);
-        if (runner === "pytest") exactDeselect = setUpExactDeselect(quarantineFlags);
         quarantinedNames = entries.map((e) => e.name);
         console.log(
           `flakefinder: quarantine active \u2014 excluding ${entries.length} quarantined test(s) via runner flags`
         );
       }
-    } else if (runner === "go" || runner === "generic") {
+    } else {
       if (entries.length > 0) {
         console.log(
           `flakefinder: quarantine has entries but runner "${runner}" has no per-test exclusion \u2014 report only`
@@ -6622,7 +6799,7 @@ async function runLive(command, cfg, opts) {
   let interrupted = false;
   let warnedSelectorClash = false;
   let notedSelectorMerge = false;
-  let mochaFilterFile;
+  const adapter = createAttemptAdapter(runner, command, cwd, quarantineFlags);
   const onInterrupt = (signal) => {
     interrupted = true;
     if (currentChild.ref) interruptTree(currentChild.ref, signal);
@@ -6631,56 +6808,14 @@ async function runLive(command, cfg, opts) {
   process.on("SIGTERM", onInterrupt);
   try {
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-      let extraArgs = quarantineFlags;
-      let note = "";
-      if (attempt > 1 && cfg.retryMode !== "full") {
-        const previous = attempts.filter((r) => r.attempt === attempt - 1);
-        const failed = failedNamesOf(reconcileReportResults(previous)).filter(
-          (n) => !quarantinedNames.includes(n)
-        );
-        let targeted = failedOnlyArgs(runner, failed, quarantinedNames);
-        if (runner === "pytest" && targeted) {
-          if (pytestCacheDisabled(command, cwd)) targeted = null;
-          else targeted = [...quarantineFlags, ...targeted];
-        }
-        const targetedChars = targeted ? targeted.reduce((n, a) => n + a.length + 1, 0) : 0;
-        if (targeted && targetedChars > SELECTOR_BUDGET_CHARS) {
-          note = `full re-run (${failed.length} failures: selector would be ${targetedChars} chars, over the ${SELECTOR_BUDGET_CHARS}-char budget)`;
-        } else if (targeted) {
-          extraArgs = targeted;
-          note = `targeted: re-running ${failed.length} failed test(s)`;
-        } else if (failed.length === 0) {
-          note = "full re-run (no failures recorded)";
-        } else if (runner === "pytest" && pytestCacheDisabled(command, cwd)) {
-          note = "full re-run (-p no:cacheprovider disables pytest --lf)";
-        } else {
-          if (cfg.retryMode === "failed") {
-            console.warn(
-              `flakefinder: no targeted-rerun adapter for runner "${runner}" \u2014 falling back to a full re-run`
-            );
-          }
-          note = "full re-run (no targeted adapter)";
-        }
-      }
-      if (runner === "mocha" && extraArgs[0] === "--grep" && extraArgs[1] !== void 0) {
-        mochaFilterFile ??= path14.join(mkdtempSync(path14.join(tmpdir(), "ff-mocha-")), "filter.cjs");
-        writeFileSync5(
-          mochaFilterFile,
-          `const allowed = new RegExp(${JSON.stringify(extraArgs[1])});
-const { createRequire } = require("node:module");
-const { resolve } = require("node:path");
-const { Runner } = createRequire(resolve(process.argv[1] || "mocha.cjs"))("mocha");
-const grep = Runner.prototype.grep;
-Runner.prototype.grep = function (pattern, invert) {
-  const combined = /(?:)/;
-  combined.test = title => Boolean(pattern.test(title)) !== Boolean(invert) && allowed.test(title);
-  return grep.call(this, combined, false);
-};
-`,
-          "utf8"
-        );
-        extraArgs = ["--require", mochaFilterFile];
-      }
+      const previous = attempt > 1 && cfg.retryMode !== "full" ? attempts.filter((record) => record.attempt === attempt - 1) : void 0;
+      const failed = previous && failedNamesOf(reconcileReportResults(previous)).filter(
+        (name) => !quarantinedNames.includes(name)
+      );
+      const prepared = adapter.prepare(failed, quarantinedNames, cfg.retryMode);
+      if (prepared.warning) console.warn(prepared.warning);
+      let extraArgs = prepared.args;
+      const note = prepared.note;
       const merged = mergeUserSelector(command, extraArgs);
       if (merged.userPatterns.length > 0 && !notedSelectorMerge) {
         notedSelectorMerge = true;
@@ -6699,13 +6834,7 @@ Runner.prototype.grep = function (pattern, invert) {
       const built = insertRunnerArgs(runCommand, extraArgs);
       const attemptLine = `flakefinder: attempt ${attempt}/${maxAttempts}${note ? ` (${note})` : ""} \u2192 ${truncateForLog(built.join(" "))}`;
       console.log(opts.color ? `\x1B[2m${attemptLine}\x1B[0m` : attemptLine);
-      let code = await spawnCommand(
-        built,
-        cwd,
-        cfg.timeoutSeconds,
-        currentChild,
-        exactDeselect?.env
-      );
+      let code = await spawnCommand(built, cwd, cfg.timeoutSeconds, currentChild, prepared.env);
       if (code === SPAWN_FAILED) {
         if (attempt === 1) {
           return {
@@ -6757,11 +6886,7 @@ Runner.prototype.grep = function (pattern, invert) {
       if (code === 0) break;
     }
   } finally {
-    if (exactDeselect) rmSync4(exactDeselect.dir, { recursive: true, force: true });
-    if (mochaFilterFile) {
-      rmSync4(mochaFilterFile, { force: true });
-      rmdirSync(path14.dirname(mochaFilterFile));
-    }
+    adapter.cleanup();
     process.off("SIGINT", onInterrupt);
     process.off("SIGTERM", onInterrupt);
   }
@@ -6865,82 +6990,6 @@ function loadQuarantine(file) {
     return [];
   }
 }
-function setUpExactDeselect(flags) {
-  const ids = deselectedNodeIds(flags);
-  if (ids.length === 0) return null;
-  try {
-    const dir = mkdtempSync(path14.join(tmpdir(), "flakefinder-pytest-"));
-    writeFileSync5(path14.join(dir, `${PYTEST_EXACT_PLUGIN_MODULE}.py`), PYTEST_EXACT_PLUGIN_SOURCE);
-    return { env: pytestExactDeselectEnv(ids, dir), dir };
-  } catch {
-    return null;
-  }
-}
-function argvDisablesCache(tokens) {
-  return tokens.some(
-    (t, i) => t === "-pno:cacheprovider" || t === "-p=no:cacheprovider" || t === "no:cacheprovider" && tokens[i - 1] === "-p"
-  );
-}
-var PYTEST_CONFIGS = [
-  { file: "pytest.ini", section: /^\[pytest\]\s*$/ },
-  { file: ".pytest.ini", section: /^\[pytest\]\s*$/ },
-  { file: "pyproject.toml", section: /^\[tool\.pytest(?:\.ini_options)?\]\s*$/ },
-  { file: "tox.ini", section: /^\[pytest\]\s*$/ },
-  { file: "setup.cfg", section: /^\[tool:pytest\]\s*$/ }
-];
-function pytestSection(text2, header) {
-  const lines = text2.split(/\r?\n/);
-  const start = lines.findIndex((l) => header.test(l.trim()));
-  if (start < 0) return null;
-  const body = [];
-  for (const l of lines.slice(start + 1)) {
-    if (/^\[[^\]]+\]\s*$/.test(l)) break;
-    if (/^\s*[#;]/.test(l)) continue;
-    body.push(l);
-  }
-  return body.join("\n");
-}
-function readIfFile(file) {
-  try {
-    return statSync5(file).isFile() ? readTextFile(file) : null;
-  } catch {
-    return null;
-  }
-}
-function sectionDisablesCache(section) {
-  return /-p\s*["',\s]*=?\s*["']?no:cacheprovider/.test(section);
-}
-function pytestCacheDisabled(command, cwd, env = process.env) {
-  if (argvDisablesCache(command)) return true;
-  if (argvDisablesCache((env.PYTEST_ADDOPTS ?? "").split(/\s+/).filter(Boolean))) return true;
-  if (cwd === void 0) return false;
-  let explicit;
-  command.forEach((t, i) => {
-    if ((t === "-c" || t === "--config-file") && command[i + 1]) explicit = command[i + 1];
-    else if (t.startsWith("--config-file=")) explicit = t.slice("--config-file=".length);
-  });
-  if (explicit !== void 0) {
-    const text2 = readIfFile(path14.resolve(cwd, explicit));
-    if (text2 === null) return false;
-    const header = PYTEST_CONFIGS.find((c) => explicit.endsWith(c.file))?.section;
-    const section = header ? pytestSection(text2, header) : null;
-    return sectionDisablesCache(section ?? text2);
-  }
-  let dir = path14.resolve(cwd);
-  for (; ; ) {
-    for (const { file, section: header } of PYTEST_CONFIGS) {
-      const text2 = readIfFile(path14.join(dir, file));
-      if (text2 === null) continue;
-      const section = pytestSection(text2, header);
-      if (section !== null) return sectionDisablesCache(section);
-      if (file === "pytest.ini" || file === ".pytest.ini") return false;
-    }
-    const parent = path14.dirname(dir);
-    if (parent === dir || existsSync7(path14.join(dir, ".git"))) return false;
-    dir = parent;
-  }
-}
-var SELECTOR_BUDGET_CHARS = process.platform === "win32" ? 6e3 : 32768;
 function truncateForLog(line, max = 400) {
   return line.length <= max ? line : `${line.slice(0, max)}\u2026 (+${line.length - max} chars)`;
 }
@@ -6971,14 +7020,14 @@ function takesRedirectTarget(token) {
 }
 function isBatchCommand(cmd, cwd, env = process.env) {
   if (/\.(?:cmd|bat)$/i.test(cmd)) return true;
-  if (path14.extname(cmd) !== "") return false;
+  if (path17.extname(cmd) !== "") return false;
   const exts = (env.PATHEXT ?? ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean);
   const hasDir = /[\\/]/.test(cmd);
   const dirs = hasDir ? [""] : [cwd, ...(env.PATH ?? env.Path ?? "").split(";").filter(Boolean)];
   for (const dir of dirs) {
     for (const ext of exts) {
-      const candidate = dir ? path14.join(dir, cmd + ext) : path14.resolve(cwd, cmd + ext);
-      if (existsSync7(candidate)) return /^\.(?:cmd|bat)$/i.test(ext);
+      const candidate = dir ? path17.join(dir, cmd + ext) : path17.resolve(cwd, cmd + ext);
+      if (existsSync8(candidate)) return /^\.(?:cmd|bat)$/i.test(ext);
     }
   }
   return false;
@@ -7129,7 +7178,7 @@ var PROBLEM_ALWAYS = ["flaky-confirmed", "flaky-retry", "failing", "new-failure"
 function checkCwd(dir) {
   let isDir = false;
   try {
-    isDir = statSync6(dir).isDirectory();
+    isDir = statSync7(dir).isDirectory();
   } catch {
     throw new Error(`--cwd ${dir} does not exist`);
   }
@@ -7143,40 +7192,6 @@ function filterVerdicts(verdicts, opts, cfg) {
     if (v.classification === "flaky-suspected") return v.flakeScore >= threshold;
     return false;
   });
-}
-function defaultReportsFor(runner) {
-  switch (runner) {
-    case "pytest":
-      return ["junit*.xml"];
-    case "jest":
-      return ["junit.xml", "test-results/junit*.xml"];
-    case "mocha":
-      return ["test-results/report.json", "mocha-report.json"];
-    case "go":
-      return ["test-output.jsonl"];
-    default:
-      return [];
-  }
-}
-function printSetupHints(runner) {
-  const hint = {
-    auto: '  configure "reports" globs in flakefinder.config.json',
-    pytest: `  pytest: ensure reports are written, e.g. in pytest.ini:
-    [pytest]
-    addopts = --junitxml=junit.xml`,
-    jest: `  jest: add the jest-junit reporter (npm i -D jest-junit), jest.config:
-    reporters: ['default', ['jest-junit', { outputDirectory: '.', outputName: 'junit.xml' }]]`,
-    mocha: `  mocha: emit JSON reports:
-    mocha --reporter json --reporter-options output=test-results/report.json`,
-    go: `  go: write the JSON stream to the expected file:
-    go test -json ./... > test-output.jsonl`,
-    generic: '  configure "reports" globs in flakefinder.config.json'
-  };
-  console.log(
-    `
-next step \u2014 make your runner emit machine-readable reports:
-${hint[runner] ?? hint.generic}`
-  );
 }
 function hasCommand(argv) {
   for (let i = 0; i < argv.length; i++) {
@@ -7205,14 +7220,14 @@ async function main(argv) {
   });
   const globals = () => {
     const o = program.opts();
-    return { config: o.config, cwd: path15.resolve(o.cwd ?? "."), color: o.color !== false };
+    return { config: o.config, cwd: path18.resolve(o.cwd ?? "."), color: o.color !== false };
   };
   program.command("init").description("detect your test runner and create flakefinder.config.json").option("--force", "overwrite an existing config").option(
     "--runner <runner>",
     "explicit runner: pytest|jest|mocha|go|generic (auto = detect, the default)"
   ).action((opts) => {
     const g = globals();
-    const RUNNERS = ["auto", "pytest", "jest", "mocha", "go", "generic"];
+    const RUNNERS = RUNNER_NAMES;
     if (opts.runner != null && !RUNNERS.includes(opts.runner)) {
       console.error(
         `flakefinder: --runner must be one of ${RUNNERS.join("|")} (got "${opts.runner}")`
@@ -7229,17 +7244,21 @@ async function main(argv) {
       exitCode = 2;
       return;
     }
-    const configPath = path15.join(g.cwd, CONFIG_FILE_NAME);
-    if (existsSync8(configPath) && !opts.force) {
+    const configPath = path18.join(g.cwd, CONFIG_FILE_NAME);
+    if (existsSync9(configPath) && !opts.force) {
       console.error(`flakefinder: ${configPath} already exists (use --force to overwrite)`);
       exitCode = 2;
       return;
     }
-    const cfg = { reports: defaultReportsFor(runner), runner };
-    writeFileSync6(configPath, `${JSON.stringify(cfg, null, 2)}
+    const cfg = { reports: [...runnerCatalog[runner].reports], runner };
+    writeFileSync7(configPath, `${JSON.stringify(cfg, null, 2)}
 `, "utf8");
     console.log(`created ${configPath} (runner: ${runner})`);
-    printSetupHints(runner);
+    console.log(
+      `
+next step \u2014 make your runner emit machine-readable reports:
+${runnerCatalog[runner].hint}`
+    );
   });
   registerRun(program, globals, setExitCode);
   registerIngest(program, globals, setExitCode);
@@ -7312,10 +7331,10 @@ async function main(argv) {
       verdicts,
       runs
     });
-    const out = path15.resolve(g.cwd, opts.out);
+    const out = path18.resolve(g.cwd, opts.out);
     try {
-      mkdirSync4(path15.dirname(out), { recursive: true });
-      writeFileSync6(out, html, "utf8");
+      mkdirSync4(path18.dirname(out), { recursive: true });
+      writeFileSync7(out, html, "utf8");
     } catch (err) {
       const e = err;
       console.error(

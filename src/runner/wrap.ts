@@ -1,15 +1,6 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import {
-  existsSync,
-  mkdtempSync,
-  readFileSync,
-  rmdirSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { ingestReports, reportDiagnosticMessage } from '../application/ingest-reports.js';
 import { discoverReportFiles } from '../application/report-discovery.js';
@@ -18,11 +9,7 @@ import { isFlakyVerdict } from '../engine/classification.js';
 import { classifyAll } from '../engine/classify.js';
 import {
   ambiguousQuarantineName,
-  deselectedNodeIds,
   exclusionArgs,
-  PYTEST_EXACT_PLUGIN_MODULE,
-  PYTEST_EXACT_PLUGIN_SOURCE,
-  pytestExactDeselectEnv,
   QuarantineManager,
 } from '../quarantine/manager.js';
 import { HistoryStore } from '../store/history-store.js';
@@ -34,9 +21,13 @@ import type {
   TestVerdict,
 } from '../types.js';
 import { reconcileReportResults } from '../util/project-results.js';
-import { readTextFile } from '../util/read-text.js';
-import { failedNamesOf, failedOnlyArgs } from './adapters.js';
+import { failedNamesOf } from './adapters.js';
+import { runnerCatalog } from './catalog.js';
 import { detectCodeState } from './git-state.js';
+import { createAttemptAdapter } from './prepare-attempt.js';
+
+export { SELECTOR_BUDGET_CHARS } from './prepare-attempt.js';
+export { pytestCacheDisabled } from './pytest-adapter.js';
 
 export interface LiveRunResult {
   attempts: RunRecord[];
@@ -549,13 +540,13 @@ export async function runLive(
   let quarantineFlags: string[] = [];
   let quarantinedNames: string[] = [];
   let quarantinedIds = new Set<string>();
-  let exactDeselect: { env: NodeJS.ProcessEnv; dir: string } | null = null;
+  const exclusionKind = runnerCatalog[runner].quarantine;
   if (opts.applyQuarantine) {
     const entries = loadQuarantine(path.resolve(cwd, cfg.quarantineFile));
     quarantinedIds = new Set(entries.map((e) => e.testId));
-    if (runner === 'pytest' || runner === 'jest' || runner === 'mocha') {
+    if (exclusionKind !== 'none') {
       if (entries.length > 0) {
-        if (runner !== 'pytest') {
+        if (exclusionKind === 'names') {
           const runs = new HistoryStore(storeDir, opts.onStoreWarning).runs();
           const ambiguous = ambiguousQuarantineName(
             entries.map((e) => e.name),
@@ -568,13 +559,12 @@ export async function runLive(
           }
         }
         quarantineFlags = exclusionArgs(runner, entries, cwd);
-        if (runner === 'pytest') exactDeselect = setUpExactDeselect(quarantineFlags);
         quarantinedNames = entries.map((e) => e.name);
         console.log(
           `flakefinder: quarantine active — excluding ${entries.length} quarantined test(s) via runner flags`,
         );
       }
-    } else if (runner === 'go' || runner === 'generic') {
+    } else {
       if (entries.length > 0) {
         console.log(
           `flakefinder: quarantine has entries but runner "${runner}" has no per-test exclusion — report only`,
@@ -598,7 +588,7 @@ export async function runLive(
   let interrupted = false;
   let warnedSelectorClash = false;
   let notedSelectorMerge = false;
-  let mochaFilterFile: string | undefined;
+  const adapter = createAttemptAdapter(runner, command, cwd, quarantineFlags);
   // the child runs in its own process group (POSIX), so the terminal's Ctrl-C
   // reaches only us: forward the signal to the whole tree ourselves
   const onInterrupt = (signal: NodeJS.Signals): void => {
@@ -610,69 +600,19 @@ export async function runLive(
 
   try {
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-      // Attempt 1 runs the full suite (with quarantine exclusions). Attempts 2+
-      // re-run ONLY the failed tests via runner-native selectors when an adapter
-      // exists and retryMode allows it — otherwise the full command again.
-      let extraArgs = quarantineFlags;
-      let note = '';
-      if (attempt > 1 && cfg.retryMode !== 'full') {
-        // the PREVIOUS attempt's failures only: a test that failed on 1 and
-        // passed on 2 is already rescued — re-running it on 3 wastes time
-        const previous = attempts.filter((r) => r.attempt === attempt - 1);
-        const failed = failedNamesOf(reconcileReportResults(previous)).filter(
-          (n) => !quarantinedNames.includes(n),
+      const previous =
+        attempt > 1 && cfg.retryMode !== 'full'
+          ? attempts.filter((record) => record.attempt === attempt - 1)
+          : undefined;
+      const failed =
+        previous &&
+        failedNamesOf(reconcileReportResults(previous)).filter(
+          (name) => !quarantinedNames.includes(name),
         );
-        let targeted = failedOnlyArgs(runner, failed, quarantinedNames);
-        if (runner === 'pytest' && targeted) {
-          // --lf needs pytest's cache plugin; without it pytest rejects the
-          // flag (usage error) on every retry
-          if (pytestCacheDisabled(command, cwd)) targeted = null;
-          // --lf alone would drop attempt 1's --deselect flags, and pytest's
-          // "no previously failed tests" fallback runs EVERYTHING
-          else targeted = [...quarantineFlags, ...targeted];
-        }
-        const targetedChars = targeted ? targeted.reduce((n, a) => n + a.length + 1, 0) : 0;
-        if (targeted && targetedChars > SELECTOR_BUDGET_CHARS) {
-          // thousands of failures make a selector the OS refuses to exec
-          // (E2BIG: Linux caps ONE argument at 128 KiB; cmd.exe a whole line
-          // at 8191 chars) — a full re-run is slower but always startable
-          note = `full re-run (${failed.length} failures: selector would be ${targetedChars} chars, over the ${SELECTOR_BUDGET_CHARS}-char budget)`;
-        } else if (targeted) {
-          extraArgs = targeted;
-          note = `targeted: re-running ${failed.length} failed test(s)`;
-        } else if (failed.length === 0) {
-          note = 'full re-run (no failures recorded)';
-        } else if (runner === 'pytest' && pytestCacheDisabled(command, cwd)) {
-          note = 'full re-run (-p no:cacheprovider disables pytest --lf)';
-        } else {
-          if (cfg.retryMode === 'failed') {
-            console.warn(
-              `flakefinder: no targeted-rerun adapter for runner "${runner}" — falling back to a full re-run`,
-            );
-          }
-          note = 'full re-run (no targeted adapter)';
-        }
-      }
-      if (runner === 'mocha' && extraArgs[0] === '--grep' && extraArgs[1] !== undefined) {
-        // Compose with Mocha's resolved selector in its own process, so its
-        // native selected-test count and flags such as --fail-zero still apply.
-        mochaFilterFile ??= path.join(mkdtempSync(path.join(tmpdir(), 'ff-mocha-')), 'filter.cjs');
-        writeFileSync(
-          mochaFilterFile,
-          `const allowed = new RegExp(${JSON.stringify(extraArgs[1])});\n` +
-            'const { createRequire } = require("node:module");\n' +
-            'const { resolve } = require("node:path");\n' +
-            'const { Runner } = createRequire(resolve(process.argv[1] || "mocha.cjs"))("mocha");\n' +
-            'const grep = Runner.prototype.grep;\n' +
-            'Runner.prototype.grep = function (pattern, invert) {\n' +
-            '  const combined = /(?:)/;\n' +
-            '  combined.test = title => Boolean(pattern.test(title)) !== Boolean(invert) && allowed.test(title);\n' +
-            '  return grep.call(this, combined, false);\n' +
-            '};\n',
-          'utf8',
-        );
-        extraArgs = ['--require', mochaFilterFile];
-      }
+      const prepared = adapter.prepare(failed, quarantinedNames, cfg.retryMode);
+      if (prepared.warning) console.warn(prepared.warning);
+      let extraArgs = prepared.args;
+      const note = prepared.note;
       // Jest takes only one -t filter. Combine any explicit one with ours.
       const merged = mergeUserSelector(command, extraArgs);
       if (merged.userPatterns.length > 0 && !notedSelectorMerge) {
@@ -692,13 +632,7 @@ export async function runLive(
       const built = insertRunnerArgs(runCommand, extraArgs);
       const attemptLine = `flakefinder: attempt ${attempt}/${maxAttempts}${note ? ` (${note})` : ''} → ${truncateForLog(built.join(' '))}`;
       console.log(opts.color ? `\x1b[2m${attemptLine}\x1b[0m` : attemptLine);
-      let code = await spawnCommand(
-        built,
-        cwd,
-        cfg.timeoutSeconds,
-        currentChild,
-        exactDeselect?.env,
-      );
+      let code = await spawnCommand(built, cwd, cfg.timeoutSeconds, currentChild, prepared.env);
       if (code === SPAWN_FAILED) {
         if (attempt === 1) {
           // nothing ran, so there is nothing to record or classify: this is a
@@ -769,11 +703,7 @@ export async function runLive(
       if (code === 0) break;
     }
   } finally {
-    if (exactDeselect) rmSync(exactDeselect.dir, { recursive: true, force: true });
-    if (mochaFilterFile) {
-      rmSync(mochaFilterFile, { force: true });
-      rmdirSync(path.dirname(mochaFilterFile));
-    }
+    adapter.cleanup();
     process.off('SIGINT', onInterrupt);
     process.off('SIGTERM', onInterrupt);
   }
@@ -926,120 +856,6 @@ function loadQuarantine(file: string): QuarantineEntry[] {
     return [];
   }
 }
-
-/**
- * pytest `--deselect` is a node-id prefix match: write the exact-deselect
- * plugin to a temp dir and return the env that loads it (see
- * PYTEST_EXACT_PLUGIN_SOURCE). Null — plain prefix `--deselect` — when the
- * temp dir cannot be written.
- */
-function setUpExactDeselect(flags: string[]): { env: NodeJS.ProcessEnv; dir: string } | null {
-  const ids = deselectedNodeIds(flags);
-  if (ids.length === 0) return null;
-  try {
-    const dir = mkdtempSync(path.join(tmpdir(), 'flakefinder-pytest-'));
-    writeFileSync(path.join(dir, `${PYTEST_EXACT_PLUGIN_MODULE}.py`), PYTEST_EXACT_PLUGIN_SOURCE);
-    return { env: pytestExactDeselectEnv(ids, dir), dir };
-  } catch {
-    return null;
-  }
-}
-
-/** `-p no:cacheprovider` in an argv / addopts token list. */
-function argvDisablesCache(tokens: string[]): boolean {
-  return tokens.some(
-    (t, i) =>
-      t === '-pno:cacheprovider' ||
-      t === '-p=no:cacheprovider' ||
-      (t === 'no:cacheprovider' && tokens[i - 1] === '-p'),
-  );
-}
-
-/** pytest config files in pytest's precedence order, with their section headers. */
-const PYTEST_CONFIGS: Array<{ file: string; section: RegExp }> = [
-  { file: 'pytest.ini', section: /^\[pytest\]\s*$/ },
-  { file: '.pytest.ini', section: /^\[pytest\]\s*$/ },
-  { file: 'pyproject.toml', section: /^\[tool\.pytest(?:\.ini_options)?\]\s*$/ },
-  { file: 'tox.ini', section: /^\[pytest\]\s*$/ },
-  { file: 'setup.cfg', section: /^\[tool:pytest\]\s*$/ },
-];
-
-/** The text of the pytest section of a config file, or null when it has none. */
-function pytestSection(text: string, header: RegExp): string | null {
-  const lines = text.split(/\r?\n/);
-  const start = lines.findIndex((l) => header.test(l.trim()));
-  if (start < 0) return null;
-  const body: string[] = [];
-  for (const l of lines.slice(start + 1)) {
-    if (/^\[[^\]]+\]\s*$/.test(l)) break; // next section header (column 0)
-    if (/^\s*[#;]/.test(l)) continue; // comment line
-    body.push(l);
-  }
-  return body.join('\n');
-}
-
-function readIfFile(file: string): string | null {
-  try {
-    return statSync(file).isFile() ? readTextFile(file) : null;
-  } catch {
-    return null;
-  }
-}
-
-/** Does the pytest config `text` (section body) put `-p no:cacheprovider` in its addopts? */
-function sectionDisablesCache(section: string): boolean {
-  return /-p\s*["',\s]*=?\s*["']?no:cacheprovider/.test(section);
-}
-
-/**
- * `-p no:cacheprovider` disables pytest's cache, and with it --lf. Checked in
- * the command, in PYTEST_ADDOPTS, and in the addopts of the pytest config
- * file pytest would use: `-c`/`--config-file`, else the first of
- * pytest.ini / pyproject.toml / tox.ini / setup.cfg with a pytest section,
- * from `cwd` upward (stopping at the repository root).
- */
-export function pytestCacheDisabled(
-  command: string[],
-  cwd?: string,
-  env: NodeJS.ProcessEnv = process.env,
-): boolean {
-  if (argvDisablesCache(command)) return true;
-  if (argvDisablesCache((env.PYTEST_ADDOPTS ?? '').split(/\s+/).filter(Boolean))) return true;
-  if (cwd === undefined) return false;
-  let explicit: string | undefined;
-  command.forEach((t, i) => {
-    if ((t === '-c' || t === '--config-file') && command[i + 1]) explicit = command[i + 1];
-    else if (t.startsWith('--config-file=')) explicit = t.slice('--config-file='.length);
-  });
-  if (explicit !== undefined) {
-    const text = readIfFile(path.resolve(cwd, explicit));
-    if (text === null) return false;
-    const header = PYTEST_CONFIGS.find((c) => explicit!.endsWith(c.file))?.section;
-    const section = header ? pytestSection(text, header) : null;
-    return sectionDisablesCache(section ?? text);
-  }
-  let dir = path.resolve(cwd);
-  for (;;) {
-    for (const { file, section: header } of PYTEST_CONFIGS) {
-      const text = readIfFile(path.join(dir, file));
-      if (text === null) continue;
-      const section = pytestSection(text, header);
-      // pytest.ini is THE config even without a [pytest] section
-      if (section !== null) return sectionDisablesCache(section);
-      if (file === 'pytest.ini' || file === '.pytest.ini') return false;
-    }
-    const parent = path.dirname(dir);
-    if (parent === dir || existsSync(path.join(dir, '.git'))) return false;
-    dir = parent;
-  }
-}
-
-/**
- * Max total length of an injected targeted selector. Linux rejects any single
- * argv string over 128 KiB (MAX_ARG_STRLEN) and Windows cmd.exe lines over
- * 8191 chars; past this budget a full re-run is used instead.
- */
-export const SELECTOR_BUDGET_CHARS = process.platform === 'win32' ? 6000 : 32_768;
 
 /** Keep the per-attempt command echo readable when selectors get long. */
 function truncateForLog(line: string, max = 400): string {

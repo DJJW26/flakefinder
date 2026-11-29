@@ -30,8 +30,8 @@ npm run e2e
   table-driven tests. If you change behavior, change docs/PLAN.md and the tests in
   the same PR.
 - **Handle malformed reports gracefully.** Return usable results alongside warnings.
-- **Quarantine never edits test source files.** Exclusion happens via runner
-  flags only.
+- **Quarantine preserves test source files.** Runner adapters may use flags
+  or a temporary plugin to apply exclusions.
 - **dist/ is committed.** The GitHub Action runs `dist/action/index.cjs`.
   Rebuild and commit changed bundles when source changes affect them. CI checks
   bundle freshness. Git should record `dist/cli.js` with mode `100755`; check

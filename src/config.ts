@@ -1,4 +1,8 @@
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { RUNNER_NAMES as VALID_RUNNERS } from './runner/catalog.js';
+
+export { detectRunner } from './runner/catalog.js';
+
+import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import type { FlakefinderConfig, ResolvedConfig, RunnerKind } from './types.js';
 
@@ -105,8 +109,6 @@ const KNOWN_KEYS: ReadonlySet<string> = new Set([
   'retryMode',
   'timeoutSeconds',
 ]);
-
-const VALID_RUNNERS: readonly RunnerKind[] = ['auto', 'pytest', 'jest', 'mocha', 'go', 'generic'];
 
 function describe(v: unknown): string {
   if (typeof v === 'string') return `"${v}" (string)`;
@@ -330,40 +332,4 @@ export function loadConfig(cwd: string): { config: FlakefinderConfig; path: stri
     dir = parent;
   }
   return { config: {}, path: null };
-}
-
-/**
- * Best-effort test-runner detection from project files. vitest is mapped to
- * `jest` (its --reporter=json output is Jest-shaped).
- */
-export function detectRunner(cwd: string): Exclude<RunnerKind, 'auto'> {
-  const has = (f: string): boolean => {
-    try {
-      statSync(path.join(cwd, f));
-      return true;
-    } catch {
-      return false;
-    }
-  };
-
-  if (has('package.json')) {
-    try {
-      const pkg = JSON.parse(readFileSync(path.join(cwd, 'package.json'), 'utf8')) as Record<
-        string,
-        any
-      >;
-      const deps: Record<string, string> = { ...pkg.dependencies, ...pkg.devDependencies };
-      const scripts = JSON.stringify(pkg.scripts ?? {});
-      if (deps.jest || deps.vitest || /\b(jest|vitest)\b/.test(scripts)) return 'jest';
-      if (deps.mocha || /\bmocha\b/.test(scripts)) return 'mocha';
-    } catch {
-      // fall through to file markers
-    }
-  }
-  if (has('pyproject.toml') || has('pytest.ini') || has('setup.py') || has('setup.cfg'))
-    return 'pytest';
-  if (has('.mocharc.yml') || has('.mocharc.json') || has('.mocharc.js') || has('.mocharc.cjs'))
-    return 'mocha';
-  if (has('go.mod')) return 'go';
-  return 'generic';
 }

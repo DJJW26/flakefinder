@@ -10,6 +10,7 @@ import { renderJson } from '../report/json.js';
 import { renderMarkdown } from '../report/markdown.js';
 import { renderTerminal } from '../report/terminal.js';
 import { escapeControlChars } from '../report/text.js';
+import { RUNNER_NAMES, runnerCatalog } from '../runner/catalog.js';
 import type { FlakefinderConfig, ResolvedConfig, RunnerKind, TestVerdict } from '../types.js';
 import { FLAKEFINDER_VERSION } from '../types.js';
 import { shouldColor } from './color.js';
@@ -48,35 +49,6 @@ function filterVerdicts(
     if (v.classification === 'flaky-suspected') return v.flakeScore >= threshold;
     return false;
   });
-}
-
-function defaultReportsFor(runner: RunnerKind): string[] {
-  switch (runner) {
-    case 'pytest':
-      return ['junit*.xml'];
-    case 'jest':
-      return ['junit.xml', 'test-results/junit*.xml'];
-    case 'mocha':
-      return ['test-results/report.json', 'mocha-report.json'];
-    case 'go':
-      return ['test-output.jsonl'];
-    default:
-      return [];
-  }
-}
-
-function printSetupHints(runner: RunnerKind): void {
-  const hint: Record<RunnerKind, string> = {
-    auto: '  configure "reports" globs in flakefinder.config.json',
-    pytest: `  pytest: ensure reports are written, e.g. in pytest.ini:\n    [pytest]\n    addopts = --junitxml=junit.xml`,
-    jest: `  jest: add the jest-junit reporter (npm i -D jest-junit), jest.config:\n    reporters: ['default', ['jest-junit', { outputDirectory: '.', outputName: 'junit.xml' }]]`,
-    mocha: `  mocha: emit JSON reports:\n    mocha --reporter json --reporter-options output=test-results/report.json`,
-    go: `  go: write the JSON stream to the expected file:\n    go test -json ./... > test-output.jsonl`,
-    generic: '  configure "reports" globs in flakefinder.config.json',
-  };
-  console.log(
-    `\nnext step — make your runner emit machine-readable reports:\n${hint[runner] ?? hint.generic}`,
-  );
 }
 
 /**
@@ -136,7 +108,7 @@ export async function main(argv: string[]): Promise<number> {
     )
     .action((opts: { force?: boolean; runner?: RunnerKind }) => {
       const g = globals();
-      const RUNNERS: readonly string[] = ['auto', 'pytest', 'jest', 'mocha', 'go', 'generic'];
+      const RUNNERS: readonly string[] = RUNNER_NAMES;
       if (opts.runner != null && !RUNNERS.includes(opts.runner)) {
         console.error(
           `flakefinder: --runner must be one of ${RUNNERS.join('|')} (got "${opts.runner}")`,
@@ -161,10 +133,12 @@ export async function main(argv: string[]): Promise<number> {
         exitCode = 2;
         return;
       }
-      const cfg: FlakefinderConfig = { reports: defaultReportsFor(runner), runner };
+      const cfg: FlakefinderConfig = { reports: [...runnerCatalog[runner].reports], runner };
       writeFileSync(configPath, `${JSON.stringify(cfg, null, 2)}\n`, 'utf8');
       console.log(`created ${configPath} (runner: ${runner})`);
-      printSetupHints(runner);
+      console.log(
+        `\nnext step — make your runner emit machine-readable reports:\n${runnerCatalog[runner].hint}`,
+      );
     });
 
   registerRun(program, globals, setExitCode);

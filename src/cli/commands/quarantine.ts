@@ -8,6 +8,7 @@ import {
   QuarantineManager,
 } from '../../quarantine/manager.js';
 import { escapeControlChars } from '../../report/text.js';
+import { runnerCatalog } from '../../runner/catalog.js';
 import { type Globals, resolveCfg, storeFor } from '../context.js';
 
 /** Untrusted text (test names, ids, reasons) made safe for a terminal line. */
@@ -44,7 +45,7 @@ export function registerQuarantine(
           );
         }
         const runner = cfg.runner === 'auto' ? detectRunner(g.cwd) : cfg.runner;
-        if (runner === 'go' || runner === 'generic') {
+        if (runnerCatalog[runner].quarantine === 'none') {
           console.log(
             `note: runner "${runner}" has no per-test exclusion — entries are informational only`,
           );
@@ -75,7 +76,7 @@ export function registerQuarantine(
         }
         const runner = cfg.runner === 'auto' ? detectRunner(g.cwd) : cfg.runner;
         if (
-          (runner === 'jest' || runner === 'mocha') &&
+          runnerCatalog[runner].quarantine === 'names' &&
           ambiguousQuarantineName([v.name], history)
         ) {
           console.error(

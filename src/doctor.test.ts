@@ -76,8 +76,14 @@ describe('doctor resilience (QA round 4)', () => {
 });
 
 describe('doctor history section (QA A5)', () => {
-  const run = (id: string) =>
-    JSON.stringify({ runId: id, timestamp: new Date().toISOString(), results: [] });
+  const run = (id: string, empty = false) =>
+    JSON.stringify({
+      runId: id,
+      timestamp: new Date().toISOString(),
+      results: empty
+        ? []
+        : [{ testId: 'one', name: 'one', suite: 'suite', status: 'pass', durationMs: null }],
+    });
 
   it('history.jsonl as a DIRECTORY: FAIL, ok=false (exit 1), no misleading "0 run(s)"', () => {
     const d = tmp();
@@ -118,7 +124,11 @@ describe('doctor history section (QA A5)', () => {
     const d = tmp();
     const file = path.join(d, '.flakefinder', 'history.jsonl');
     mkdirSync(path.dirname(file), { recursive: true });
-    writeFileSync(file, `{"version":1}\n${run('r1')}\n${run('r2')}\n`, 'utf8');
+    writeFileSync(
+      file,
+      `{"version":1}\n${run('r1')}\n${run('r2')}\n${run('empty', true)}\n`,
+      'utf8',
+    );
     const { lines, ok } = runDoctor(d);
     expect(ok).toBe(true);
     const hist = lines.find((l) => l.message.startsWith('history:'))!;
