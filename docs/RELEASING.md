@@ -35,16 +35,11 @@
 
 ## Tag and publish
 
-Set up the repository's `NPM_TOKEN` Actions secret with an npm token that can
-publish `flakefinder`. The current workflow uses a granular token with direct
-publish access and bypass 2FA enabled. Confirm the credential and package
-permissions before pushing the tag. The release also needs permission to
-create a GitHub Release. [npm token setup](https://docs.npmjs.com/creating-and-viewing-access-tokens/)
-
-Before January 2027, migrate the workflow to npm Trusted Publishing. npm
-plans to remove direct publishing with granular access tokens then. Configure
-the `flakefinder` package and the `release.yml` workflow together, then
-verify publication and provenance on the next release. [npm access-token deprecation](https://docs.npmjs.com/about-access-tokens/) · [Trusted Publishing](https://docs.npmjs.com/trusted-publishers/)
+In the npm settings for `flakefinder`, configure GitHub Actions as a trusted
+publisher. Enter `DJJW26` as the owner, `flakefinder` as the repository, and
+`release.yml` as the workflow filename. Leave the environment blank and allow
+direct publishing with `npm publish`. The workflow obtains an OIDC token on
+the GitHub-hosted runner. [npm Trusted Publishing](https://docs.npmjs.com/trusted-publishers/)
 
 Fetch the latest default branch and tags with `git fetch origin --tags`.
 In a clean checkout of the reviewed release commit from `origin/main`, verify

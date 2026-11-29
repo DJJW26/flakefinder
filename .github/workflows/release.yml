@@ -53,7 +53,6 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '24'
-          registry-url: https://registry.npmjs.org
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           artifact-ids: ${{ needs.verify.outputs.artifact_id }}
@@ -63,7 +62,6 @@ jobs:
         env:
           TAG: ${{ github.ref_name }}
           SHA256: ${{ needs.verify.outputs.sha256 }}
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           tarball="$RUNNER_TEMP/package/flakefinder.tgz"
           echo "$SHA256  $tarball" | sha256sum --check --strict
@@ -74,10 +72,9 @@ jobs:
               exit 0
             fi
           fi
-          : "${NODE_AUTH_TOKEN:?The repository NPM_TOKEN secret is required to publish}"
           dist_tag=latest
           if [[ "${TAG%%+*}" == *-* ]]; then dist_tag=next; fi
-          npm publish "$tarball" --access public --tag "$dist_tag" --provenance
+          npm publish "$tarball" --registry https://registry.npmjs.org --access public --tag "$dist_tag" --provenance
 
   github-release:
     name: Create GitHub Release
