@@ -202,9 +202,17 @@ describe('playwrightParser (QA PAR-21)', () => {
       timestamp: '2026-11-28T00:00:00Z',
       results,
     };
-    expect(buildHistories([run]).map((row) => row.observations.map((o) => o.status))).toEqual([
-      ['pass', 'fail'],
-      ['fail', 'skip'],
+    expect(
+      buildHistories([run]).map((row) => row.observations.map((o) => [o.status, o.durationMs])),
+    ).toEqual([
+      [
+        ['pass', 11],
+        ['fail', undefined],
+      ],
+      [
+        ['fail', 5],
+        ['skip', undefined],
+      ],
     ]);
     const verdicts = classifyAll([run], resolveConfig({}));
     expect(verdicts.find((row) => row.testId === results[0]!.testId)).toMatchObject({
