@@ -46,6 +46,14 @@ describe('computeNewFlakes', () => {
     const current = [verdict('a', 'flaky-confirmed')];
     expect(computeNewFlakes(current, previous)).toEqual([]);
   });
+
+  it('treats unknown persisted classifications as non-flaky', () => {
+    const previous = JSON.parse(
+      JSON.stringify([{ ...verdict('a', 'passing'), classification: '__proto__' }]),
+    );
+    const current = [verdict('a', 'flaky-confirmed')];
+    expect(computeNewFlakes(current, previous)).toEqual(current);
+  });
 });
 
 describe('computeFixedFlakes', () => {

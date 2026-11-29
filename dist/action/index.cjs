@@ -129170,7 +129170,7 @@ var FLAKY_BY_CLASS = {
   gone: false
 };
 function isFlakyVerdict(verdict) {
-  return FLAKY_BY_CLASS[verdict.classification];
+  return FLAKY_BY_CLASS[verdict.classification] === true;
 }
 
 // src/util/project-results.ts

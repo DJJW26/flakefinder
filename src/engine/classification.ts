@@ -12,5 +12,5 @@ const FLAKY_BY_CLASS = {
 } satisfies Record<Classification, boolean>;
 
 export function isFlakyVerdict(verdict: Pick<TestVerdict, 'classification'>): boolean {
-  return FLAKY_BY_CLASS[verdict.classification];
+  return FLAKY_BY_CLASS[verdict.classification] === true;
 }
