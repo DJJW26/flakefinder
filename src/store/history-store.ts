@@ -30,6 +30,12 @@ export class StoreBusyError extends Error {}
 
 /** A lock older than this is treated as abandoned by a dead process. */
 const LOCK_STALE_MS = 30_000;
+const lockWaitState = new Int32Array(new SharedArrayBuffer(4));
+
+/** Windows can briefly refuse access while another process releases the lock. */
+function lockInTransition(code: string | undefined): boolean {
+  return process.platform === 'win32' && (code === 'EPERM' || code === 'EBUSY');
+}
 
 function uniqueSuffix(): string {
   return `${process.pid}-${randomBytes(6).toString('hex')}`;
@@ -168,6 +174,14 @@ function isTestResult(result: unknown): boolean {
     (result.durationMs === null || Number.isFinite(result.durationMs)) &&
     isOptionalString(result.message) &&
     isOptionalString(result.stack) &&
+    isOptionalString(result.file) &&
+    isOptionalString(result.playwrightProject) &&
+    isOptionalString(result.reportScope) &&
+    (result.reportedOutcome === undefined ||
+      result.reportedOutcome === 'expected' ||
+      result.reportedOutcome === 'unexpected' ||
+      result.reportedOutcome === 'flaky' ||
+      result.reportedOutcome === 'skipped') &&
     (result.attempts === undefined ||
       (Array.isArray(result.attempts) && result.attempts.every(isTestStatus)))
   );
@@ -182,6 +196,7 @@ function hasValidRunData(record: Record<string, unknown>): boolean {
     isOptionalString(record.commitSha) &&
     isOptionalString(record.branch) &&
     isOptionalString(record.ciRunId) &&
+    isOptionalString(record.reportFile) &&
     Array.isArray(record.results) &&
     record.results.every(isTestResult)
   );
@@ -266,7 +281,7 @@ export class HistoryStore {
     }
     if (this.formatVersion !== null && this.formatVersion > STORE_FORMAT_VERSION) {
       this.warn(
-        `store format v${this.formatVersion} is newer than this flakefinder (v${STORE_FORMAT_VERSION}) — unknown fields will be preserved`,
+        `store format v${this.formatVersion} is newer than this flakefinder (v${STORE_FORMAT_VERSION}) — some records may be unreadable`,
         true,
       );
     }
@@ -364,18 +379,22 @@ export class HistoryStore {
             'If the writer stopped on another host or during lock recovery, verify all writers have stopped before removing the abandoned lock and its .recover-* file.',
         );
       }
-      let content: string;
+      let content: string | undefined;
       try {
         content = readFileSync(this.lockPath, 'utf8');
       } catch (err) {
         const code = (err as NodeJS.ErrnoException).code;
         if (code === 'ENOENT') continue; // released in between — retry now
-        throw this.lockError(code, 'exists but cannot be read as a lock file');
+        if (!lockInTransition(code)) {
+          throw this.lockError(code, 'exists but cannot be read as a lock file');
+        }
       }
-      const ageMs = lockAgeMs(this.lockPath, content);
-      if (ageMs === null) continue; // vanished — retry now
-      if (ageMs > LOCK_STALE_MS && breakStaleLock(this.lockPath, content)) continue;
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+      if (content !== undefined) {
+        const ageMs = lockAgeMs(this.lockPath, content);
+        if (ageMs === null) continue; // vanished — retry now
+        if (ageMs > LOCK_STALE_MS && breakStaleLock(this.lockPath, content)) continue;
+      }
+      Atomics.wait(lockWaitState, 0, 0, 50);
     }
   }
 
@@ -387,8 +406,9 @@ export class HistoryStore {
   }
 
   /**
-   * One attempt to take the lock: true on success, false ONLY when another
-   * process holds it (EEXIST). Anything else — read-only directory (EACCES,
+   * One attempt to take the lock: true on success, false when another process
+   * holds it (EEXIST) or Windows reports it is in transition. Permanent errors
+   * such as a read-only directory (EACCES,
    * EROFS), missing dir, … — throws: retrying cannot fix it, and treating it
    * as "held" used to spin forever.
    */
@@ -420,7 +440,7 @@ export class HistoryStore {
         return true;
       } catch (err2) {
         const code2 = (err2 as NodeJS.ErrnoException).code;
-        if (code2 === 'EEXIST') return false;
+        if (code2 === 'EEXIST' || lockInTransition(code2)) return false;
         throw this.lockError(code2, 'cannot be created');
       }
     } finally {
@@ -525,14 +545,20 @@ export class HistoryStore {
         }
         return;
       }
+      if (fresh.formatVersion !== null && fresh.formatVersion > STORE_FORMAT_VERSION) {
+        // The current decoder can omit newer records. Rewriting its output could lose data.
+        this.adopt(fresh);
+        this.warn(
+          `history prune skipped for newer store format v${fresh.formatVersion}: ${this.path}`,
+        );
+        return;
+      }
       const keep = lastRuns(source, maxRuns);
       if (keep.length === source.length) {
         this.adopt(fresh);
         return;
       }
-      // always (re)write the header; a newer-version header is preserved
-      // rather than downgraded, since unknown fields are kept verbatim
-      const version = Math.max(fresh.formatVersion ?? STORE_FORMAT_VERSION, STORE_FORMAT_VERSION);
+      const version = STORE_FORMAT_VERSION;
       const tmp = `${this.path}.tmp`;
       const fd = openSync(tmp, 'w');
       try {

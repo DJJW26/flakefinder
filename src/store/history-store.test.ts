@@ -12,7 +12,7 @@ import {
 } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { RunRecord } from '../types.js';
 import {
   breakStaleLock,
@@ -21,6 +21,11 @@ import {
   snapshotPath,
   subscribeStoreWarnings,
 } from './history-store.js';
+
+vi.mock('node:fs', async (importOriginal) => {
+  const fs = await importOriginal<typeof import('node:fs')>();
+  return { ...fs, readFileSync: vi.fn(fs.readFileSync) };
+});
 
 let dirs: string[] = [];
 
@@ -55,6 +60,22 @@ function record(runId: string, status: string): RunRecord {
 }
 
 describe('HistoryStore', () => {
+  it.skipIf(process.platform !== 'win32')(
+    'retries a transient permission error while another writer removes the lock',
+    () => {
+      const store = tmpStore();
+      const lock = `${store.path}.lock`;
+      writeFileSync(lock, 'another writer');
+      vi.mocked(readFileSync).mockImplementationOnce(() => {
+        rmSync(lock);
+        throw Object.assign(new Error('Windows lock is pending removal'), { code: 'EPERM' });
+      });
+      const next = record('after-release', 'pass');
+      store.append(next);
+      expect(store.runs()).toEqual([next]);
+    },
+  );
+
   it('append → new instance loadAll round-trip', () => {
     const a = tmpStore();
     const first = record('r1', 'pass');
@@ -414,23 +435,31 @@ describe('prune keeps the format header (R5 #1)', () => {
     expect(fresh.warnings).toEqual([]);
   });
 
-  it('prune preserves a newer version and unknown fields on retained records', () => {
+  it('prune leaves newer-format history intact, including records it cannot decode', () => {
     const a = tmpStore();
+    const old = record('old', 'pass');
+    a.append(old);
+    expect(a.runs()).toEqual([old]);
     const latest = record('latest', 'pass');
     const extended = {
       ...latest,
       futureRunField: { label: 'new' },
       results: latest.results.map((result) => ({ ...result, futureTestField: true })),
     };
-    const lines = [{ version: 7 }, record('old', 'pass'), extended];
-    writeFileSync(a.path, `${lines.map((line) => JSON.stringify(line)).join('\n')}\n`, 'utf8');
+    const unknown = {
+      ...record('future', 'pass'),
+      results: [{ ...latest.results[0], status: 'future-status' }],
+    };
+    const lines = [{ version: 7, futureHeaderField: true }, old, extended, unknown];
+    const original = Buffer.from(`${lines.map((line) => JSON.stringify(line)).join('\n')}\n`);
+    writeFileSync(a.path, original);
 
     a.prune(1);
 
-    expect(headerOf(a.path)).toEqual({ version: 7 });
-    const fresh = new HistoryStore(path.dirname(a.path));
-    expect(fresh.loadAll()).toEqual([extended]);
-    expect(fresh.formatVersion).toBe(7);
+    expect(readFileSync(a.path)).toEqual(original);
+    expect(a.runs()).toEqual([old, extended]);
+    expect(a.formatVersion).toBe(7);
+    expect(a.warnings).toContainEqual(expect.stringContaining('prune skipped'));
   });
 });
 

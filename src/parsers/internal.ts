@@ -1,6 +1,7 @@
 /**
  * Shared helpers internal to src/parsers — not part of the frozen public contract.
  */
+import { XMLValidator } from 'fast-xml-parser';
 import type { TestStatus } from '../types.js';
 
 /**
@@ -19,6 +20,18 @@ export const XML_OPTIONS = {
   parseAttributeValue: false,
   htmlEntities: true,
 } as const;
+
+/**
+ * Check for a closed XML root after a lenient parse. The closing tag suffices
+ * for ordinary reports. Validate ambiguous endings, such as a trailing
+ * comment, a self-closing root, or a closing tag shared with an inner suite.
+ */
+export function hasClosedXmlRoot(content: string, rootName: string, root: unknown): boolean {
+  const end = content.trimEnd();
+  const lastTag = end.slice(end.lastIndexOf('<') + 1, -1).trimEnd();
+  if (lastTag === `/${rootName}` && !(isObj(root) && Object.hasOwn(root, rootName))) return true;
+  return XMLValidator.validate(content) === true;
+}
 
 /** True for a non-null, non-array object. */
 export function isObj(v: unknown): v is Record<string, unknown> {

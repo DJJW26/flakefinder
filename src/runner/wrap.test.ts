@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -92,6 +92,27 @@ describe('runLive', () => {
     const stable = result.verdicts.find((v) => v.name === 'stable test')!;
     expect(stable.classification).toBe('passing');
   }, 30_000);
+
+  it.each([true, false])(
+    'applies the selected color setting to live output (%s)',
+    async (color) => {
+      const cwd = tmpCwd();
+      const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+      writeFileSync(path.join(cwd, 'script.js'), SCRIPT_ALL_PASS, 'utf8');
+      const result = await runLive(['node', 'script.js'], cfg(), {
+        retries: 0,
+        cwd,
+        applyQuarantine: false,
+        color,
+      });
+      expect(result.finalExitCode).toBe(0);
+      const line = log.mock.calls.find(([message]) =>
+        message.includes('flakefinder: attempt'),
+      )?.[0];
+      expect(line).toContain('flakefinder: attempt 1/1');
+      expect(line?.includes('\x1b[')).toBe(color);
+    },
+  );
 
   it('passes a multiline argument containing an ampersand verbatim', async () => {
     const cwd = tmpCwd();
@@ -303,6 +324,34 @@ process.exit(n === 1 ? 1 : 0);
     expect(result.suiteFlake).toBe(true);
     expect(result.finalExitCode).toBe(1);
   }, 60_000);
+
+  it.each([true, false])(
+    'uses the suite exit codes when JUnit reports contain no tests (failOnFlakes: %s)',
+    async (failOnFlakes) => {
+      const cwd = tmpCwd();
+      writeFileSync(
+        path.join(cwd, 'script.js'),
+        `require('fs').writeFileSync('junit.xml', '<testsuite name="empty" tests="0"></testsuite>');\n${SCRIPT_EXIT_FLIP}`,
+      );
+      vi.spyOn(console, 'log').mockImplementation(() => {});
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const result = await runLive(
+        ['node', 'script.js'],
+        cfg({ reports: ['junit.xml'], failOnFlakes }),
+        {
+          retries: 1,
+          cwd,
+          applyQuarantine: false,
+        },
+      );
+      expect(result.usedReportFiles).toEqual([path.join(cwd, 'junit.xml')]);
+      expect(result.verdicts).toEqual([]);
+      expect(result.suiteFlake).toBe(true);
+      expect(result.finalExitCode).toBe(failOnFlakes ? 1 : 0);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('no usable test results'));
+    },
+    60_000,
+  );
 
   it('quarantine flags join the runner segment when shell operators are present', async () => {
     const cwd = tmpCwd();
@@ -920,7 +969,6 @@ describe('user-supplied name selector (R5 optional)', () => {
     const { userSelectorClash } = await import('./wrap.js');
     expect(userSelectorClash(['jest', '-t', 'foo'], ['-t', 'x'])).toBe(true);
     expect(userSelectorClash(['jest', '--testNamePattern=foo'], ['-t', 'x'])).toBe(true);
-    expect(userSelectorClash(['mocha', '-g', 'foo'], ['--grep', 'x'])).toBe(true);
     expect(userSelectorClash(['go', 'test', '-run=TestA', './...'], ['-run', 'x'])).toBe(true);
     expect(userSelectorClash(['jest', '--ci'], ['-t', 'x'])).toBe(false);
     expect(userSelectorClash(['pytest', '-k', 'foo'], ['--lf'])).toBe(false);
@@ -1064,19 +1112,64 @@ describe("user's own name selector is merged, not overridden (QA RUN-3)", () => 
     expect(new RegExp(eq.extraArgs[1]!).test('x gamma')).toBe(true);
   });
 
-  it('mocha: --grep "/re/" form and literal --fgrep; --invert is left alone', async () => {
-    const { mergeUserSelector } = await import('./wrap.js');
-    const ours = '^(?:.* )?(?:b)\\s*$';
-    const g = mergeUserSelector(['mocha', '--grep', '/api/'], ['--grep', ours]);
-    expect(g.command).toEqual(['mocha']);
-    expect(new RegExp(g.extraArgs[1]!).test('api b')).toBe(true);
-    expect(new RegExp(g.extraArgs[1]!).test('web b')).toBe(false);
-    const f = mergeUserSelector(['mocha', '--fgrep', 'a.b'], ['--grep', ours]);
-    expect(new RegExp(f.extraArgs[1]!).test('axb b')).toBe(false); // literal dot
-    expect(new RegExp(f.extraArgs[1]!).test('a.b b')).toBe(true);
-    const inv = mergeUserSelector(['mocha', '--grep', 'x', '--invert'], ['--grep', ours]);
-    expect(inv.userPatterns).toEqual([]);
-    expect(inv.command).toEqual(['mocha', '--grep', 'x', '--invert']);
+  it('applies Mocha quarantine without replacing filters resolved by Mocha', async () => {
+    const cwd = tmpCwd();
+    const mocha = path.join(cwd, 'node_modules', 'mocha');
+    mkdirSync(mocha, { recursive: true });
+    writeFileSync(
+      path.join(mocha, 'index.js'),
+      `
+class Runner {
+  grep(pattern, invert) {
+    this.titles = ['s healthy', 's quarantined', 's outside'].filter(
+      title => pattern.test(title) !== Boolean(invert),
+    );
+    return this;
+  }
+}
+module.exports = { Runner };
+`,
+    );
+    writeFileSync(
+      path.join(cwd, 'flakefinder.quarantine.json'),
+      JSON.stringify({
+        version: 1,
+        entries: [
+          {
+            testId: 'quarantine-test',
+            suite: 's',
+            name: 'quarantined',
+            reason: 'test',
+            quarantinedAt: '2026-11-28T00:00:00Z',
+            flakeScore: 50,
+          },
+        ],
+      }),
+    );
+    writeFileSync(
+      path.join(cwd, 'mocha-args.cjs'),
+      `
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+const plugin = args[args.indexOf('--require') + 1];
+require(plugin);
+const { Runner } = require('mocha');
+const pattern = new RegExp(args[args.indexOf('--fgrep') + 1]);
+const { titles } = new Runner().grep(pattern, args.includes('--invert'));
+fs.writeFileSync('argv.json', JSON.stringify({ args, titles, plugin }));
+`,
+    );
+    const result = await runLive(
+      ['node', 'mocha-args.cjs', '--fgrep', 'outside', '--invert'],
+      cfg({ runner: 'mocha', reports: [] }),
+      { retries: 0, cwd, applyQuarantine: true },
+    );
+    expect(result.finalExitCode).toBe(0);
+    const observed = JSON.parse(readFileSync(path.join(cwd, 'argv.json'), 'utf8'));
+    expect(observed.args.slice(0, 3)).toEqual(['--fgrep', 'outside', '--invert']);
+    expect(observed.args).not.toContain('--grep');
+    expect(observed.titles).toEqual(['s healthy']);
+    expect(existsSync(observed.plugin)).toBe(false);
   });
 
   it('go -run and later shell segments are not touched', async () => {

@@ -33,8 +33,8 @@ a run with only retry-rescued tests from one with failures still present.
 
 **HISTORY — `flakefinder ingest` / `report` / `html`**
 Every parsed run lands in an append-only JSONL store (`.flakefinder/history.jsonl`).
-The engine replays each test's timeline and classifies it: same-commit flips
-(failed *and* passed on one commit — the strongest possible signal), retry
+The engine replays each test's timeline. Same-commit flips
+(a failure and a pass on one commit), retry
 rescues, and flip-flop patterns across commits (or across runs, when no git
 metadata exists) each count toward a 0–100 flake score with a confidence
 value. Weeks of CI runs turn into a ranked list of worst offenders.
@@ -43,10 +43,10 @@ value. Weeks of CI runs turn into a ranked list of worst offenders.
 
 | Verdict | Meaning |
 |---|---|
-| `FLAKY (confirmed)` | observed both a failure and a pass on the same commit |
+| `FLAKY (confirmed)` | observed a failure and a pass on the same code state |
 | `FLAKY (retry-rescued)` | failed, then passed on a retry of the same run |
 | `FLAKY (suspected)` | result flipped ≥ 2 times across commits/runs; score-gated |
-| `FAILING` | last 5 observations all failed |
+| `FAILING` | last five observed runs all failed, or all available runs if fewer than five, with at least `minRuns` |
 | `NEW FAILURE` | failed on the latest run, not enough data yet to say more |
 | passing / skipped / gone | healthy, always-skipped, not seen in 30 runs |
 
@@ -56,8 +56,8 @@ median), `recently-fixed` (failed historically, stably passing now),
 
 ## Quickstart
 
-Your test runner must emit a machine-readable report (one flag — see the
-table below). Then:
+Configure your test runner to emit a machine-readable report using the
+table below. For example, with Jest:
 
 ```console
 $ npx flakefinder init
@@ -75,48 +75,28 @@ flakefinder: attempt 2/3 → npm test
 flakefinder: attempt 3/3 → npm test
   … the other test still fails on the final attempt …
 
-flakefinder — 5 tracked test(s), 2 need attention
-
-FLAKY (confirmed) — 1
-   90  conf 100%  runs   3  pass  33%  med    1ms  flaky-counter fails on odd counts :: flaky-counter fails on odd counts
-
-FAILING — 1
-    0  conf  40%  runs   3  pass   0%  med    2ms  always-fail fails deterministically :: always-fail fails deterministically
-
-ok: 3 passing · 0 skipped · 0 gone from recent runs
-
-next steps:
-  • quarantine the worst offender:
-      flakefinder quarantine add b6930d21e68e49f7
-  • full interactive report: flakefinder html
-
-$ echo $?
-1        # a failure persisted through the final attempt
+  … flakefinder reports the recovered test and the remaining failure …
+  … the command exits with status 1 …
 
 $ npx flakefinder report          # terminal table from accumulated history
 $ npx flakefinder report --flakes-only --no-color   # CI-friendly, problems only
 $ npx flakefinder html            # writes flakefinder-report.html — open it
 ```
 
-<!-- TODO: screenshot: terminal report -->
-
-The sample above is the real output of this repo's jest fixture
-(`fixtures/jest-project`), where `flaky-counter` fails on odd invocations by
-design and `always-fail` never passes.
-
-<!-- TODO: screenshot: dashboard -->
+The excerpt illustrates the Jest fixture in `fixtures/jest-project`. Its
+`flaky-counter` fails on odd invocations, and `always-fail` fails every time.
 
 ## Supported report formats
 
 | Format | Runners | How to make your runner emit it |
 |---|---|---|
 | JUnit XML | pytest, Jest (jest-junit), vitest (junit reporter), Maven/surefire, anything JUnit-shaped | pytest: `--junitxml=junit.xml` · jest: `reporters: ['default', ['jest-junit', { outputDirectory: '.', outputName: 'junit.xml' }]]` |
-| Jest JSON | Jest, vitest (`--json` stream) | `jest --json --outputFile=jest.json` (flakefinder also accepts jest-junit XML) |
+| Jest-compatible JSON | Jest, Vitest | Jest `jest --json --outputFile=jest.json` or Vitest `vitest run --reporter=json --outputFile=jest.json` |
 | Mocha JSON | Mocha, mocha-wrapper runners | `mocha --reporter json --reporter-options output=test-results/report.json` |
 | go test -json | Go | `go test -json ./... > test-output.jsonl` (add `-count=1` to defeat Go's result cache) |
 | TAP | node:test (`--test-reporter=tap`), TAP14 producers | `node --test --test-reporter=tap > tap.txt` |
 | TRX | .NET (`dotnet test`), VSTest | `dotnet test --logger "trx;LogFileName=results.trx"` |
-| Playwright JSON | Playwright (per-attempt retries) | `PLAYWRIGHT_JSON_OUTPUT_NAME=pw.json npx playwright test --reporter=json` |
+| Playwright JSON | Playwright (per-attempt retries) | `npx playwright test --reporter=json > pw.json` |
 | pytest-json-report | pytest with the `pytest-json-report` plugin | `pytest --json-report --json-report-file=report.json` |
 
 Reports may be UTF-8 or UTF-16 (e.g. PowerShell `>` output) and may be gzip-compressed.
@@ -129,7 +109,7 @@ repo are fine. Point `flakefinder.config.json` → `reports` globs at them.
 ```yaml
       - run: npm test            # your tests write report files
       - name: flakefinder
-        uses: DJJW26/flakefinder@f1bc4dd92ad2a11ac49d74d7ac272f9f25e11d7f
+        uses: DJJW26/flakefinder@024fccee61b5ac58e18adf35e2739c7231192e64 # v1.2.0
         if: always()
         with:
           fail-on-new-flakes: 'false'
@@ -142,22 +122,17 @@ separate histories automatically. Full input/output reference, matrix and
 monorepo recipes: [docs/github-action.md](docs/github-action.md).
 
 Start with reporting and review the results from your own suite before
-enabling `fail-on-new-flakes`. The example pins a full commit SHA from `main`
-so each workflow run uses the same Action code.
+enabling `fail-on-new-flakes`. The example pins the commit tagged `v1.2.0`.
 
 ## Quarantine
 
+Replace `YOUR_TEST_ID` with the ID from `flakefinder report --format json`.
+
 ```console
-$ npx flakefinder quarantine add b6930d21e68e49f7 --reason "order-dependent"
-quarantined flaky-counter fails on odd counts :: flaky-counter fails on odd counts (flaky-confirmed, score 90)
-
+$ npx flakefinder quarantine add YOUR_TEST_ID --reason "order-dependent"
 $ npx flakefinder quarantine list
-1 quarantined test(s):
-  b6930d21e68e49f7  flaky-counter fails on odd counts :: flaky-counter fails on odd counts  (score 90, order-dependent)
-next run will add: -t ^(?!.*(?:flaky-counter fails on odd counts))
-
-$ npx flakefinder run -- npm test     # quarantined tests are now excluded
-$ npx flakefinder quarantine remove b6930d21e68e49f7
+$ npx flakefinder run -- npm test     # supported runners exclude the quarantined tests
+$ npx flakefinder quarantine remove YOUR_TEST_ID
 $ npx flakefinder quarantine prune    # releases entries with positive evidence of health
 ```
 
@@ -184,14 +159,13 @@ tracked and reported, but not auto-excluded.
 
 **How much overhead does `run` add?**
 Retries run only after a failed attempt. By default, supported runners retry
-just the failed tests and other runners retry the full command. A green suite
-runs once. Set the retry limit with `-R` or `liveRetries`, or ingest reports
+just the failed tests when the reports identify them. Other retries rerun the
+full command. A green suite runs once. Set the retry limit with `-R` or `liveRetries`, or ingest reports
 directly to skip live retries.
 
 **What happens when tests get renamed?**
-Identity is `sha256(suite + name)`, so a rename forks history: the old test
-goes `gone`, the new one starts fresh. Live with it by renaming deliberately
-(fresh history is honest), or keep names stable and change the *assertions*.
+A rename starts a new history. See the usage guide for file and report scopes
+available in the development checkout. [Test identity](docs/USAGE.md#test-identity)
 
 **Monorepo support?**
 Yes — run each package with `--cwd <dir>` (config, reports, and store resolve
@@ -199,16 +173,16 @@ relative to it), or use the Action's `working-directory` input. Each package
 keeps its own history store.
 
 **Does it modify my tests or my runner config?**
-No. `init` writes one new file (`flakefinder.config.json`), `run` only reads
-report files your runner writes, and quarantine works by appending runner
-flags — never by editing sources. The one thing you must do yourself is turn
-on machine-readable reports (one flag, shown in the table above).
+`init` creates `flakefinder.config.json`. `run` invokes your command, reads its
+reports, and saves history. Quarantine applies runner filters. Configure your
+test runner to write reports using the supported formats above.
 
 **Where does my data live, and who can see it?**
-`.flakefinder/history.jsonl` next to your config — plain JSON Lines, one run
-per line. `cat` it, grep it, delete it, gitignore it (init reminders do).
-Nothing is uploaded anywhere unless you use the GitHub Action, in which case
-history lives in your repository's actions cache.
+By default the CLI writes `.flakefinder/history.jsonl` under the working
+directory. Multiple records can belong to one run. The Action stores history
+in GitHub Actions cache and can publish PR comments and a dashboard artifact.
+With GitLab credentials configured, `flakefinder ci` can post an MR note.
+See the [privacy details](docs/USAGE.md#privacy).
 
 **Does it work with runner X?**
 If X can emit JUnit XML, Jest JSON, Mocha JSON, `go test -json`, TAP, TRX,
@@ -230,6 +204,7 @@ pipeline: run → retries → classify → report → dashboard → quarantine.
 ## Project documentation
 
 - [Usage guide](docs/USAGE.md) for CLI commands, configuration, and report formats.
+- [Technical guide](docs/EXPLAINER.md) for architecture and scoring.
 - [Project context](docs/PROJECT_CONTEXT.md) for the codebase and build map.
 - [Release runbook](docs/RELEASING.md) for preparing releases and verifying Windows, Ubuntu, and macOS builds.
 

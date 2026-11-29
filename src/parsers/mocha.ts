@@ -34,7 +34,7 @@
  * Never throws: malformed input produces warnings.
  */
 import type { ReportParser, TestCaseResult, TestStatus } from '../types.js';
-import { makeTestId } from '../util/test-id.js';
+import { makeTestId, testFileScope } from '../util/test-id.js';
 import {
   flakyRetryMessage,
   flakyRetryWarning,
@@ -107,10 +107,12 @@ function mochawesomeEntries(roots: unknown[]): Array<[Record<string, unknown>, T
   const onlyFile = files.size === 1 ? [...files][0] : undefined;
 
   const out: Array<[Record<string, unknown>, TestStatus]> = [];
-  const walk = (suite: unknown): void => {
+  const walk = (suite: unknown, inheritedFile?: string): void => {
     if (!isObj(suite)) return;
     const file =
-      typeof suite.fullFile === 'string' && suite.fullFile !== '' ? suite.fullFile : onlyFile;
+      typeof suite.fullFile === 'string' && suite.fullFile !== ''
+        ? suite.fullFile
+        : (inheritedFile ?? onlyFile);
     const toEntry = (t: Record<string, unknown>): Record<string, unknown> => {
       const err = isObj(t.err) ? { message: t.err.message, stack: t.err.estack } : t.err;
       return { ...t, file, err };
@@ -127,7 +129,7 @@ function mochawesomeEntries(roots: unknown[]): Array<[Record<string, unknown>, T
     for (const h of hooks) {
       if (isObj(h) && h.state === 'failed') out.push([toEntry(h), 'fail']);
     }
-    for (const child of Array.isArray(suite.suites) ? suite.suites : []) walk(child);
+    for (const child of Array.isArray(suite.suites) ? suite.suites : []) walk(child, file);
   };
   for (const root of roots) walk(root);
   return out;
@@ -170,7 +172,11 @@ export const mochaParser: ReportParser = {
     return Array.isArray(doc.passes) && Array.isArray(doc.failures);
   },
 
-  parse(content: string, sourcePath: string): { results: TestCaseResult[]; warnings: string[] } {
+  parse(
+    content: string,
+    sourcePath: string,
+    cwd?: string,
+  ): { results: TestCaseResult[]; warnings: string[] } {
     const results: TestCaseResult[] = [];
     const warnings: string[] = [];
 
@@ -269,18 +275,21 @@ export const mochaParser: ReportParser = {
       const finalStatus: TestStatus = statuses[n] ?? 'pass';
 
       const suite = deriveSuite(entry, title, fullTitle);
+      const file = typeof entry.file === 'string' ? entry.file.trim().replace(/\\/g, '/') : '';
+      const scope = file && file !== suite ? testFileScope(file, cwd) : undefined;
       const isHook = HOOK_TITLE.test(title);
       const name = isHook ? hookName(title) : title;
       if (isHook && finalStatus === 'fail') hooks.push(`${suite} ${name}`);
       const durationMs = msOf(entry.duration);
 
       const result: TestCaseResult = {
-        testId: makeTestId(suite, name),
+        testId: makeTestId(suite, name, scope),
         suite,
         name,
         status: finalStatus,
         durationMs,
       };
+      if (scope !== undefined) result.file = scope;
 
       const err = entry.err;
       if (typeof err === 'string') {

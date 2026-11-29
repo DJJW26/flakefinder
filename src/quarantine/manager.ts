@@ -4,6 +4,27 @@ import { titleAlternation } from '../runner/adapters.js';
 import type { QuarantineEntry, RunnerKind, RunRecord, TestVerdict } from '../types.js';
 import { renameOverSync } from '../util/atomic-rename.js';
 
+/** Name selectors cannot safely quarantine one of several recorded scoped tests. */
+export function ambiguousQuarantineName(names: string[], runs: RunRecord[]): string | undefined {
+  const selected = new Set(names);
+  const sources = new Map<string, string>();
+  for (const run of runs) {
+    for (const result of run.results) {
+      if (
+        (result.file === undefined && result.reportScope === undefined) ||
+        !selected.has(result.name)
+      ) {
+        continue;
+      }
+      const source = JSON.stringify([result.file, result.reportScope]);
+      const previous = sources.get(result.name);
+      if (previous !== undefined && previous !== source) return result.name;
+      sources.set(result.name, source);
+    }
+  }
+  return undefined;
+}
+
 interface QuarantineFile {
   version: 1;
   entries: QuarantineEntry[];

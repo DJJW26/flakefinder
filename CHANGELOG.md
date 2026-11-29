@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased
+
+- Reject conflicting report scopes before writing history. The GitHub Action
+  finds nested reports from bare config includes and still honors glob exclusions.
+- Preserve the GitHub Action's original comparison baseline before advancing
+  the latest snapshot so a retry can still flag a new flake after an interruption.
+- Apply the live flake gate when a failed attempt recovers and the reports
+  contain no test results.
+- Skip pruning newer-format history files so records that require a newer
+  reader stay on disk.
+- Test IDs use source paths when supplied by Jest, Vitest, Mocha, or JUnit.
+  `reportScopes` can separate reports whose producers omit file paths.
+  Review existing quarantine entries after upgrading scoped IDs.
+- Preserve Playwright's reported verdict and execution order. Combine JUnit
+  project results across reports that share a run ID and attempt.
+- Keep GitHub Action history files separate for keyed steps or steps with
+  custom working directories. Keyed outputs include the stream ID, and
+  `report-json` identifies the resulting JSON file.
+- Preserve the CLI's new-flake baseline across attempts of a GitHub workflow
+  run. When the CLI gate has no usable results, it exits `2` and retains its
+  previous snapshot.
+- Preserve Mocha's configured filters when combining them with quarantine or
+  targeted retries.
+
 ## 1.2.0
 
 QA rounds 5 and 6. Round 5 fixed every High finding. Round 6 closes the
@@ -306,7 +330,7 @@ QA round 2 (independent agent, all findings double-verified):
 - **fix**: flake detection no longer goes blind outside git repositories —
   flip-flop detection falls back to per-run buckets when no commit SHA exists.
 - **fix**: GitHub Action `history-max-runs` input is now honored.
-- QA pass results and open items: docs/QA_FINDINGS.md.
+- The [technical guide](docs/EXPLAINER.md#part-9--qa-war-stories-real-bugs-what-they-teach) records examples from earlier QA rounds.
 
 ## 0.1.0
 

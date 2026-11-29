@@ -9,12 +9,13 @@ labels: bug
 **What did you expect?**
 
 **Output**
-<!-- Paste the flakefinder output (it redacts secrets, but double-check) -->
+<!-- Remove credentials and sensitive data from output and report files before sharing. -->
 
 **Environment**
 - flakefinder version (`flakefinder version`):
-- OS:
-- Test runner (jest/vitest/pytest/go + version):
+- OS and shell:
+- Node.js version (`node --version`):
+- Test runner and version:
 - Report format written by your runner:
 
 **Minimal repro** (if possible)

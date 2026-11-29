@@ -95,6 +95,7 @@ describe('history-key defaults to the matrix (QA ACT-4)', () => {
     expect(normalizeHistoryKey('null')).toBe('');
     expect(normalizeHistoryKey('  ')).toBe('');
     expect(normalizeHistoryKey('{}')).toBe('');
+    expect(normalizeHistoryKey('{\n  }')).toBe('');
     const gh = { sha: 's', runId: '1', runAttempt: '1', job: 'test' };
     expect(
       cacheKeys(gh, { workingDirectory: '.', historyKey: normalizeHistoryKey('null') }),

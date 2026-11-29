@@ -12,9 +12,8 @@
  * Identity — the same as Playwright's JUnit reporter, so switching reporters keeps history:
  * - suite = the file suite title (JUnit `classname`)
  * - name  = describe titles + spec title joined with ' › ' (JUnit `name`)
- * The project is NOT part of the id (JUnit's hostname only). Unlike JUnit, whose per-project
- * rows share that id and mask each other (last one wins), the projects of one spec are folded
- * into ONE row here: the most severe project wins (error/fail, then a pass that needed a
+ * The project is not part of the id (JUnit's hostname only). The projects of one spec are
+ * folded into one row: the most severe project wins (error/fail, then a pass that needed a
  * retry, then pass, then skip), and its message is prefixed with `[<project>]` when the spec
  * ran in several projects.
  *
@@ -22,15 +21,17 @@
  * (status equals `expectedStatus` — so a passing `test.fail()` is a pass) or 'fail'
  * (otherwise, including timedOut). 'interrupted' results are ignored, as Playwright's own
  * outcome() does; a test with no remaining result did not run → 'skip'. The final attempt is
- * the result's status; `attempts` lists them all (oldest first) when there was more than one.
+ * the result's status unless Playwright supplies a different aggregate verdict.
+ * In that case the aggregate is kept separately and the attempt order is preserved.
  * A test that passed on a retry stays 'pass' with the usual "flaky: failed k of n attempts
  * before passing on Playwright retry" message and one warning per file; one that failed every
  * attempt notes "(failed all n attempts)". `--repeat-each` repetitions of a project are
- * appended to its attempts; a failure in any of them makes the row 'fail' (listed last).
+ * appended to its attempts; the row fails if any repetition fails, and otherwise
+ * passes if any repetition passes.
  *
  * message = the failing attempt's `error.message` (ANSI stripped, 2000 chars), stack =
  * `error.stack` (1000 chars); a skip carries its `skip` annotation's description.
- * durationMs = the final attempt's duration, rounded.
+ * durationMs = the last attempt matching the reported status, rounded.
  *
  * Top-level `errors` (config errors, a spec file that failed to load, global setup) make the
  * run fail without any test failing: they become one synthetic error row (suite 'playwright',
@@ -65,6 +66,7 @@ interface ProjectRow {
   project: string;
   status: TestStatus;
   attempts: Attempt[];
+  reportedOutcome?: TestCaseResult['reportedOutcome'];
   skipReason?: string;
 }
 
@@ -96,6 +98,20 @@ function isFailFamily(status: TestStatus): boolean {
   return status === 'fail' || status === 'error';
 }
 
+const OUTCOME_STATUS = {
+  expected: 'pass',
+  unexpected: 'fail',
+  flaky: 'pass',
+  skipped: 'skip',
+} as const;
+
+function reporterOutcome(value: unknown): TestCaseResult['reportedOutcome'] {
+  if (typeof value === 'string' && Object.hasOwn(OUTCOME_STATUS, value)) {
+    return value as keyof typeof OUTCOME_STATUS;
+  }
+  return undefined;
+}
+
 /** Lower = more severe; picks which project a folded row reports. */
 function severity(row: ProjectRow): number {
   if (isFailFamily(row.status)) return 0;
@@ -109,6 +125,8 @@ function projectRow(project: string, tests: Record<string, unknown>[]): ProjectR
   const attempts: Attempt[] = [];
   let failedFinal = false;
   let lastFinal: TestStatus = 'skip';
+  let preservesOrder = false;
+  let reportedFlaky = false;
   let skipReason: string | undefined;
   for (const test of tests) {
     const own: Attempt[] = [];
@@ -121,9 +139,15 @@ function projectRow(project: string, tests: Record<string, unknown>[]): ProjectR
       if (error !== undefined) attempt.error = error;
       own.push(attempt);
     }
-    const final = own[own.length - 1]?.status ?? 'skip';
+    const lastAttempt = own[own.length - 1]?.status ?? 'skip';
+    const outcome = reporterOutcome(test.status);
+    const final = outcome === undefined ? lastAttempt : OUTCOME_STATUS[outcome];
+    if (outcome !== undefined && final !== lastAttempt) {
+      preservesOrder = true;
+      reportedFlaky ||= outcome === 'flaky';
+    }
     if (isFailFamily(final)) failedFinal = true;
-    lastFinal = final;
+    if (final !== 'skip') lastFinal = final;
     if (final === 'skip' && skipReason === undefined && Array.isArray(test.annotations)) {
       const note = test.annotations.find((a) => isObj(a) && a.type === 'skip');
       if (isObj(note)) skipReason = textOf(note.description, MESSAGE_MAX_CHARS);
@@ -131,14 +155,23 @@ function projectRow(project: string, tests: Record<string, unknown>[]): ProjectR
     attempts.push(...own);
   }
   const status: TestStatus = failedFinal ? 'fail' : lastFinal;
-  if (attempts.length > 0 && attempts[attempts.length - 1]!.status !== status) {
-    // a --repeat-each repetition failed but a later one did not: the row is a
-    // failure, so its failing attempts go last (the last attempt = status)
-    const fails = attempts.filter((a) => a.status === status);
+  if (!preservesOrder && attempts.length > 0 && attempts[attempts.length - 1]!.status !== status) {
+    // End with the outcome represented by the folded row.
+    const matching = attempts.filter((a) => a.status === status);
     const rest = attempts.filter((a) => a.status !== status);
-    attempts.splice(0, attempts.length, ...rest, ...fails);
+    attempts.splice(0, attempts.length, ...rest, ...matching);
   }
   const row: ProjectRow = { project, status, attempts };
+  if (preservesOrder) {
+    row.reportedOutcome =
+      status === 'pass'
+        ? reportedFlaky
+          ? 'flaky'
+          : 'expected'
+        : status === 'skip'
+          ? 'skipped'
+          : 'unexpected';
+  }
   if (skipReason !== undefined) row.skipReason = skipReason;
   return row;
 }
@@ -148,6 +181,7 @@ interface Ctx {
   results: TestCaseResult[];
   warnings: string[];
   flaky: string[];
+  aggregateFlakes: number;
 }
 
 function mapSpec(spec: Record<string, unknown>, file: string, titles: string[], ctx: Ctx): void {
@@ -175,19 +209,30 @@ function mapSpec(spec: Record<string, unknown>, file: string, titles: string[], 
     suite: file,
     name,
     status: row.status,
-    durationMs: row.attempts[row.attempts.length - 1]?.durationMs ?? null,
+    durationMs:
+      row.attempts.filter((attempt) => attempt.status === row.status).at(-1)?.durationMs ?? null,
   };
+  if (row.reportedOutcome !== undefined) result.reportedOutcome = row.reportedOutcome;
   const failures = row.attempts.filter((a) => isFailFamily(a.status));
   const firstError = failures.find((a) => a.error !== undefined)?.error;
   let message: string | undefined;
   if (row.status === 'pass' && failures.length > 0) {
-    message = flakyRetryMessage(
-      failures.length,
-      'Playwright retry',
-      textOf(firstError?.message, MESSAGE_MAX_CHARS),
-      MESSAGE_MAX_CHARS,
-    );
-    ctx.flaky.push(`${file} > ${name}`);
+    message =
+      row.reportedOutcome === 'flaky'
+        ? [
+            'flaky: Playwright reported mixed outcomes during retries',
+            textOf(firstError?.message, MESSAGE_MAX_CHARS),
+          ]
+            .filter(Boolean)
+            .join(': ')
+        : flakyRetryMessage(
+            failures.length,
+            'Playwright retry',
+            textOf(firstError?.message, MESSAGE_MAX_CHARS),
+            MESSAGE_MAX_CHARS,
+          );
+    if (row.reportedOutcome === 'flaky') ctx.aggregateFlakes++;
+    else ctx.flaky.push(`${file} > ${name}`);
   } else if (isFailFamily(row.status)) {
     // the failure the row reports: the last failing attempt's error
     const error = [...failures].reverse().find((a) => a.error !== undefined)?.error;
@@ -205,7 +250,9 @@ function mapSpec(spec: Record<string, unknown>, file: string, titles: string[], 
     message = trimTo(`[${row.project}] ${message}`, MESSAGE_MAX_CHARS);
   }
   if (message !== undefined) result.message = message;
-  if (row.attempts.length > 1) result.attempts = row.attempts.map((a) => a.status);
+  if (row.attempts.length > 1 || (row.reportedOutcome && row.attempts.length === 1)) {
+    result.attempts = row.attempts.map((a) => a.status);
+  }
   ctx.results.push(result);
 }
 
@@ -232,7 +279,7 @@ export const playwrightParser: ReportParser = {
   },
 
   parse(content: string, sourcePath: string): { results: TestCaseResult[]; warnings: string[] } {
-    const ctx: Ctx = { sourcePath, results: [], warnings: [], flaky: [] };
+    const ctx: Ctx = { sourcePath, results: [], warnings: [], flaky: [], aggregateFlakes: 0 };
     const parsed = parseJson(content);
     if (!('doc' in parsed)) {
       return {
@@ -280,6 +327,11 @@ export const playwrightParser: ReportParser = {
     }
     if (ctx.flaky.length > 0) {
       ctx.warnings.push(flakyRetryWarning('playwright', sourcePath, 'Playwright retry', ctx.flaky));
+    }
+    if (ctx.aggregateFlakes > 0) {
+      ctx.warnings.push(
+        `playwright: ${sourcePath}: ${ctx.aggregateFlakes} test(s) FLAKY according to Playwright's aggregate verdict`,
+      );
     }
     return { results: ctx.results, warnings: ctx.warnings };
   },

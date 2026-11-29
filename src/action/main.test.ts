@@ -1,9 +1,11 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { create } from '@actions/glob';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PR_COMMENT_MARKER } from '../report/markdown.js';
 import { snapshotPath } from '../store/history-store.js';
+import * as baseline from './baseline.js';
 import type { CacheApi } from './history-cache.js';
 import { type ActionDeps, inputFromEnv, runAction } from './main.js';
 
@@ -95,9 +97,15 @@ function deps(
         rec.artifactNames.push(name);
         rec.uploads.push(files);
       },
-      // literal file names only — enough for these tests
-      glob: async (patterns, cwd) =>
-        patterns.map((p) => path.resolve(cwd, p)).filter((f) => existsSync(f)),
+      glob: async (patterns, cwd) => {
+        // The production entry point sets cwd before expanding patterns. Use
+        // absolute patterns here because Vitest workers cannot change cwd.
+        const absolute = patterns.map((pattern) => {
+          const prefix = /^!*/.exec(pattern)![0];
+          return prefix + path.resolve(cwd, pattern.slice(prefix.length));
+        });
+        return (await create(absolute.join('\n'), { matchDirectories: false })).glob();
+      },
       fetchImpl: fakeFetch(rec, opts.comments),
       chdir: () => {},
       now: () => new Date('2026-01-01T00:00:00Z'),
@@ -119,6 +127,70 @@ describe('inputFromEnv', () => {
 });
 
 describe('runAction (QA ACT-14)', () => {
+  it('finds nested reports from bare config includes and honors Toolkit exclusions', async () => {
+    const ws = workspace();
+    mkdirSync(path.join(ws, 'nested'));
+    writeFileSync(path.join(ws, 'nested', 'junit-results.xml'), junit('pass'));
+    writeFileSync(path.join(ws, 'nested', 'junit-excluded.xml'), junit('fail'));
+    writeFileSync(
+      path.join(ws, 'flakefinder.config.json'),
+      JSON.stringify({ reports: ['junit-*.xml', '!nested/junit-excluded.xml'] }),
+    );
+    const { deps: d, rec } = deps(ws, {});
+
+    await runAction(d);
+
+    expect(rec.failed).toEqual([]);
+    expect(rec.outputs['failing-count']).toBe(0);
+    expect(
+      JSON.parse(readFileSync(String(rec.outputs['report-json']), 'utf8')).verdicts,
+    ).toHaveLength(2);
+  });
+
+  it('rejects overlapping scopes before saving any report in the batch', async () => {
+    const ws = workspace();
+    writeFileSync(path.join(ws, 'a.xml'), junit('pass'));
+    writeFileSync(path.join(ws, 'b-overlap.xml'), junit('fail'));
+    writeFileSync(
+      path.join(ws, 'flakefinder.config.json'),
+      JSON.stringify({
+        reports: ['*.xml'],
+        reportScopes: { 'b*.xml': 'one', '*overlap.xml': 'two' },
+      }),
+    );
+    const { deps: d, rec } = deps(ws, { 'INPUT_FAIL-ON-NEW-FLAKES': 'true' });
+
+    await runAction(d);
+
+    expect(rec.failed).toEqual([expect.stringContaining('reportScopes overlap')]);
+    expect(existsSync(path.join(ws, '.flakefinder'))).toBe(false);
+    expect(rec.outputs).toEqual({});
+  });
+
+  it('still gates a new flake after an interrupted baseline write', async () => {
+    const ws = workspace();
+    const report = path.join(ws, 'junit.xml');
+    const env = { INPUT_REPORTS: 'junit.xml', 'INPUT_FAIL-ON-NEW-FLAKES': 'true' };
+    writeFileSync(report, junit('pass'));
+    await runAction(deps(ws, { ...env, GITHUB_RUN_ID: '10' }).deps);
+    writeFileSync(report, junit('fail'));
+    const first = deps(ws, { ...env, GITHUB_RUN_ID: '11', GITHUB_RUN_ATTEMPT: '1' });
+    const write = vi.spyOn(baseline, 'recordBaseline').mockImplementationOnce(() => {
+      throw new Error('interrupted baseline write');
+    });
+    try {
+      await expect(runAction(first.deps)).rejects.toThrow('interrupted baseline write');
+    } finally {
+      write.mockRestore();
+    }
+
+    const retry = deps(ws, { ...env, GITHUB_RUN_ID: '11', GITHUB_RUN_ATTEMPT: '2' });
+    await runAction(retry.deps);
+
+    expect(retry.rec.outputs['new-flaky-count']).toBe(1);
+    expect(retry.rec.failed).toEqual([expect.stringContaining('1 NEW flaky test(s)')]);
+  });
+
   it('push event: ingests, sets outputs, writes report + summary + dashboard, no comment', async () => {
     const ws = workspace();
     writeFileSync(path.join(ws, 'junit.xml'), junit('pass'), 'utf8');
@@ -286,6 +358,62 @@ describe('runAction (QA ACT-14)', () => {
     expect(names).toHaveLength(3);
     expect(new Set(names).size).toBe(3);
   });
+
+  it.each(['history-key', 'working-directory'])(
+    'keeps local history and baselines separate by %s when the cache misses',
+    async (scope) => {
+      const ws = workspace();
+      writeFileSync(path.join(ws, 'flakefinder.config.json'), '{"storeDir": ".shared"}');
+      const cache: CacheApi = {
+        isFeatureAvailable: () => true,
+        restoreCache: async () => undefined,
+        saveCache: async () => 1,
+      };
+      const run = async (stream: string, status: 'pass' | 'fail', runId = '1') => {
+        const dir = scope === 'working-directory' ? path.join(ws, stream) : ws;
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(path.join(dir, 'junit.xml'), junit(status));
+        const { deps: d, rec } = deps(
+          ws,
+          {
+            INPUT_REPORTS: 'junit.xml',
+            [`INPUT_${scope.toUpperCase()}`]: stream,
+            'INPUT_FAIL-ON-NEW-FLAKES': 'true',
+            GITHUB_RUN_ID: runId,
+          },
+          { cache },
+        );
+        await runAction(d);
+        return rec;
+      };
+
+      const first = await run('first', 'fail');
+      expect(first.failed).toEqual([]);
+      const firstReport = String(first.outputs['report-json']);
+      const firstDashboard = first.uploads[0]![0]!;
+      const second = await run('second', 'pass');
+      expect(second.failed).toEqual([]);
+      expect(second.outputs['new-flaky-count']).toBe(0);
+      expect(second.infos).not.toContain(
+        're-run detected: comparing against the baseline of this run’s first attempt',
+      );
+      const secondReport = String(second.outputs['report-json']);
+      const secondDashboard = second.uploads[0]![0]!;
+      expect(firstReport).not.toBe(secondReport);
+      expect(firstDashboard).not.toBe(secondDashboard);
+      expect(JSON.parse(readFileSync(firstReport, 'utf8')).verdicts).toContainEqual(
+        expect.objectContaining({ name: 'wobbly', lastStatus: 'fail' }),
+      );
+      expect(JSON.parse(readFileSync(secondReport, 'utf8')).verdicts).toContainEqual(
+        expect.objectContaining({ name: 'wobbly', lastStatus: 'pass' }),
+      );
+      expect(readFileSync(firstDashboard, 'utf8')).toContain('"lastStatus":"fail"');
+      expect(readFileSync(secondDashboard, 'utf8')).not.toContain('"lastStatus":"fail"');
+      const firstAgain = await run('first', 'pass', '2');
+      expect(firstAgain.failed).toHaveLength(1);
+      expect(firstAgain.outputs['new-flaky-count']).toBe(1);
+    },
+  );
 
   it('invalid inputs fail before any side effect', async () => {
     const ws = workspace();

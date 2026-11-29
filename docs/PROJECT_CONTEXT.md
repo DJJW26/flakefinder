@@ -7,7 +7,7 @@ Flakefinder is a local-first TypeScript CLI and GitHub Action that detects flaky
 | Task | Start here |
 | --- | --- |
 | Install or use the CLI, choose report formats, interpret exit codes | [Usage](USAGE.md) |
-| Understand the scoring and product behavior | [PLAN.md](PLAN.md), [technical explainer](EXPLAINER.md), and the tests in `src/engine` |
+| Understand scoring and product behavior | [Scoring contract](PLAN.md#5-detection-algorithm), [technical guide](EXPLAINER.md), and [engine tests](../src/engine) |
 | Set up a development checkout or write cross-platform changes | [Contributing](../CONTRIBUTING.md) |
 | Integrate the GitHub Action | [GitHub Action guide](github-action.md) and [action.yml](../action.yml) |
 | Prepare, verify, or publish a version | [Release runbook](RELEASING.md) and [release workflow](../.github/workflows/release.yml) |
@@ -15,7 +15,7 @@ Flakefinder is a local-first TypeScript CLI and GitHub Action that detects flaky
 
 ## Code and data flow
 
-`run` launches a test runner and collects reports. `ingest` accepts existing reports. The CLI and Action normalize parser results into records, use `HistoryStore`, classify tests with `classifyAll`, and format verdicts for people or CI. A run can contain multiple retry attempts under one `runId`. Scoring uses evidence such as outcome changes on the same code state and failures that pass on retry. The shared data contracts live in [src/types.ts](../src/types.ts).
+`run` launches a test runner and collects reports. `ingest` accepts existing reports. The CLI and Action normalize parser results into records, use `HistoryStore`, classify tests with `classifyAll`, and format verdicts for people or CI. A run can contain multiple report records and retry attempts under one `runId`. Scoring uses evidence such as outcome changes on the same code state and failures that pass on retry. The shared data contracts live in [src/types.ts](../src/types.ts).
 
 | Area | Code and behavior |
 | --- | --- |
@@ -24,7 +24,7 @@ Flakefinder is a local-first TypeScript CLI and GitHub Action that detects flaky
 | Live runs | [src/runner/wrap.ts](../src/runner/wrap.ts) handles subprocesses, shell operators, retries, timeouts, and report discovery. [adapters.ts](../src/runner/adapters.ts) builds runner-specific arguments. [git-state.ts](../src/runner/git-state.ts) identifies clean and dirty code states. |
 | Storage and scoring | [src/store/history-store.ts](../src/store/history-store.ts) manages the append-only JSONL history, warnings for malformed records, locking, and pruning. The default file is `.flakefinder/history.jsonl`. [src/engine/classify.ts](../src/engine/classify.ts) computes verdicts, and [stats.ts](../src/engine/stats.ts) computes duration statistics. |
 | Quarantine and output | [src/quarantine/manager.ts](../src/quarantine/manager.ts) handles quarantine entries and runner exclusions. [src/report](../src/report) includes terminal, JSON, Markdown, HTML, and GitLab integration. |
-| GitHub Action | [src/action/index.ts](../src/action/index.ts) wires GitHub services into [main.ts](../src/action/main.ts). The Action uses cache and baseline modules to identify new flakes, generate summaries and artifacts, and optionally comment or fail the CI step. |
+| GitHub Action | [src/action/index.ts](../src/action/index.ts) wires GitHub services into [main.ts](../src/action/main.ts). The Action uses a history cache and [baseline records](../src/action/baseline.ts) to identify new flakes, generate summaries and artifacts, and optionally comment or fail the CI step. |
 
 ## Build and verification
 
@@ -55,16 +55,23 @@ node scripts/third-party-notices.mjs --check
 
 ## Verified repository snapshot
 
-Snapshot taken November 25, 2026. Recheck refs and remote CI when resuming work.
+Snapshot verified November 28, 2026. Recheck refs, registry metadata, and remote CI when resuming work.
 
 | Ref at snapshot | Commit | State |
 | --- | --- | --- |
-| `origin/codex/release-parity` | `c5cd056` | Version `1.2.0` in the branch’s metadata. All 10 GitHub CI jobs passed, including Windows and Ubuntu packed installs. [CI run](https://github.com/DJJW26/flakefinder/actions/runs/45618419489) |
-| `origin/main` | `660b3aa` | Version `1.1.0` in the branch’s metadata. The rebuilt bundles and Node CI updates passed all five hosted jobs. [CI run](https://github.com/DJJW26/flakefinder/actions/runs/45613967173) |
-| `origin/fix/windows-parity` | `a8dfd32` | Earlier Windows parity branch. The later release gate and follow-up fixes are on `codex/release-parity`. [CI run](https://github.com/DJJW26/flakefinder/actions/runs/42587843442) |
+| `origin/main` and `v1.2.0` | `024fcce` | The release tag points to this commit. [Passing CI](https://github.com/DJJW26/flakefinder/actions/runs/45842766778) · [Passing release workflow](https://github.com/DJJW26/flakefinder/actions/runs/45842802567) |
+| `origin/codex/release-parity` | `f1bc4dd` | The branch tip is an ancestor of the release. |
+| npm `latest` | `1.2.0` | Registry version verified with `npm view flakefinder dist-tags`. [npm package](https://www.npmjs.com/package/flakefinder) |
 
-The release-parity work is on a review branch. CI tested the `1.2.0` candidate. Check npm separately for publication status. The [arahe-dev QA branch](https://github.com/arahe-dev/flakefinder/tree/fix/r6-all) supplied the imported QA baseline and used Ubuntu CI. The original failing Linux distribution and command are unknown. The recorded parity evidence covers the tested Windows and Ubuntu environments.
+The remote `fix/windows-parity` branch was deleted after the parity work
+merged. The original failing Linux distribution and command are unknown.
+The release matrix covers Windows, Ubuntu, and macOS. The usage and Action
+guides label post-1.2.0 behavior that needs a newer revision or a source build.
 
 ## Refresh this context
+
+Treat `docs/local/` as a machine-local archive of planning, handoff, and QA
+notes. Use the tracked guides and current source to confirm any instructions
+or status from those notes.
 
 Use `git status --short --branch`, `git log -1 --oneline`, and `git remote -v` to orient a fresh session. Update the dated snapshot with the exact tested commit and CI link when branch or release status changes. Keep command details in the existing usage and release guides and link them here.

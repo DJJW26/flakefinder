@@ -5,8 +5,9 @@
  * ceilings are generous for CI variance). Failing this means a performance
  * regression shipped — fail loudly.
  */
+import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -29,8 +30,7 @@ function timed(label, fn) {
 const dir = mkdtempSync(path.join(tmpdir(), 'ff-perf-'));
 let failed = false;
 try {
-  const storeDir = path.join(dir, '.ffperf');
-  const { mkdirSync } = await import('node:fs');
+  const storeDir = path.join(dir, '.flakefinder');
   mkdirSync(storeDir, { recursive: true });
   const records = [];
   for (let r = 1; r <= RUNS; r++) {
@@ -64,11 +64,26 @@ try {
   const mb = (statSync(path.join(storeDir, 'history.jsonl')).size / 1e6).toFixed(1);
   console.log(`perf-smoke: ${RUNS} runs × ${TESTS} tests (${mb} MB store)`);
 
-  const reportMs = timed('report', () =>
-    execFileSync('node', [CLI, '--cwd', dir, 'report', '--no-color'], { stdio: 'ignore' }),
+  let report;
+  const reportMs = timed('report', () => {
+    report = execFileSync(process.execPath, [CLI, '--cwd', dir, 'report', '--no-color'], {
+      encoding: 'utf8',
+    });
+  });
+  assert.ok(
+    report.includes(`${TESTS} tracked test(s)`),
+    'Report did not read the generated history',
   );
-  const htmlMs = timed('html', () =>
-    execFileSync('node', [CLI, '--cwd', dir, 'html'], { stdio: 'ignore' }),
+  const htmlMs = timed('html', () => {
+    execFileSync(process.execPath, [CLI, '--cwd', dir, 'html']);
+  });
+  const dashboard = readFileSync(path.join(dir, 'flakefinder-report.html'), 'utf8');
+  const payload = dashboard.match(/<script id="ff-data" type="application\/json">(.*?)<\/script>/s);
+  assert.ok(payload, 'Dashboard JSON payload is missing');
+  assert.equal(
+    JSON.parse(payload[1]).verdicts.length,
+    TESTS,
+    'Dashboard did not read the generated history',
   );
 
   if (reportMs > BUDGET_REPORT_MS) {

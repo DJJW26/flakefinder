@@ -31,14 +31,22 @@ function globToRegExp(pattern: string, caseInsensitive: boolean): RegExp {
   return new RegExp(re, caseInsensitive ? 'i' : undefined);
 }
 
+function normalizeGlob(pattern: string): string {
+  const posix = pattern.replace(/\\/g, '/').replace(/^\.\//, '');
+  return posix.includes('/') ? posix : `**/${posix}`;
+}
+
+export function matchesReportGlob(relativePath: string, pattern: string): boolean {
+  return globToRegExp(normalizeGlob(pattern), process.platform === 'win32').test(
+    relativePath.replace(/\\/g, '/'),
+  );
+}
+
 /** All files under `cwd` (skipping dependency/VCS dirs and hidden dirs) matching any pattern. Absolute, sorted, deduped. */
 export function matchGlobs(cwd: string, patterns: string[]): string[] {
   if (patterns.length === 0) return [];
   const caseInsensitive = process.platform === 'win32';
-  const normalized = patterns.map((p) => {
-    const posix = p.replace(/\\/g, '/').replace(/^\.\//, '');
-    return posix.includes('/') ? posix : `**/${posix}`;
-  });
+  const normalized = patterns.map(normalizeGlob);
   const regexps = normalized.map((p) => globToRegExp(p, caseInsensitive));
 
   const matches = new Set<string>();

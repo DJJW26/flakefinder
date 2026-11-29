@@ -14,7 +14,7 @@ describe('jestParser', () => {
 
     // [0] pass with ancestorTitles
     expect(results[0]).toMatchObject({
-      testId: makeTestId('Calculator > add', 'adds two numbers'),
+      testId: makeTestId('Calculator > add', 'adds two numbers', '/repo/src/calc.test.js'),
       suite: 'Calculator > add',
       name: 'adds two numbers',
       status: 'pass',
@@ -24,7 +24,7 @@ describe('jestParser', () => {
 
     // [1] failure with failureMessages[0] as message
     expect(results[1]).toMatchObject({
-      testId: makeTestId('Calculator > divide', 'divides evenly'),
+      testId: makeTestId('Calculator > divide', 'divides evenly', '/repo/src/calc.test.js'),
       suite: 'Calculator > divide',
       name: 'divides evenly',
       status: 'fail',
@@ -62,6 +62,26 @@ describe('jestParser', () => {
     });
     expect(results[4]?.message).toMatch(/^FAIL \/repo\/src\/util\.test\.js/);
     expect(results[4]?.message).toContain('SyntaxError');
+  });
+
+  it('uses the same file-scoped identity across Windows and POSIX checkouts', () => {
+    const report = (name: string) =>
+      JSON.stringify({
+        testResults: [
+          {
+            name,
+            assertionResults: [{ ancestorTitles: ['suite'], title: 'title', status: 'passed' }],
+          },
+        ],
+      });
+    const test = (file: string, cwd: string) =>
+      jestParser.parse(report(file), 'results.json', cwd).results[0]!;
+    const win = test('C:\\workspace\\tests\\a.test.js', 'C:\\workspace');
+    const linux = test('/checkout/tests/a.test.js', '/checkout');
+    expect(win).toMatchObject({ file: 'tests/a.test.js', testId: linux.testId });
+    expect(test('./tests/a.test.js', '/checkout').testId).toBe(linux.testId);
+    expect(test('/checkout/tests/b.test.js', '/checkout').testId).not.toBe(linux.testId);
+    expect(linux.testId).not.toBe(makeTestId('suite', 'title'));
   });
 
   it('parses the minimal fixture (single pass, no ancestorTitles, no duration)', () => {

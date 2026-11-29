@@ -114,12 +114,16 @@ function usableVerdicts(value: unknown): value is TestVerdict[] {
  * belongs to the current run, that recorded baseline is reused instead of
  * the snapshot.
  */
-export function resolveBaseline(storeDir: string, runId: string): Baseline {
+export function resolveBaseline(
+  storeDir: string,
+  runId: string,
+  file = baselinePath(storeDir),
+): Baseline {
   const warnings: string[] = [];
   let previous: TestVerdict[] | null = null;
   let source: Baseline['source'] = 'none';
 
-  const recorded = readJson(baselinePath(storeDir));
+  const recorded = readJson(file);
   const rec = recorded?.ok ? (recorded.value as Partial<BaselineFile> | null) : null;
   if (recorded && (!rec || typeof rec !== 'object' || typeof rec.runId !== 'string')) {
     // A damaged record might belong to the current attempt. Its snapshot
@@ -153,9 +157,10 @@ export function recordBaseline(
   storeDir: string,
   runId: string,
   previous: TestVerdict[] | null,
+  file = baselinePath(storeDir),
 ): void {
   if (runId === '') return;
-  mkdirSync(storeDir, { recursive: true });
-  const file: BaselineFile = { runId, previous };
-  writeFileSync(baselinePath(storeDir), JSON.stringify(file), 'utf8');
+  mkdirSync(path.dirname(file), { recursive: true });
+  const record: BaselineFile = { runId, previous };
+  writeFileSync(file, JSON.stringify(record), 'utf8');
 }

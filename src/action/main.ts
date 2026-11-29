@@ -1,11 +1,13 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { loadConfig, resolveConfig } from '../config.js';
+import { validateReportScopes } from '../parsers/index.js';
 import { renderDashboard } from '../report/html.js';
 import { renderJson } from '../report/json.js';
 import { buildPrComment } from '../report/markdown.js';
 import { snapshotPath } from '../store/history-store.js';
 import { FLAKEFINDER_VERSION } from '../types.js';
+import { reconcileReportResults } from '../util/project-results.js';
 import { cacheKeys, recordBaseline, resolveBaseline } from './baseline.js';
 import { computeNewFlakes } from './diff.js';
 import { githubEnv, upsertPrComment } from './github.js';
@@ -48,6 +50,17 @@ export function inputFromEnv(env: NodeJS.ProcessEnv, name: string): string {
   return (env[`INPUT_${name.replace(/ /g, '_').toUpperCase()}`] ?? '').trim();
 }
 
+/** Search nested directories for bare config includes while preserving Toolkit pattern order. */
+function configReportPatterns(patterns: string[]): string[] {
+  return patterns.map((pattern) => {
+    const bare = pattern.trim();
+    if (!bare || /^[!#~]/.test(bare) || /[\\/:\r\n]/.test(bare) || bare === '.' || bare === '..') {
+      return pattern;
+    }
+    return `**/${bare}`;
+  });
+}
+
 /** The action's whole flow. Failures go through `core.setFailed`; never throws on bad input. */
 export async function runAction(deps: ActionDeps): Promise<void> {
   const { core, env } = deps;
@@ -72,7 +85,20 @@ export async function runAction(deps: ActionDeps): Promise<void> {
       ? { reports: inputs.reports, maxRuns: inputs.historyMaxRuns }
       : { maxRuns: inputs.historyMaxRuns },
   );
-  const storeDir = path.resolve(cwd, cfg.storeDir);
+  const patterns = cfg.reports;
+  if (patterns.length === 0) {
+    core.setFailed(
+      'flakefinder: no report globs configured. Add "reports" to flakefinder.config.json or set the `reports` input. See flakefinder init.',
+    );
+    return;
+  }
+  const files = await deps.glob(inputs.reports ? patterns : configReportPatterns(patterns), cwd);
+  try {
+    validateReportScopes(files, cwd, cfg.reportScopes);
+  } catch (err) {
+    core.setFailed(`flakefinder: ${(err as Error).message}`);
+    return;
+  }
 
   // 1. restore history cache (best-effort — miss on first run is normal).
   // Saved per run attempt + job, restored by prefix: see baseline.ts.
@@ -80,6 +106,12 @@ export async function runAction(deps: ActionDeps): Promise<void> {
     workingDirectory: inputs.workingDirectoryRel,
     historyKey: inputs.historyKey,
   });
+  const hasHistoryKey = inputs.historyKey !== '';
+  const scoped = hasHistoryKey || inputs.workingDirectoryRel !== '.';
+  const storeRoot = path.resolve(cwd, cfg.storeDir);
+  // Separate the on-disk files too: a cache miss leaves any existing files
+  // untouched, including history written by an earlier step in this job.
+  const storeDir = scoped ? path.join(storeRoot, 'action-streams', leg) : storeRoot;
   const useCache = cacheUsable(deps.cache, core);
   if (useCache) await restoreHistory(deps.cache, core, storeDir, saveKey, restoreKeys);
 
@@ -93,15 +125,8 @@ export async function runAction(deps: ActionDeps): Promise<void> {
   const previous = baseline.previous;
 
   // 3. ingest report files
-  const patterns = cfg.reports;
-  if (patterns.length === 0) {
-    core.setFailed(
-      'flakefinder: no report globs configured. Add "reports" to flakefinder.config.json or set the `reports` input. See flakefinder init.',
-    );
-    return;
-  }
-  const files = await deps.glob(patterns, cwd);
   const outcome = ingestReports(files, cfg, storeDir, {
+    cwd,
     commitSha: gh.sha,
     branch: gh.ref.replace('refs/heads/', ''),
     ciRunId: gh.runId,
@@ -126,8 +151,9 @@ export async function runAction(deps: ActionDeps): Promise<void> {
   // the store dir only exists once something was appended — a first run whose
   // matched reports all failed to parse must not die with ENOENT here
   mkdirSync(storeDir, { recursive: true });
+  // Save the original comparison before advancing the snapshot a retry might read.
+  if (baseline.source !== 'earlier-attempt') recordBaseline(storeDir, gh.runId, previous);
   writeFileSync(snapshotPath(storeDir), JSON.stringify(verdicts), 'utf8');
-  recordBaseline(storeDir, gh.runId, previous);
 
   // 5. save history cache under this attempt's own key
   if (useCache) await saveHistory(deps.cache, core, storeDir, saveKey);
@@ -140,7 +166,8 @@ export async function runAction(deps: ActionDeps): Promise<void> {
   core.setOutput('flaky-count', flakyCount);
   core.setOutput('new-flaky-count', newFlakes.length);
   core.setOutput('failing-count', failingCount);
-  const reportJsonPath = path.resolve(cwd, 'flakefinder-report.json');
+  const reportSuffix = hasHistoryKey ? `-${leg}` : '';
+  const reportJsonPath = path.resolve(cwd, `flakefinder-report${reportSuffix}.json`);
   writeFileSync(reportJsonPath, renderJson(verdicts, cfg), 'utf8');
   core.setOutput('report-json', reportJsonPath);
 
@@ -151,8 +178,8 @@ export async function runAction(deps: ActionDeps): Promise<void> {
   let dashboardArtifact: string | undefined;
   if (inputs.uploadDashboard) {
     try {
-      const runs = outcome.store
-        .runs()
+      const runs = reconcileReportResults(outcome.store.runs())
+        .filter((r) => r.results.length > 0)
         .slice(-50)
         .map((r) => ({
           runId: r.runId,
@@ -167,7 +194,7 @@ export async function runAction(deps: ActionDeps): Promise<void> {
         verdicts,
         runs,
       });
-      const htmlPath = path.resolve(cwd, 'flakefinder-dashboard.html');
+      const htmlPath = path.resolve(cwd, `flakefinder-dashboard${reportSuffix}.html`);
       writeFileSync(htmlPath, html, 'utf8');
       const artifactName = `flakefinder-dashboard-${leg}-${gh.runAttempt}`;
       await deps.uploadArtifact(artifactName, [htmlPath], cwd);
@@ -187,7 +214,7 @@ export async function runAction(deps: ActionDeps): Promise<void> {
         {
           fetchImpl: deps.fetchImpl,
           warn: (m) => core.warning(m),
-          stream: inputs.historyKey || inputs.workingDirectoryRel !== '.' ? leg : undefined,
+          stream: scoped ? leg : undefined,
         },
       );
       core.info(`PR comment: ${result}`);

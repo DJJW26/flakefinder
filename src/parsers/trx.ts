@@ -42,7 +42,15 @@
 import { XMLParser } from 'fast-xml-parser';
 import type { ReportParser, TestCaseResult, TestStatus } from '../types.js';
 import { makeTestId } from '../util/test-id.js';
-import { errorMessage, isObj, stripBom, toArray, trimTo, XML_OPTIONS } from './internal.js';
+import {
+  errorMessage,
+  hasClosedXmlRoot,
+  isObj,
+  stripBom,
+  toArray,
+  trimTo,
+  XML_OPTIONS,
+} from './internal.js';
 
 const xml = new XMLParser(XML_OPTIONS);
 
@@ -196,8 +204,9 @@ export const trxParser: ReportParser = {
       return { results: ctx.results, warnings: ctx.warnings };
     }
 
-    if (!/<\/(?:[\w.-]+:)?TestRun>\s*$/.test(body)) {
-      ctx.warnings.push(`trx: ${sourcePath}: content appears truncated (no closing </TestRun>)`);
+    const endsInTag = body.trimEnd().endsWith('>');
+    if (!endsInTag) {
+      ctx.warnings.push(`trx: ${sourcePath}: content appears truncated (does not end with '>')`);
     }
 
     let doc: unknown;
@@ -218,6 +227,11 @@ export const trxParser: ReportParser = {
       return { results: ctx.results, warnings: ctx.warnings };
     }
     let root = doc[rootKey];
+    if (endsInTag && !hasClosedXmlRoot(body, rootKey, root)) {
+      ctx.warnings.push(
+        `trx: ${sourcePath}: content appears truncated or malformed (check </${rootKey}>)`,
+      );
+    }
     if (Array.isArray(root)) {
       // two <TestRun> blocks in one file: fast-xml-parser yields an array —
       // use the first and say so rather than silently dropping everything

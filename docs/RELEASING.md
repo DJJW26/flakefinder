@@ -36,9 +36,15 @@
 ## Tag and publish
 
 Set up the repository's `NPM_TOKEN` Actions secret with an npm token that can
-publish `flakefinder`. Confirm the credential and package permissions before
-pushing the tag. The workflow requires the secret and publishes with npm
-provenance. The release also needs permission to create a GitHub Release.
+publish `flakefinder`. The current workflow uses a granular token with direct
+publish access and bypass 2FA enabled. Confirm the credential and package
+permissions before pushing the tag. The release also needs permission to
+create a GitHub Release. [npm token setup](https://docs.npmjs.com/creating-and-viewing-access-tokens/)
+
+Before January 2027, migrate the workflow to npm Trusted Publishing. npm
+plans to remove direct publishing with granular access tokens then. Configure
+the `flakefinder` package and the `release.yml` workflow together, then
+verify publication and provenance on the next release. [npm access-token deprecation](https://docs.npmjs.com/about-access-tokens/) · [Trusted Publishing](https://docs.npmjs.com/trusted-publishers/)
 
 Fetch the latest default branch and tags with `git fetch origin --tags`.
 In a clean checkout of the reviewed release commit from `origin/main`, verify
@@ -47,7 +53,7 @@ in the commands below with the reviewed release version.
 
 ```sh
 node scripts/release.mjs --validate-tag vX.Y.Z
-git tag vX.Y.Z
+git tag -a vX.Y.Z -m "Release vX.Y.Z"
 git push origin refs/tags/vX.Y.Z:refs/tags/vX.Y.Z
 ```
 
@@ -56,22 +62,31 @@ compares the tag string to all four version fields and prints the exact
 changelog section. The tag push starts the `release` workflow. It requires the
 tagged commit to be on the default branch history and runs the same checks as
 PR CI. It computes a SHA-256 when it packs the CLI. Every runtime job verifies
-and installs that artifact on Windows, Ubuntu, or macOS with Node 18 or 24. The publish
-job verifies the digest again and passes the tested tarball to npm. Stable
+and installs that artifact on Windows, Ubuntu, or macOS with Node 18 or 24.
+The publish job verifies the digest again and passes the tested tarball to npm. Stable
 releases use the `latest` npm dist-tag. Prereleases use `next` and are marked as
 prereleases on GitHub.
 
-After the workflow succeeds, confirm the GitHub Release notes and npm version.
+After the workflow succeeds, check the GitHub Release notes and run
+`npm view flakefinder dist-tags` to confirm the intended npm tag.
 If the workflow fails, inspect the failed job before re-running it. A re-run
 can resume an npm publication if the existing version has the same SHA-512
 integrity and a provenance attestation. A mismatch stops the workflow.
 The GitHub Release step also accepts an existing published release of the
 same kind for the tag.
 
-## Require the CI check on main
+## Require the CI check on `main`
 
 A repository administrator can add `Release parity` as a required status
 check in a GitHub ruleset or branch protection rule for `main`. Select the check
 after it has run on a PR so it is available in GitHub's selector. The final
 check covers all of the upstream jobs and its name stays the same across
 matrix changes.
+
+## Dependency follow-up
+
+- [ ] When GitHub publishes the [Toolkit compatibility fix](https://github.com/actions/toolkit/pull/2578), update `@actions/glob` and resolve a compatible
+  `@actions/cache` dependency. Rebuild the Action, regenerate third-party
+  notices, and check that [the minimatch advisory](https://github.com/advisories/GHSA-g3hv-75wg-m249)
+  clears from `npm audit`. Verify nested report discovery and cache behavior.
+  The current Toolkit version calls `matchOne()`, which minimatch 11 removed.

@@ -31,9 +31,18 @@ export function renderJson(verdicts: TestVerdict[], cfg: ResolvedConfig): string
     verdicts: verdicts.map((v) => {
       const name = redact(v.name);
       const suite = redact(v.suite);
+      const file = v.file === undefined ? undefined : redact(v.file);
+      const reportScope = v.reportScope === undefined ? undefined : redact(v.reportScope);
       const lastMessage = v.lastMessage ? redact(v.lastMessage) : v.lastMessage;
-      if (name === v.name && suite === v.suite && lastMessage === v.lastMessage) return v;
-      return { ...v, name, suite, lastMessage };
+      if (
+        name === v.name &&
+        suite === v.suite &&
+        file === v.file &&
+        reportScope === v.reportScope &&
+        lastMessage === v.lastMessage
+      )
+        return v;
+      return { ...v, name, suite, file, reportScope, lastMessage };
     }),
   };
   return JSON.stringify(payload, null, 2);

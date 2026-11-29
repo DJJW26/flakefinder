@@ -19,7 +19,11 @@
  * A leading byte-order mark (U+FEFF — a UTF-8 BOM, or what remains of a UTF-16 one after
  * decoding) is stripped here, centrally, before any parser sniffs or parses the content.
  */
+import { createHash } from 'node:crypto';
+import path from 'node:path';
 import type { ReportParser } from '../types.js';
+import { matchesReportGlob } from '../util/glob.js';
+import { statusSeverity } from '../util/project-results.js';
 import { goTestParser } from './gotest.js';
 import { parseJson, stripBom } from './internal.js';
 import { jestParser } from './jest.js';
@@ -35,7 +39,7 @@ function bomTolerant(parser: ReportParser): ReportParser {
   return {
     name: parser.name,
     sniff: (content) => parser.sniff(stripBom(content)),
-    parse: (content, sourcePath) => parser.parse(stripBom(content), sourcePath),
+    parse: (content, sourcePath, cwd) => parser.parse(stripBom(content), sourcePath, cwd),
   };
 }
 
@@ -59,6 +63,81 @@ export function detectParser(content: string): ReportParser | null {
     }
   }
   return null;
+}
+
+function reportScope(
+  file: string,
+  cwd: string,
+  scopes: Record<string, string>,
+): string | undefined {
+  const relative = path.relative(cwd, file);
+  const matching = new Set(
+    Object.entries(scopes)
+      .filter(([glob]) => matchesReportGlob(relative, glob))
+      .map(([, scope]) => scope),
+  );
+  if (matching.size > 1)
+    throw new Error(`reportScopes overlap for ${file}; use one scope per report`);
+  return [...matching][0];
+}
+
+/** Reject ambiguous scopes before a batch writes any history. */
+export function validateReportScopes(
+  files: string[],
+  cwd: string,
+  scopes?: Record<string, string>,
+): void {
+  if (!scopes) return;
+  for (const file of files) reportScope(file, cwd, scopes);
+}
+
+/** Apply the workspace's report identity policy at every ingestion entry point. */
+export function parseReport(
+  parser: ReportParser,
+  content: string,
+  file: string,
+  cwd: string,
+  scopes: Record<string, string> = {},
+): ReturnType<ReportParser['parse']> {
+  const scope = reportScope(file, cwd, scopes);
+  const parsed = parser.parse(content, file, cwd);
+  if (scope !== undefined) {
+    for (const result of parsed.results) {
+      result.reportScope = scope;
+      result.testId = createHash('sha256')
+        .update(JSON.stringify(['report-scope', scope, result.testId]))
+        .digest('hex')
+        .slice(0, 16);
+    }
+  }
+  if (!['junit', 'jest', 'mocha'].includes(parser.name)) return parsed;
+
+  // Conflicting no-file rows in one report cannot prove a retry or a pass.
+  // Retain the strongest result and explain what data is missing.
+  const missingFile = new Map<string, typeof parsed.results>();
+  for (const result of parsed.results) {
+    if (result.file !== undefined || result.playwrightProject !== undefined) continue;
+    const duplicates = missingFile.get(result.testId);
+    if (duplicates) duplicates.push(result);
+    else missingFile.set(result.testId, [result]);
+  }
+  const redundant = new Set<(typeof parsed.results)[number]>();
+  let ambiguous = 0;
+  for (const rows of missingFile.values()) {
+    const winner = rows.reduce((best, row) =>
+      statusSeverity[row.status] > statusSeverity[best.status] ? row : best,
+    );
+    if (!rows.some((row) => row.status !== winner.status)) continue;
+    ambiguous++;
+    for (const row of rows) if (row !== winner) redundant.add(row);
+  }
+  if (ambiguous > 0) {
+    parsed.results = parsed.results.filter((row) => !redundant.has(row));
+    parsed.warnings.push(
+      `${file}: ${ambiguous} test identit${ambiguous === 1 ? 'y has' : 'ies have'} conflicting rows without file information. Kept the strongest result. Include test file paths or split the tests into separately scoped reports.`,
+    );
+  }
+  return parsed;
 }
 
 /**

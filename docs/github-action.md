@@ -5,6 +5,9 @@ report files, updates a per-branch history cache, comments on PRs with new vs
 known flakes, uploads an HTML dashboard artifact, and can fail the job when
 *new* flakes appear.
 
+Examples pin the `v1.2.0` release. The storage and output filename changes
+marked below apply to the development checkout. [Unreleased](../CHANGELOG.md#unreleased)
+
 ## Quick start
 
 ```yaml
@@ -24,21 +27,18 @@ jobs:
       - run: npm ci
       - run: npm test                       # your tests must write report files
       - name: flakefinder
-        uses: DJJW26/flakefinder@f1bc4dd92ad2a11ac49d74d7ac272f9f25e11d7f
+        uses: DJJW26/flakefinder@024fccee61b5ac58e18adf35e2739c7231192e64 # v1.2.0
         if: always()                        # analyze even when tests fail
 ```
 
 > [!WARNING]
 > **Never run this action under `pull_request_target` on untrusted (fork)
-> PRs.** `pull_request_target` runs with a write-scoped `GITHUB_TOKEN`, with
-> repository secrets, and with access to the base branch's cache. To feed
-> flakefinder you have to check out and execute the fork's code (its tests
-> write the reports). That code could then steal the token, post or edit
-> comments as your bot, and poison the shared history cache. Use the plain
-> `pull_request` trigger (shown above): fork PRs get a read-only token, so
-> the comment step just warns and the rest of the analysis still runs. If you
-> need comments on fork PRs, upload the reports as an artifact and post them
-> from a separate `workflow_run` workflow that never executes PR code.
+> PRs.** `pull_request_target` can have elevated permissions and access to
+> repository secrets and the base branch cache. Run the fork's tests under
+> the `pull_request` trigger above. With the default read-only token for
+> fork PRs, analysis can continue even when the comment step lacks permission.
+> To post comments on fork PRs, upload the reports as artifacts and read
+> them as data in a separate `workflow_run` workflow that never executes PR code.
 
 Before the first run, create a `flakefinder.config.json` in your repo (or run
 `npx flakefinder init` locally and commit the result) pointing `reports` at the
@@ -48,12 +48,26 @@ files your test runner writes, e.g.:
 { "reports": ["junit.xml"], "runner": "jest" }
 ```
 
+In the development checkout, bare include patterns in the config file, such
+as `junit.xml`, also match nested files. The Action continues to support
+GitHub Actions glob syntax, including `!` exclusions. The explicit `reports`
+input keeps its existing matching rules.
+
 ## How the history cache works
 
 The Action persists three files from the history directory through
 GitHub Actions cache: the JSONL history, verdict snapshot, and run baseline.
 The cache format can change when upgrading. The first run after such an
 upgrade may start with empty history.
+
+In the development checkout, an Action step with a non-default
+`working-directory` or a non-empty `history-key` stores these files under `<storeDir>/action-streams/<stream>/`.
+This keeps steps that share a workspace or a configured store directory from
+reading each other's history. These streams start fresh when upgrading from
+a version that stored their files directly under `<storeDir>`. The default
+root-directory stream continues to use `<storeDir>` directly. In `v1.2.0`,
+every stream stores its files directly under its configured `<storeDir>`,
+so steps in the same job should use distinct store directories.
 
 - **Save key**: `flakefinder-history-<stream>-<sha>-<run id>-<run attempt>`,
   where `<stream>` is a short hash of the job id, the `working-directory` and
@@ -65,8 +79,8 @@ upgrade may start with empty history.
   base or default branch's cache for the same stream. Re-runs prefer the
   previous attempt of the same workflow run. A stream with no matching
   cache starts with empty history.
-- No external service, no upload of your test data. Everything stays inside
-  GitHub's cache for your repository.
+- The cache contains run records and can contain raw failure text. The Action
+  can also post redacted PR comments and upload a dashboard artifact to GitHub.
 
 ### What "new flake" is compared against
 
@@ -76,7 +90,7 @@ this run's verdicts against a **baseline**: the verdict snapshot of the
 
 A re-run prefers the cache from an earlier attempt of the same workflow
 run. That cache records the original comparison in
-`.flakefinder/action-baseline.json`, so a flake flagged by the first
+`action-baseline.json`, so a flake flagged by the first
 attempt can still fail the gate on a later attempt. A new workflow run
 compares against the latest snapshot for its stream.
 
@@ -103,7 +117,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       # …checkout, setup, run tests…
-      - uses: DJJW26/flakefinder@f1bc4dd92ad2a11ac49d74d7ac272f9f25e11d7f
+      - uses: DJJW26/flakefinder@024fccee61b5ac58e18adf35e2739c7231192e64 # v1.2.0
         if: always()
         with:
           # equivalent to the default, but stable if you later add a
@@ -117,7 +131,7 @@ jobs:
 - **Never share one key across legs that run at the same time.** Only one
   of them can save per run (the others log "key taken"), so the others'
   history is lost. The same goes for two flakefinder steps in one job:
-  give them different `working-directory` values or keys.
+  give them different stream keys and, on `v1.2.0`, separate store directories.
 - The key is hashed into the cache key, so any string works (no length or
   character limits).
 
@@ -129,7 +143,7 @@ jobs:
 | `github-token` | `${{ github.token }}` | Token used for PR comments |
 | `fail-on-new-flakes` | `false` | Fail for new flakes or when current reports yield no usable test results |
 | `comment` | `true` | Upsert a PR comment (found via a hidden marker, never duplicated) |
-| `upload-dashboard` | `true` | Upload `flakefinder-dashboard.html` as artifact `flakefinder-dashboard-<stream>-<attempt>` |
+| `upload-dashboard` | `true` | Upload the HTML dashboard as artifact `flakefinder-dashboard-<stream>-<attempt>` |
 | `history-max-runs` | `300` | History retention (number of runs) |
 | `working-directory` | `.` | Directory with config + reports (monorepos) |
 | `history-key` | `${{ toJSON(matrix) }}` | Extra cache-stream key. The default gives every matrix leg its own history; outside a matrix it is empty. See [Matrix builds](#matrix-builds-and-history-key) |
@@ -137,7 +151,9 @@ jobs:
 All inputs are validated before the action does anything. Booleans must be
 `true`/`false`, `history-max-runs` an integer 1–100000, and
 `working-directory` must exist. Every problem is listed in one failure
-message.
+message. On a fresh history, discovery must find a report even with the gate
+disabled. With the gate enabled, the current reports must contain usable
+results before the Action updates the snapshot.
 
 ## Outputs
 
@@ -148,9 +164,17 @@ message.
 | `failing-count` | Deterministically failing tests |
 | `report-json` | Path to the full JSON verdict report |
 
+In the development checkout, a non-empty `history-key` (including a matrix
+default) makes the Action write
+`flakefinder-report-<stream>.json` and `flakefinder-dashboard-<stream>.html`
+so multiple steps in the same working directory can retain their outputs.
+An empty key uses `flakefinder-report.json` and `flakefinder-dashboard.html`,
+the filenames used by `v1.2.0` for all streams. Use the `report-json` output
+when passing the JSON path to another step.
+
 ## Dashboard artifact
 
-`flakefinder-dashboard.html` is one self-contained file: inline CSS and
+The dashboard is one self-contained HTML file: inline CSS and
 JavaScript, the report data embedded as JSON, no network requests, no
 external fonts or scripts. It follows the viewer's light/dark system
 preference (a toggle overrides it). Test names, suites and failure messages
@@ -159,13 +183,14 @@ as visible escapes (`\u202e`) so a name can't be visually spoofed.
 
 If you serve the file from a web server with a Content-Security-Policy,
 the policy must allow inline code: `script-src 'unsafe-inline'` and
-`style-src 'unsafe-inline'` (it needs nothing else; `default-src 'none'`
-otherwise works). Opened from disk or the artifact download, no CSP
-applies.
+`style-src 'unsafe-inline'` (it can use `default-src 'none'` for other resources). A dashboard opened
+from disk uses the local browser's policies.
 
 ## PR comment behavior
 
-- One comment per PR, updated in place (marker `<!-- flakefinder:report -->`).
+- One comment per PR and comment scope, updated in place. Root steps with
+  no `history-key` use `<!-- flakefinder:report -->`. Steps with a custom
+  working directory or history key use a stream-specific marker.
   Only a comment authored by the token's identity (or by a bot account when
   the default `GITHUB_TOKEN` is used) is ever updated. A marker pasted into
   someone else's comment is ignored. Failed API writes are logged as
@@ -185,17 +210,17 @@ applies.
 **Do I need the config file if I set the `reports` input?**
 No — the input overrides it. The config file is still useful for local runs.
 
-**Which version should I pin?** The examples pin a tested commit from
-`main` that includes the 1.2.0 Action bundle. To upgrade,
-replace it with the full SHA of the revision you want to run.
+**Which version should I pin?** The examples pin the commit tagged `v1.2.0`.
+To upgrade, replace it with the full commit SHA of the release you want to run.
 
 **Private repos?** Yes; the default `GITHUB_TOKEN` works. PR comments need the
 `pull-requests: write` permission. Comment on fork PRs may fail (token
 restrictions) — the action warns and continues. Don't switch to
 `pull_request_target` to get around this (see the warning at the top).
 
-**Monorepo?** Set `working-directory` to the package root, or give absolute-ish
-globs like `packages/api/junit.xml` relative to the repo root.
+**Monorepo?** Set `working-directory` to the package root and use report globs
+relative to it. To run from the repository root, use a glob such as
+`packages/api/junit.xml`.
 
 **Which report formats?** JUnit XML (pytest, jest-junit, surefire, go-junit…),
 Jest/vitest JSON, Mocha JSON, `go test -json` output, **TAP** (e.g.

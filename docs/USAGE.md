@@ -3,7 +3,10 @@
 Everything the CLI does, every flag, every config key, and the reasoning
 behind the scores. For a shorter introduction see the
 [README](../README.md); for the GitHub Action see
-[docs/github-action.md](github-action.md).
+[GitHub Action guide](github-action.md).
+
+This guide follows the development checkout. npm currently ships `1.2.0`.
+See [Unreleased](../CHANGELOG.md#unreleased) for changes that need a source build.
 
 - [Installation](#installation)
 - [The 5-minute path](#the-5-minute-path)
@@ -39,8 +42,8 @@ $ flakefinder run -- npm test
 
 ```console
 $ git clone https://github.com/DJJW26/flakefinder
-$ cd flakefinder && npm install && npm run build
-$ node dist/cli.js run -- npm test        # or: npm link
+$ cd flakefinder && npm ci && npm run build
+$ node dist/cli.js --help                 # verify the built CLI
 ```
 
 The installed CLI requires Node 18 or newer. Use Node 24 to build it from
@@ -55,7 +58,7 @@ source. npm installs its two direct runtime dependencies, `commander` and
    |---|---|
    | pytest | `pytest.ini`: `addopts = --junitxml=junit.xml` |
    | Jest | `npm i -D jest-junit` + jest config `reporters: ['default', ['jest-junit', { outputDirectory: '.', outputName: 'junit.xml' }]]` |
-   | vitest | junit reporter → `junit.xml` (or `--json --outputFile=jest.json`) |
+   | Vitest | `vitest run --reporter=junit --outputFile=junit.xml` or `vitest run --reporter=json --outputFile=jest.json` |
    | Mocha | `--reporter json --reporter-options output=test-results/report.json` |
    | Go | `go test -count=1 -json ./... > test-output.jsonl` |
 
@@ -77,7 +80,8 @@ Global options, valid before any command:
 |---|---|
 | `--config <path>` | Use this config file instead of auto-discovery (a relative path resolves against `--cwd`) |
 | `--cwd <dir>` | Working directory for config, reports, and store (default: `.`). Must be an existing directory — otherwise every command exits `2` |
-| `--no-color` | Disable ANSI colors. Colors are also off when the `NO_COLOR` environment variable is set (non-empty) or when output is not a terminal — the same rule for every command |
+| `--no-color` | Disable ANSI colors. Colors are also off when the `NO_COLOR` environment variable is set (non-empty) or when output is not a terminal |
+| `-V, --version` | Print the installed CLI version |
 
 Help: `flakefinder` with no command, `flakefinder --help` and
 `flakefinder help` print the command list to stdout and exit `0`;
@@ -112,7 +116,7 @@ can't detect a runner (pass `--runner` explicitly) or the config exists
 ### `run`
 
 ```console
-$ npx flakefinder run [-R <n>] [--fail-on-flake] [--no-quarantine] -- <command…>
+$ npx flakefinder run [-R <n>] [--fail-on-flake] [--no-quarantine] [--timeout <seconds>] [--retry-mode <mode>] -- <command…>
 ```
 
 Executes `<command>` (everything after `--`) up to `retries + 1` times,
@@ -141,7 +145,7 @@ that happens. So fixing a failing test locally and re-running is a change of
 code state (fail on HEAD → pass on the dirty state), not a same-commit flip:
 it is not called `flaky-confirmed`. Re-running the *same* uncommitted edits
 still compares like with like, so a real flake on your edits is caught.
-(`ingest`/`ci` record HEAD's sha as-is.)
+`ingest` uses HEAD as-is. `ci` prefers its CI-provided SHA when available.
 
 - `-R, --retries <n>` — extra attempts, an integer 0–10 (default: config
   `liveRetries`, itself default 2; the same 0–10 range applies to both the
@@ -173,7 +177,8 @@ still compares like with like, so a real flake on your edits is caught.
   no adapter, the previous attempt recorded no failures, or the selector would
   be too long to pass to the OS (more than 32 KiB — thousands of failures;
   6000 chars on Windows). `full` restores re-running the entire command every
-  attempt.
+  attempt. `failed` requests targeted retries and warns when it falls back
+  to the full command.
 
 **Targeted re-runs** cut retry cost from 3×(whole suite) to roughly
 suite + 2×(failed tests only). One honest caveat: order-dependent flakes may
@@ -193,17 +198,18 @@ own last-failed cache — a stale cache from a *manual* pytest run outside
 flakefinder could re-run a quarantined test once; clear it with
 `pytest --cache-clear` if that ever bites. If your command already passes
 its own jest `-t`/`--testNamePattern` or mocha `--grep`/`-g`/`--fgrep`, it is
-folded into flakefinder's selector (both must match) instead of being passed
-twice. A go `-run` (or mocha `--invert`) cannot be combined — flakefinder
-warns once that its injected selector comes later and wins.
+combined with Flakefinder's selection. For the Mocha CLI, a small runner
+plugin applies Flakefinder's filter alongside Mocha's effective filter, including
+`--invert`, config files, `package.json`, and `MOCHA_OPTIONS`. A Go `-run`
+selector still triggers a warning that the injected selector comes later.
 
 If quarantined entries exist and the runner supports exclusion, the exclusion
 flags are appended automatically (with a notice); see
 [Quarantine](#quarantine-deep-dive).
 
-If **no** report files match, per-test detection is impossible; flakefinder
-falls back to a suite-level verdict from the attempt exit codes and warns
-accordingly.
+If no reports yield test results, a failed attempt followed by a successful
+one produces a suite-level flake warning. With `--fail-on-flake` or
+`failOnFlakes` enabled, this exits `1`.
 
 **Exit status through pipes.** flakefinder sees the exit status of your
 whole command line. In shell mode `npx jest 2>&1 | tee out.txt` reports
@@ -233,18 +239,19 @@ per file from content.
 - `--run-id <id>` — reuse one `runId` across several `ingest` invocations, so
   a fail on `--attempt 1` followed by a pass on `--attempt 2` counts as a
   retry rescue exactly as it would under `run` (+40 score; `flaky-retry`, or
-  `flaky-confirmed` when the same commit also flipped). Use one id per
-  CI job (e.g. `--run-id "$GITHUB_RUN_ID"`, `"$CI_PIPELINE_ID"` or a
-  `uuidgen`); it must be 1–128 characters of letters, digits, `.`, `_` and
-  `-`, starting with a letter or digit (so `1234567890-2` works, `----------`
-  does not), otherwise `ingest` exits `2`.
+  `flaky-confirmed` when the same commit also flipped). Use an ID unique to the
+  logical job or shard. A single-job workflow may use `--run-id "$GITHUB_RUN_ID"`.
+  Reuse it across attempts you want to combine. IDs have 1–128 characters,
+  start with a letter or digit, and may also contain `.`, `_`, or `-`.
 
 **Same-runId note:** without `--run-id`, each `ingest` invocation creates its
 **own** `runId`. Retry-rescue detection requires attempts 1→2 to share a runId
 — which `run` does automatically, and `ingest` does only when you pass the
 same `--run-id` to each call. Separate `ingest` calls without it can still flag
-a flake in a git repo — via the same-commit-flip rule (`flaky-confirmed`) — but
-without the retry-rescue evidence; outside git they cannot flag it at all.
+a flake through the same-commit rule. Outside Git, repeated changes across
+separate runs can produce a suspected-flake verdict. A report can also supply
+its own retry evidence.
+
 Exits `2` if nothing matched, or if none of the files could be read and
 parsed (every one missing, empty or in an unrecognized format) — nothing is
 recorded then. A run where at least one file parsed exits `0`; the skipped
@@ -337,12 +344,10 @@ mechanics and the prune policy.
 $ npx flakefinder ci [--fail-on-new-flakes]
 ```
 
-One-shot CI mode (what the GitHub Action uses under the hood, minus caching
-and PR comments): ingests all configured report globs into the store, prints
-the table report, emits GitHub-flavored `::warning` annotations (one per
-flaky test — also understood by GitLab, Buildkite, and others), writes
-`flakefinder-report.json`, and snapshots the verdict set to
-`.flakefinder/verdicts-snapshot.json`.
+One-shot CI mode for jobs running the CLI. It ingests all configured report
+globs into the store, prints the table report, emits GitHub-flavored `::warning` annotations (one per
+flaky test), writes `flakefinder-report.json`, and saves the verdicts to
+`<storeDir>/verdicts-snapshot.json`.
 
 - `--fail-on-new-flakes` — exit `1` when flakes appear that were not flaky in
   the previous snapshot. Known flakes never fail the build; new ones do.
@@ -350,6 +355,9 @@ flaky test — also understood by GitLab, Buildkite, and others), writes
   wrongly-shaped snapshot is treated the same way, with a warning naming the
   file. The gate exits `2` if the current reports contain no usable test
   results, leaving the previous snapshot in place.
+  When running the CLI on GitHub Actions, keep the whole store between
+  attempts. The `ci-baselines/` directory keeps the original comparison for each workflow
+  run within the configured `maxRuns` retention.
 
 The commit sha recorded with each run comes from the CI system when it
 provides one — `GITHUB_SHA` (GitHub Actions), then `CI_COMMIT_SHA`
@@ -382,10 +390,11 @@ Previously these silently misbehaved (a wrong-case runner fell back to
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `reports` | `string[]` | `[]` | Globs (relative to cwd) for report files: `**`, `*`, `?` supported; `node_modules`, `.git`, `dist`, and the store dir are skipped. Example: `["junit*.xml", "test-results/*.json"]` |
+| `reports` | `string[]` | `[]` | Working-directory globs that support `**`, `*`, and `?`. The CLI skips `node_modules`, `.git`, `dist`, `coverage`, and hidden directories such as `.flakefinder`. Patterns without a `/` match at any depth. |
+| `reportScopes` | object mapping glob to string | unset | Give separate report families stable test IDs. Scope names may use letters, numbers, `.`, `_`, and `-`. See [Test identity](#test-identity). |
 | `storeDir` | string | `".flakefinder"` | History directory (holds `history.jsonl` and the verdict snapshot); relative to the config file's directory |
-| `maxRuns` | integer 1–100000 | `300` | Prune history to the last N runs after each append. A run is one `runId`: all retry attempts of one `run` (or ingests sharing a `--run-id`) count once and are kept or dropped together |
-| `minRuns` | integer 1–1000 | `3` | Minimum observations before statistical claims (gates `flaky-suspected` and `failing`) |
+| `maxRuns` | integer 1–100000 | `300` | Keep the last N runs when pruning after a history write. Records that share one `runId` are kept or removed together. |
+| `minRuns` | integer 1–1000 | `3` | Minimum observed runs for `flaky-suspected` and `failing` |
 | `liveRetries` | integer 0–10 | `2` | Extra attempts for `run` (override per invocation with `-R`) |
 | `flakeScoreThreshold` | integer 0–100 | `30` | Score bar for including `flaky-suspected` in reports; confirmed/retry always included |
 | `slowThresholdMs` | number \| null | `10000` | Absolute bar for the `slow` tag (median duration above this) |
@@ -393,7 +402,7 @@ Previously these silently misbehaved (a wrong-case runner fell back to
 | `quarantineFile` | string | `"flakefinder.quarantine.json"` | Quarantine list location; relative to the config file's directory |
 | `runner` | enum | `"auto"` | `auto` (detect per run), `pytest`, `jest`, `mocha`, `go`, `generic`. Controls quarantine exclusion flags and `init` hints |
 | `failOnFlakes` | boolean | `false` | Flakes make `run` exit non-zero (same as `--fail-on-flake`) |
-| `retryMode` | enum | `"auto"` | How `run` retries: `auto` (re-run only the failed tests when the runner supports it, else the whole command), `failed` (always targeted), `full` (always re-run everything). Same as `run --retry-mode` |
+| `retryMode` | enum | `"auto"` | How `run` retries: `auto` (re-run only the failed tests when the runner supports it, else the whole command), `failed` (warns if targeted retries are unavailable and falls back), `full` (always re-run everything). Same as `run --retry-mode` |
 | `timeoutSeconds` | integer 1–2147483 \| null | `null` | Kill an attempt of `run` (and its process tree) after N seconds; `null` = no limit. Same range as `run --timeout`, which overrides it |
 
 ## Exit codes
@@ -403,9 +412,8 @@ Previously these silently misbehaved (a wrong-case runner fell back to
 | `0` | Clean run, **or** failures that were all proven flakes (unless `--fail-on-flake` / `failOnFlakes`) |
 | `1` | A deterministic failure persisted to the final attempt (`run`); `quarantine add`/`remove` could not find the testId; `ci --fail-on-new-flakes` saw new flakes |
 | `1` (doctor) | `doctor` found at least one FAIL-level problem (e.g. invalid config, unreadable quarantine file, unreadable `history.jsonl`) |
-| `2` | Usage or environment error: bad flags, unreadable config, missing `--cwd`, no report files matched for `ingest`/`ci` (or none of them parsed, for `ingest`), unknown quarantine action, test command could not be started (`run` — e.g. not installed / not on PATH; nothing is retried or recorded) |
-
-These are stable and scriptable — gate CI on `run`'s exit code directly.
+| `2` | Usage or environment error. Includes invalid flags, missing working directories, unstartable test commands, no matching reports for `ingest` or `ci`, no parsed files for `ingest`, and no usable results for the CI new-flake gate. |
+| `130` | `run` was interrupted, for example by Ctrl-C. Observed results are kept. |
 
 ## Report formats
 
@@ -448,12 +456,18 @@ xfail → skip, setup/teardown failures → error, a module that fails to
 collect → an error named after the module, a pytest-rerunfailures `rerun`
 → a pass flagged flaky).
 
-**In-report retries.** When the report itself shows that a test ran more
-than once — jest `invocations`, vitest/mocha retries, Surefire
-`flakyFailure`/`rerunFailure`, pytest-rerunfailures, Playwright retries and
-`--repeat-each`, go `-count` — the result keeps the final status and also
-records every attempt's status (oldest first), so a retry-then-pass is
-evidence of flakiness rather than a clean pass.
+**In-report retries.** When a supported report describes retries or repeated
+runs, flakefinder records the available outcomes in execution order.
+The Playwright and Go aggregate verdicts can differ from the last execution.
+A retry rescue requires a failure followed by a pass in consecutive attempts.
+
+Recognized Playwright JUnit project rows that share a test ID are folded
+within each logical run attempt, including rows from separate reports.
+For each project, the latest executed result takes precedence over older
+results before the strongest project outcome is selected.
+Ingest the reports together or pass the same `ingest --run-id` and
+`--attempt` to each invocation. Use Playwright JSON for per-attempt evidence. For pytest, use
+`pytest-json-report` if your JUnit reporter omits rerun attempts.
 
 **Encoding and compression.** A leading byte-order mark is ignored and a
 gzip-compressed report (for example a `.gz` artifact uploaded by CI) is
@@ -475,10 +489,9 @@ decompressed automatically. A file no parser recognizes is skipped with a reason
 **Secret redaction (v0.2.0+):** failure messages and table cells in the md/PR
 and dashboard outputs are scanned for credential shapes (GitHub/AWS/OpenAI/
 Slack/GitLab/npm tokens, JWTs, `Bearer`/`Basic` headers, `SECRET_KEY=…`-style
-assignments) and replaced with `[REDACTED]` markers before anything leaves
-your machine. Redaction happens **after** the raw message is stored —
-`history.jsonl` keeps the original text so debugging isn't degraded. The
-terminal table never prints messages at all.
+assignments) and replaced with `[REDACTED]` markers in those outputs. JSON verdicts also redact recognized credentials in
+free-text fields. `history.jsonl` keeps the raw failure text. The terminal
+table omits failure messages.
 
 ## The scoring model, explained for humans
 
@@ -487,12 +500,10 @@ timeline of observations it has for a test, and the two flake classes that
 matter most require *proof*:
 
 - **Same-commit flip → `flaky-confirmed`, +50 score points.** Your CI ran one
-  commit and the test both failed and passed on it. Nothing changed — same
-  code, same environment claim — so the difference must come from the test
-  itself (order, timing, network, port, leftover state). This is the
-  strongest signal available and outweighs everything else. (A `run` on a
-  working tree with uncommitted changes counts as its own code state, not
-  as HEAD — see [`run`](#run).)
+  commit and the test both failed and passed on it. That identifies an
+  inconsistent outcome on the same code state. It leaves the cause open,
+  including differences in timing, order, dependencies, or environment. A
+  [`run`](#run) on a dirty working tree records a separate code state.
 - **Retry rescue → `flaky-retry`, +40 points.** Within a single `run`
   invocation (attempts share a `runId`), attempt 1 failed and attempt 2
   passed. Proof the test can pass without any code change. In a git repo a
@@ -507,13 +518,17 @@ matter most require *proof*:
   exists, otherwise individual runs — how many times did the test's result
   family flip (pass→fail or fail→pass) from one state to the next? Two or
   more flips over enough runs is statistical suspicion, not proof — hence
-  `flaky-suspected`, score-gated by `flakeScoreThreshold`, and it never
-  fails your build. (Projects outside a git repo get run-level flip tracking
-  automatically; same-run retry attempts count as one state.) Going *back*
+  `flaky-suspected`. The terminal and Markdown reports apply
+  `flakeScoreThreshold`. CI flake gates can still act on this class. Outside
+  Git, each `runId` counts as one state. Going *back*
   to an earlier commit counts as a new state: pass on A, fail on B, pass on
   A again (a revert, or alternating runs of two branches that share one
   history) is two flips.
-- **Long track record → +10 points** at ≥ 10 observed runs.
+- **Long track record → +10 points** at ≥ 10 observed runs when both pass
+  and fail outcomes have been observed.
+- **Playwright aggregate evidence → `flaky-confirmed`, +50 points.** In the
+  development checkout, a reported flaky verdict with mixed outcomes can
+  confirm a flake without a same-commit flip or a failure-to-pass rescue.
 
 **What counts as a run.** One invocation — one `flakefinder run`, one
 `ingest`/Action run — is ONE run, however many retry attempts it made.
@@ -521,8 +536,9 @@ Attempts are evidence for rescues and same-commit flips, but they never
 inflate `runsObserved`: a brand-new test that fails all 3 attempts of a
 `run -R 2` is 1 run, so it is a `new-failure`, not `failing` (that needs
 `minRuns` runs). The `failing` window ("last 5"), `recently-fixed`, the
-`minRuns` gate and the +10 bonus all count runs; a run's outcome is its
-final attempt. `passRate` is over individual executions, so a run that
+`minRuns` gate and the +10 bonus all count runs. A run's outcome comes from
+its final non-skip execution or the Playwright aggregate verdict when supplied.
+`passRate` is over individual executions, so a run that
 failed once and passed on retry reads 50%.
 
 Recency dampens history: if the **most recent flip** (the latest direction
@@ -542,7 +558,8 @@ Tags: `slow` flags duration outliers (absolute `slowThresholdMs`, or p95 far
 above the suite's own median via `slowMultiplier` — the relative rule also
 needs a p95 of at least 100 ms, so a 1 ms test in a suite of 0 ms tests is
 not "slow"). `recently-fixed` flags tests with a failed run in the first
-half of their history and passing last 5 runs — candidates to un-quarantine.
+half of their history and passes in the latest five observed runs. These tests
+are candidates for removing from quarantine.
 
 ## Quarantine deep-dive
 
@@ -621,19 +638,19 @@ jobs:
       - run: npm ci
       - run: npm test                      # must write report files
       - name: flakefinder
-        uses: DJJW26/flakefinder@f1bc4dd92ad2a11ac49d74d7ac272f9f25e11d7f
+        uses: DJJW26/flakefinder@024fccee61b5ac58e18adf35e2739c7231192e64 # v1.2.0
         if: always()                       # analyze even when tests fail
 ```
 
-**Fail the job only on NEW flakes** (known flakes stop failing your CI the
-moment they're recorded — that's the point):
+**Enable the new-flake gate.** It fails on flakes missing from the baseline
+or when current reports contain no usable results.
 
 ```yaml
       - name: flakefinder
-        uses: DJJW26/flakefinder@f1bc4dd92ad2a11ac49d74d7ac272f9f25e11d7f
+        uses: DJJW26/flakefinder@024fccee61b5ac58e18adf35e2739c7231192e64 # v1.2.0
         if: always()
         with:
-          fail-on-new-flakes: true
+          fail-on-new-flakes: 'true'
 ```
 
 **PR comments** (upserted via a hidden marker, never duplicated) and the
@@ -645,7 +662,7 @@ moment they're recorded — that's the point):
 
 ```yaml
       - name: flakefinder (services/api)
-        uses: DJJW26/flakefinder@f1bc4dd92ad2a11ac49d74d7ac272f9f25e11d7f
+        uses: DJJW26/flakefinder@024fccee61b5ac58e18adf35e2739c7231192e64 # v1.2.0
         if: always()
         with:
           working-directory: services/api
@@ -657,7 +674,7 @@ dimensions you care about if you want it stable when the matrix changes:
 
 ```yaml
       - name: flakefinder
-        uses: DJJW26/flakefinder@f1bc4dd92ad2a11ac49d74d7ac272f9f25e11d7f
+        uses: DJJW26/flakefinder@024fccee61b5ac58e18adf35e2739c7231192e64 # v1.2.0
         if: always()
         with:
           history-key: ${{ matrix.os }}-node${{ matrix.node }}
@@ -680,17 +697,18 @@ after_tests:
 ```
 
 It ingests your configured globs, prints the table, emits `::warning`
-annotations (GitHub, GitLab 15+, Buildkite, and friends render these inline),
+annotations (which GitHub Actions renders inline),
 writes `flakefinder-report.json` (attach it as an artifact for `report`
 diffing later), and updates the snapshot that powers new-vs-known detection.
 Persist `.flakefinder/` between runs (cache it like any build artifact) to
-keep history-aware verdicts.
+keep history-aware verdicts. If you set `storeDir`, persist that directory instead.
 
 ## History store
 
 Location: `<storeDir>/history.jsonl` (default `.flakefinder/history.jsonl`),
 relative to `--cwd` (a `storeDir` set in a config file is relative to that
-file's directory). Format: JSON Lines, one run record per line, preceded by
+file's directory). The store uses JSON Lines and can record several entries
+for one run, one for each report and attempt. It starts with
 a schema header (v0.2.0+):
 
 ```json
@@ -708,25 +726,24 @@ safely; readers tolerate legacy header-less stores (v0.1.x files) unchanged.
 - `commitSha` — best-effort `git rev-parse HEAD` at ingest time (`run` on a
   tree with uncommitted tracked changes records `<HEAD>-dirty-<hash>`)
 
-Pruning: after each append the store is atomically rewritten (tmp + rename)
-to the last `maxRuns` runs (default 300) — distinct `runId`s, not lines:
-the attempts of one run are never split, so a retry rescue is never cut in
-half. Corrupt lines are skipped on
+When a write exceeds `maxRuns` (default 300), pruning keeps the most recent
+run IDs and rewrites the store atomically. Records with the same run ID stay
+together. If the history file uses a newer schema than the running CLI,
+Flakefinder warns and skips pruning to preserve the file. Corrupt lines are skipped on
 load, never crash the CLI. If `history.jsonl` itself cannot be read (it is a
 directory, or permissions deny access) read-only commands treat history as
 empty, `doctor` reports it as a FAIL, and any command that writes history
 (`run`, `ingest`, `ci`) stops with an error naming the path instead of a raw
 `EISDIR`/`EACCES`. A second file, `<storeDir>/verdicts-snapshot.json`,
-holds the previous classification used by `ci --fail-on-new-flakes` and the
-action's new-vs-known diff.
+holds the previous classification used by `ci --fail-on-new-flakes`. The Action keeps its own snapshot as part of its
+history cache.
 
 To reset all history: delete the `.flakefinder` directory. To inspect:
 `jq` the JSONL — it's plain data, no database, no lock-in.
 
 ## Troubleshooting
 
-**"no report files matched"** (`ingest`/`ci` exit 2, or `run` warns about
-suite-level fallback) — your runner didn't write a report where flakefinder
+**"no report files matched"** (`ingest`/`ci` exit 2) — your runner didn't write a report where flakefinder
 looked. Check the exact output filename (`junit.xml` vs `junit-junit.xml` etc.),
 make sure `reports` globs in `flakefinder.config.json` cover it, and confirm
 the file exists after a plain test run *without* flakefinder. For Go, remember
@@ -748,11 +765,44 @@ deliberate — following links risks cycles and walking outside the project.
 Point globs at the real path instead. Files passed **explicitly** to
 `ingest <files…>` are read normally, links included.
 
-**Renamed tests fork their history** — identity is `sha256(suite + name)`, so
-after a rename the old id goes `gone` and the new id starts empty. This is
-honest (a renamed test *is* a new test observably). If the fork bothers you:
-prefer changing assertions over names, or accept the fresh start — scores
-recover within a few runs.
+### Test identity
+
+Renaming a test starts a new history. Jest, Vitest, and Mocha JSON, and
+JUnit with a testcase or suite `file` attribute, include that path in the ID when
+the suite alone does not encode it. Paths inside the working directory
+are stored relative to it. The JSON report includes `file` when available.
+
+When a producer omits test file paths, put disjoint suites into separate
+reports and assign stable names in `flakefinder.config.json`.
+
+```json
+{
+  "reports": ["reports/**/*.xml"],
+  "reportScopes": {
+    "reports/api/**/*.xml": "api",
+    "reports/web/**/*.xml": "web"
+  }
+}
+```
+
+Unmatched reports keep their normal IDs. Scoped verdicts show `reportScope`
+in JSON. If differently named scopes match
+one file, ingestion stops with a configuration error before writing the batch
+to history. Flakefinder warns and keeps the
+stronger outcome when conflicting fileless JUnit rows have identical
+identities within a run attempt, even across report files. To separate
+them, supply source metadata or distinct report scopes.
+Re-ingest saved reports if you want this check applied to older history
+that lacks the report filenames.
+
+On upgrade, the old history stays readable under its original IDs. New
+file-scoped IDs start fresh because an old record may already combine
+results from several files. If you have the original reports, you can
+re-ingest them to recover the per-file evidence. Review any existing
+quarantine entries for affected tests. Jest and Mocha select tests by
+name, so Flakefinder rejects a quarantine selector when recorded history
+shows that the same title appears in multiple files. Remove such an entry
+or use `run --no-quarantine`.
 
 **Windows paths** — use forward slashes in globs (`test-results/*.xml` works
 everywhere). `run` spawns your command directly (no shell) so arguments with
@@ -780,12 +830,12 @@ silently truncated.
 
 ## Privacy
 
-flakefinder is local-first: **no network calls, no telemetry, no accounts.**
-The CLI never sends anything anywhere. What it stores on your disk is what
-your own report files contain: test names, suites, statuses, durations,
-failure messages/stacks (excerpted), plus run metadata (timestamp, attempt,
-commit sha). Delete `.flakefinder/` at any time; that is the entire footprint.
+CLI history and reports stay on disk by default. The history contains test
+names, statuses, durations, failure text, and run metadata. With the GitLab
+integration configured, `flakefinder ci` sends a merge-request note to GitLab.
 
-The GitHub Action keeps the same data inside *your* repository's actions
-cache — no third-party service ever sees it. PR comments contain only what
-the terminal report contains.
+The GitHub Action caches history on GitHub and can publish a dashboard artifact
+and PR comments. Comments can include failure excerpts. JSON, Markdown, and
+HTML outputs redact recognized credential patterns. Raw failure text remains
+in the JSONL history and can be present in the history cache. Review reports
+and caches before sharing them.

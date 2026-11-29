@@ -239,4 +239,17 @@ describe('truncated TRX (QA PAR-10)', () => {
   it('a complete real TRX gets neither warning', () => {
     expect(trxParser.parse(load('trx-mstest3.trx'), 'ok.trx').warnings).toEqual([]);
   });
+
+  it('warns and keeps results when the report ends at a complete child tag', () => {
+    const content =
+      '<TestRun><Results><UnitTestResult testName="first" outcome="Passed"/></Results>';
+    const { results, warnings } = trxParser.parse(content, 'partial.trx');
+    expect(results).toMatchObject([{ name: 'first', status: 'pass' }]);
+    expect(warnings).toEqual([expect.stringContaining('truncated')]);
+  });
+
+  it('accepts report comments and processing instructions after the root', () => {
+    const content = '<TestRun><Results/></TestRun><!-- complete --><?report finished?>';
+    expect(trxParser.parse(content, 'complete.trx').warnings).toEqual([]);
+  });
 });
