@@ -294,6 +294,10 @@ strip chart (last 50 runs), a sortable/filterable tests table, and a detail
 drawer per test with its full observation timeline, failure message, duration
 sparkline, and a copyable `quarantine add` command.
 
+Each chart column represents one run ID. Multiple reports and retries in
+that run share a column. Each test contributes its latest reported outcome
+other than a skip.
+
 - `-o, --out <file>` — output path (default `flakefinder-report.html`);
   missing parent directories are created automatically. An empty path, a
   directory, or an unwritable location exits `2` with the reason
@@ -313,6 +317,7 @@ files actually matching the globs, history size/freshness/corruption, git
 metadata availability, quarantine health. It checks exactly what the other
 commands would use: the `--config` file when one is given (a missing or
 invalid one is a FAIL), and the configured `storeDir` and `quarantineFile`.
+History counts use distinct run IDs.
 Each line is `[ok]`/`[warn]`/`[FAIL]`/`[info]` with an actionable hint where
 relevant. Exit `1` when any check FAILed — safe to gate CI or a setup script
 on it.

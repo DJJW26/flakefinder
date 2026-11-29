@@ -1,13 +1,13 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { loadConfig, resolveConfig } from '../config.js';
+import { summarizeRuns } from '../engine/runs.js';
 import { validateReportScopes } from '../parsers/index.js';
 import { renderDashboard } from '../report/html.js';
 import { renderJson } from '../report/json.js';
 import { buildPrComment } from '../report/markdown.js';
 import { snapshotPath } from '../store/history-store.js';
 import { FLAKEFINDER_VERSION } from '../types.js';
-import { reconcileReportResults } from '../util/project-results.js';
 import { cacheKeys, recordBaseline, resolveBaseline } from './baseline.js';
 import { computeNewFlakes } from './diff.js';
 import { githubEnv, upsertPrComment } from './github.js';
@@ -178,16 +178,7 @@ export async function runAction(deps: ActionDeps): Promise<void> {
   let dashboardArtifact: string | undefined;
   if (inputs.uploadDashboard) {
     try {
-      const runs = reconcileReportResults(outcome.store.runs())
-        .filter((r) => r.results.length > 0)
-        .slice(-50)
-        .map((r) => ({
-          runId: r.runId,
-          timestamp: r.timestamp,
-          commitSha: r.commitSha,
-          passCount: r.results.filter((t) => t.status === 'pass').length,
-          failCount: r.results.filter((t) => t.status === 'fail' || t.status === 'error').length,
-        }));
+      const runs = summarizeRuns(outcome.store.runs(), 50);
       const html = renderDashboard({
         generatedAt: now().toISOString(),
         flakefinderVersion: FLAKEFINDER_VERSION,

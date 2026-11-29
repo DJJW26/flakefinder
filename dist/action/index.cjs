@@ -129158,45 +129158,6 @@ function loadConfig(cwd) {
   return { config: {}, path: null };
 }
 
-// src/parsers/index.ts
-var import_node_crypto6 = require("crypto");
-var import_node_path4 = __toESM(require("path"), 1);
-
-// src/util/glob.ts
-var import_node_fs4 = require("fs");
-var import_node_path2 = __toESM(require("path"), 1);
-function globToRegExp(pattern, caseInsensitive) {
-  const parts = pattern.split("/").filter((p) => p.length > 0);
-  let re = "^";
-  for (let i = 0; i < parts.length; i++) {
-    const part = parts[i];
-    if (part === "**") {
-      re += "(?:[^/]+/)*";
-      if (i === parts.length - 1) re += "[^/]*";
-      continue;
-    }
-    let seg = "";
-    for (const ch of part) {
-      if (ch === "*") seg += "[^/]*";
-      else if (ch === "?") seg += "[^/]";
-      else seg += ch.replace(/[.+^${}()|[\]\\]/g, "\\$&");
-    }
-    re += seg;
-    if (i < parts.length - 1) re += "/";
-  }
-  if (!re.endsWith("$")) re += "$";
-  return new RegExp(re, caseInsensitive ? "i" : void 0);
-}
-function normalizeGlob(pattern) {
-  const posix = pattern.replace(/\\/g, "/").replace(/^\.\//, "");
-  return posix.includes("/") ? posix : `**/${posix}`;
-}
-function matchesReportGlob(relativePath, pattern) {
-  return globToRegExp(normalizeGlob(pattern), process.platform === "win32").test(
-    relativePath.replace(/\\/g, "/")
-  );
-}
-
 // src/util/project-results.ts
 var statusSeverity = { skip: 0, pass: 1, fail: 2, error: 3 };
 function attemptKey(record) {
@@ -129279,6 +129240,93 @@ function reconcileReportResults(records, warn) {
       })
     };
   });
+}
+
+// src/engine/runs.ts
+function groupRuns(records) {
+  const groups = /* @__PURE__ */ new Map();
+  for (const record of records) {
+    const parsed = Date.parse(record.timestamp);
+    const time = Number.isFinite(parsed) ? parsed : Number.NEGATIVE_INFINITY;
+    const group = groups.get(record.runId);
+    if (group) {
+      if (time < group.time) {
+        group.time = time;
+        group.start = record;
+      }
+      group.records.push(record);
+    } else {
+      groups.set(record.runId, { start: record, time, records: [record] });
+    }
+  }
+  const ordered = [...groups.values()].sort((a, b) => a.time - b.time);
+  for (const group of ordered) group.records.sort((a, b) => a.attempt - b.attempt);
+  return ordered;
+}
+function summarizeRuns(records, limit) {
+  const groups = groupRuns(records).filter(
+    (group) => group.records.some((record) => record.results.length > 0)
+  );
+  return groups.slice(Math.max(0, groups.length - limit)).map((group) => {
+    const outcomes = /* @__PURE__ */ new Map();
+    for (const record of reconcileReportResults(group.records)) {
+      for (const result of record.results) {
+        if (result.status !== "skip") outcomes.set(result.testId, result.status);
+      }
+    }
+    let passCount = 0;
+    let failCount = 0;
+    for (const status of outcomes.values()) {
+      if (status === "pass") passCount++;
+      else failCount++;
+    }
+    return {
+      runId: group.start.runId,
+      timestamp: group.start.timestamp,
+      commitSha: group.start.commitSha,
+      passCount,
+      failCount
+    };
+  });
+}
+
+// src/parsers/index.ts
+var import_node_crypto6 = require("crypto");
+var import_node_path4 = __toESM(require("path"), 1);
+
+// src/util/glob.ts
+var import_node_fs4 = require("fs");
+var import_node_path2 = __toESM(require("path"), 1);
+function globToRegExp(pattern, caseInsensitive) {
+  const parts = pattern.split("/").filter((p) => p.length > 0);
+  let re = "^";
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
+    if (part === "**") {
+      re += "(?:[^/]+/)*";
+      if (i === parts.length - 1) re += "[^/]*";
+      continue;
+    }
+    let seg = "";
+    for (const ch of part) {
+      if (ch === "*") seg += "[^/]*";
+      else if (ch === "?") seg += "[^/]";
+      else seg += ch.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+    }
+    re += seg;
+    if (i < parts.length - 1) re += "/";
+  }
+  if (!re.endsWith("$")) re += "$";
+  return new RegExp(re, caseInsensitive ? "i" : void 0);
+}
+function normalizeGlob(pattern) {
+  const posix = pattern.replace(/\\/g, "/").replace(/^\.\//, "");
+  return posix.includes("/") ? posix : `**/${posix}`;
+}
+function matchesReportGlob(relativePath, pattern) {
+  return globToRegExp(normalizeGlob(pattern), process.platform === "win32").test(
+    relativePath.replace(/\\/g, "/")
+  );
 }
 
 // src/util/test-id.ts
@@ -133552,26 +133600,6 @@ var FAIL_FAMILY = /* @__PURE__ */ new Set(["fail", "error"]);
 function isFail(status) {
   return FAIL_FAMILY.has(status);
 }
-function sortRuns(runs) {
-  const groups = /* @__PURE__ */ new Map();
-  for (const r of runs) {
-    const parsed = Date.parse(r.timestamp);
-    const time = Number.isFinite(parsed) ? parsed : Number.NEGATIVE_INFINITY;
-    const group = groups.get(r.runId);
-    if (group) {
-      group.earliest = Math.min(group.earliest, time);
-      group.records.push(r);
-    } else {
-      groups.set(r.runId, { earliest: time, records: [r] });
-    }
-  }
-  const ordered = [];
-  for (const group of [...groups.values()].sort((a, b) => a.earliest - b.earliest)) {
-    group.records.sort((a, b) => a.attempt - b.attempt);
-    for (const record of group.records) ordered.push(record);
-  }
-  return ordered;
-}
 var STATUSES = /* @__PURE__ */ new Set(["pass", "fail", "skip", "error"]);
 function executionStatuses(r) {
   if (!Array.isArray(r.attempts)) return [r.status];
@@ -133739,7 +133767,7 @@ function confidenceFor(classification, perRun, executions, cfg) {
 var SLOW_RELATIVE_FLOOR_MS = 100;
 function classifyAll(runs, cfg, warn) {
   if (runs.length === 0) return [];
-  const sorted = sortRuns(runs);
+  const sorted = groupRuns(runs).flatMap((group) => group.records);
   const runOrder = [];
   for (const r of sorted) if (runOrder[runOrder.length - 1] !== r.runId) runOrder.push(r.runId);
   const recentRunIds = new Set(runOrder.slice(-GONE_AFTER_RUNS));
@@ -134139,13 +134167,7 @@ async function runAction(deps) {
   let dashboardArtifact;
   if (inputs.uploadDashboard) {
     try {
-      const runs = reconcileReportResults(outcome.store.runs()).filter((r) => r.results.length > 0).slice(-50).map((r) => ({
-        runId: r.runId,
-        timestamp: r.timestamp,
-        commitSha: r.commitSha,
-        passCount: r.results.filter((t) => t.status === "pass").length,
-        failCount: r.results.filter((t) => t.status === "fail" || t.status === "error").length
-      }));
+      const runs = summarizeRuns(outcome.store.runs(), 50);
       const html = renderDashboard({
         generatedAt: now().toISOString(),
         flakefinderVersion: FLAKEFINDER_VERSION,

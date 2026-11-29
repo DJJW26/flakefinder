@@ -24,6 +24,7 @@ import {
 } from '../config.js';
 import { runDoctor } from '../doctor.js';
 import { classifyAll } from '../engine/classify.js';
+import { summarizeRuns } from '../engine/runs.js';
 import {
   detectParser,
   parseReport,
@@ -614,16 +615,7 @@ export async function main(argv: string[]): Promise<number> {
         console.warn(`flakefinder: ${message}`),
       );
       printStoreWarnings(store);
-      const runs = reconcileReportResults(store.runs())
-        .filter((r) => r.results.length > 0)
-        .slice(-50)
-        .map((r) => ({
-          runId: r.runId,
-          timestamp: r.timestamp,
-          commitSha: r.commitSha,
-          passCount: r.results.filter((t) => t.status === 'pass').length,
-          failCount: r.results.filter((t) => t.status === 'fail' || t.status === 'error').length,
-        }));
+      const runs = summarizeRuns(store.runs(), 50);
       const html = renderDashboard({
         generatedAt: new Date().toISOString(),
         flakefinderVersion: FLAKEFINDER_VERSION,
@@ -642,7 +634,9 @@ export async function main(argv: string[]): Promise<number> {
         exitCode = 2;
         return;
       }
-      console.log(`dashboard written → ${out} (${verdicts.length} tests, ${runs.length} runs)`);
+      console.log(
+        `dashboard written → ${out} (${verdicts.length} tests, ${runs.length} ${runs.length === 1 ? 'run' : 'runs'})`,
+      );
       if (opts.open) openInBrowser(out);
     });
 

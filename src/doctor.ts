@@ -105,10 +105,11 @@ export function runDoctor(cwd: string, opts: DoctorOptions = {}): DoctorResult {
           hint: `check that ${store.path} is a readable regular file (delete or rename it if it is a directory)`,
         });
       } else {
+        const runCount = new Set(runs.map((run) => run.runId)).size;
         const sizeKb = Math.round(statSync(store.path).size / 1024);
         lines.push({
           status: 'ok',
-          message: `history: ${runs.length} run(s), ${sizeKb} KB${store.formatVersion ? `, format v${store.formatVersion}` : ' (legacy, no header)'}`,
+          message: `history: ${runCount} run(s), ${sizeKb} KB${store.formatVersion ? `, format v${store.formatVersion}` : ' (legacy, no header)'}`,
         });
         if (store.warnings.length > 0) {
           lines.push({
