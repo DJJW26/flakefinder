@@ -161,6 +161,7 @@ function deriveSuite(entry: Record<string, unknown>, title: string, fullTitle: s
 
 export const mochaParser: ReportParser = {
   name: 'mocha',
+  reconcileFilelessRows: true,
 
   sniff(content: string): boolean {
     const parsed = parseJson(content);

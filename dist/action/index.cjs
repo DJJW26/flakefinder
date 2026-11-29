@@ -129706,6 +129706,7 @@ function statusOf(status, failureMessages) {
 }
 var jestParser = {
   name: "jest",
+  reconcileFilelessRows: true,
   sniff(content) {
     const parsed = parseJson(content);
     if (!("doc" in parsed)) return false;
@@ -130029,6 +130030,8 @@ function walk(el, inheritedSuite, ctx, inheritedFile) {
 }
 var junitParser = {
   name: "junit",
+  reconcileFilelessRows: true,
+  recordSourceFile: true,
   sniff(content) {
     const trimmed = stripBom(content).trimStart();
     return trimmed.startsWith("<") && /<(?:[\w.-]+:)?testsuit/.test(trimmed);
@@ -130185,6 +130188,7 @@ function deriveSuite(entry, title, fullTitle) {
 }
 var mochaParser = {
   name: "mocha",
+  reconcileFilelessRows: true,
   sniff(content) {
     const parsed = parseJson(content);
     if (!("doc" in parsed)) return false;
@@ -131053,7 +131057,7 @@ var trxParser = {
 // src/parsers/index.ts
 function bomTolerant(parser) {
   return {
-    name: parser.name,
+    ...parser,
     sniff: (content) => parser.sniff(stripBom(content)),
     parse: (content, sourcePath, cwd) => parser.parse(stripBom(content), sourcePath, cwd)
   };
@@ -131099,7 +131103,7 @@ function parseReport(parser, content, file, cwd, scopes = {}) {
       result.testId = (0, import_node_crypto6.createHash)("sha256").update(JSON.stringify(["report-scope", scope, result.testId])).digest("hex").slice(0, 16);
     }
   }
-  if (!["junit", "jest", "mocha"].includes(parser.name)) return parsed;
+  if (!parser.reconcileFilelessRows) return parsed;
   const missingFile = /* @__PURE__ */ new Map();
   for (const result of parsed.results) {
     if (result.file !== void 0 || result.playwrightProject !== void 0) continue;
@@ -133672,7 +133676,7 @@ function ingestReports(files, { cwd, reportScopes, ...context5 }) {
         ...context5,
         timestamp: (/* @__PURE__ */ new Date()).toISOString(),
         parsedFrom: parser.name,
-        ...parser.name === "junit" ? { reportFile: testFileScope(file, cwd) } : {},
+        ...parser.recordSourceFile ? { reportFile: testFileScope(file, cwd) } : {},
         results: parsed.results
       }
     });
