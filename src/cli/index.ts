@@ -1,75 +1,26 @@
-import { spawnSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
-import {
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from 'node:fs';
+import { existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { Command } from 'commander';
-import { recordBaseline, resolveBaseline } from '../action/baseline.js';
-import { computeNewFlakes } from '../action/diff.js';
-import { ingestReports, reportDiagnosticMessage } from '../application/ingest-reports.js';
-import { discoverReportFiles } from '../application/report-discovery.js';
-import {
-  CONFIG_FILE_NAME,
-  detectRunner,
-  loadConfig,
-  readConfigFile,
-  resolveConfig,
-  TIMEOUT_MAX_SECONDS,
-} from '../config.js';
+import { CONFIG_FILE_NAME, detectRunner } from '../config.js';
 import { runDoctor } from '../doctor.js';
-import { isFlakyVerdict } from '../engine/classification.js';
 import { classifyAll } from '../engine/classify.js';
 import { summarizeRuns } from '../engine/runs.js';
-import {
-  ambiguousQuarantineName,
-  exclusionArgs,
-  QuarantineManager,
-} from '../quarantine/manager.js';
-import { gitlabEnvFromProcess, upsertMrNote } from '../report/gitlab.js';
 import { renderDashboard } from '../report/html.js';
 import { renderJson } from '../report/json.js';
-import { buildPrComment, renderMarkdown } from '../report/markdown.js';
+import { renderMarkdown } from '../report/markdown.js';
 import { renderTerminal } from '../report/terminal.js';
 import { escapeControlChars } from '../report/text.js';
-import { runLive } from '../runner/wrap.js';
-import { HistoryStore, snapshotPath } from '../store/history-store.js';
-import type {
-  FlakefinderConfig,
-  ResolvedConfig,
-  RunnerKind,
-  RunRecord,
-  TestVerdict,
-} from '../types.js';
+import type { FlakefinderConfig, ResolvedConfig, RunnerKind, TestVerdict } from '../types.js';
 import { FLAKEFINDER_VERSION } from '../types.js';
-import { reconcileReportResults } from '../util/project-results.js';
-import { redact } from '../util/redact.js';
-import { parseStrictInt } from '../util/strict-int.js';
 import { shouldColor } from './color.js';
+import { registerCi } from './commands/ci.js';
+import { registerIngest } from './commands/ingest.js';
+import { registerQuarantine } from './commands/quarantine.js';
+import { registerRun } from './commands/run.js';
+import { flagInt, type Globals, printStoreWarnings, resolveCfg, storeFor } from './context.js';
 import { openInBrowser } from './open.js';
 
-interface Globals {
-  config?: string;
-  cwd: string;
-  color: boolean;
-}
-
 const PROBLEM_ALWAYS: string[] = ['flaky-confirmed', 'flaky-retry', 'failing', 'new-failure'];
-
-function resolveCfg(g: Globals, overrides: Partial<FlakefinderConfig> = {}): ResolvedConfig {
-  if (g.config) {
-    // --config is relative to --cwd, like every other path argument (CLI-25)
-    return resolveConfig(readConfigFile(path.resolve(g.cwd, g.config)), overrides);
-  }
-  const { config } = loadConfig(g.cwd);
-  return resolveConfig(config, overrides);
-}
 
 /**
  * --cwd must name an existing directory: a typo used to make `report` print
@@ -84,106 +35,6 @@ function checkCwd(dir: string): void {
   }
   if (!isDir) throw new Error(`--cwd ${dir} is not a directory`);
 }
-
-function gitSha(cwd: string): string | undefined {
-  const r = spawnSync('git', ['rev-parse', 'HEAD'], { cwd, encoding: 'utf8' });
-  return r.status === 0 ? r.stdout.trim() : undefined;
-}
-
-const SHA_RE = /^[0-9a-f]{7,64}$/i;
-
-/**
- * Commit sha for `ci` (QA ACT-18): the CI system's own variable wins —
- * GitHub's GITHUB_SHA, GitLab's CI_COMMIT_SHA — because a CI checkout may be
- * shallow, detached, or have no git at all, and HEAD can differ from the sha
- * the pipeline is reporting on. Falls back to `git rev-parse HEAD`.
- */
-function ciCommitSha(
-  cwd: string,
-  env: Record<string, string | undefined> = process.env,
-): string | undefined {
-  for (const key of ['GITHUB_SHA', 'CI_COMMIT_SHA']) {
-    const v = env[key]?.trim();
-    if (v && SHA_RE.test(v)) return v.toLowerCase();
-  }
-  return gitSha(cwd);
-}
-
-/**
- * The previous verdict snapshot for the new-flake diff, or null when there is
- * none. A corrupt or wrongly-shaped snapshot is ignored WITH a warning (QA
- * CLI-29): silently treating it as "no baseline" made every flake NEW, and a
- * non-array crashed the diff with a TypeError. Entries that are not
- * verdict-shaped are dropped.
- */
-function readSnapshot(file: string): TestVerdict[] | null {
-  if (!existsSync(file)) return null;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(readFileSync(file, 'utf8'));
-  } catch (err) {
-    console.warn(
-      `flakefinder: ignoring unreadable verdict snapshot ${file} (${(err as Error).message}) — no baseline this run, every current flake counts as new; it is rewritten below`,
-    );
-    return null;
-  }
-  if (!Array.isArray(parsed)) {
-    console.warn(
-      `flakefinder: ignoring verdict snapshot ${file}: expected an array — no baseline this run, every current flake counts as new; it is rewritten below`,
-    );
-    return null;
-  }
-  return parsed.filter(
-    (v): v is TestVerdict =>
-      typeof v === 'object' &&
-      v !== null &&
-      typeof (v as TestVerdict).testId === 'string' &&
-      typeof (v as TestVerdict).classification === 'string',
-  );
-}
-
-function pruneWorkflowBaselines(dir: string, maxRuns: number): void {
-  const baselines = readdirSync(dir, { withFileTypes: true })
-    .filter((entry) => entry.isFile() && /^\d+\.json$/.test(entry.name))
-    .map((entry) => entry.name)
-    .sort((a, b) => b.length - a.length || b.localeCompare(a));
-  for (const name of baselines.slice(maxRuns)) rmSync(path.join(dir, name), { force: true });
-}
-
-function storeFor(g: Globals, cfg: ResolvedConfig): HistoryStore {
-  return new HistoryStore(path.resolve(g.cwd, cfg.storeDir));
-}
-
-/**
- * Store problems (unreadable file, corrupt lines, newer format) go to stderr:
- * otherwise a broken store reads as "no history yet". Call after a read.
- */
-function printStoreWarnings(store: HistoryStore): void {
-  for (const w of store.warnings) console.warn(`flakefinder: ${w}`);
-}
-
-/**
- * Validates an integer flag (QA A7/A8). On failure prints an error naming the
- * flag and the accepted range and returns null — the caller sets exit 2. Runs
- * BEFORE resolveConfig so a bad override is blamed on the flag, not the config.
- */
-function flagInt(flag: string, value: string, min: number, max: number, unit = ''): number | null {
-  const n = parseStrictInt(value, min, max);
-  if (n === null) {
-    console.error(`flakefinder: ${flag} must be an integer ${min}–${max}${unit} (got ${value})`);
-  }
-  return n;
-}
-
-/**
- * --run-id: a UUID, a CI run number (`$GITHUB_RUN_ID`, `$CI_PIPELINE_ID`) or a
- * composed id like `1234567890-2`. Must start with a letter or digit, so an
- * all-punctuation id (`----------`) is rejected; capped at 128 characters.
- */
-const RUN_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
-
-/** Engine/config bounds the flags share (config.ts validates the same ranges). */
-const RETRIES_MAX = 10;
 
 function filterVerdicts(
   verdicts: TestVerdict[],
@@ -228,9 +79,6 @@ function printSetupHints(runner: RunnerKind): void {
   );
 }
 
-/** Untrusted text (test names, ids, reasons) made safe for a terminal line. */
-const esc = escapeControlChars;
-
 /**
  * True unless argv holds nothing but the value-taking global options and
  * --no-color. Anything else (a command, -h/-V, an unknown flag) is left to
@@ -250,12 +98,11 @@ function hasCommand(argv: string[]): boolean {
   return false;
 }
 
-function ghEscape(s: string): string {
-  return s.replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
-}
-
 export async function main(argv: string[]): Promise<number> {
   let exitCode = 0;
+  const setExitCode = (code: number): void => {
+    exitCode = code;
+  };
   const program = new Command();
 
   program
@@ -320,185 +167,9 @@ export async function main(argv: string[]): Promise<number> {
       printSetupHints(runner);
     });
 
-  program
-    .command('run')
-    .description('run a test command with automatic retry-based flake detection')
-    .allowUnknownOption()
-    .option('-R, --retries <n>', 'extra attempts after the first (default: config.liveRetries)')
-    .option('--fail-on-flake', 'exit non-zero when flakes (not just failures) are detected')
-    .option('--no-quarantine', 'run everything, ignoring the quarantine list')
-    .option(
-      '--retry-mode <mode>',
-      'auto (targeted re-runs when possible) | failed (force targeted) | full (always re-run everything)',
-    )
-    .option(
-      '--timeout <seconds>',
-      'kill the attempt after N seconds (default: config timeoutSeconds, itself unlimited)',
-    )
-    .argument('<command...>', 'the test command, placed after --')
-    .action(
-      async (
-        command: string[],
-        opts: {
-          retries?: string;
-          failOnFlake?: boolean;
-          quarantine?: boolean;
-          retryMode?: string;
-          timeout?: string;
-        },
-      ) => {
-        const g = globals();
-        let retries: number | undefined;
-        if (opts.retries != null) {
-          const n = flagInt('run -R/--retries', opts.retries, 0, RETRIES_MAX);
-          if (n === null) {
-            exitCode = 2;
-            return;
-          }
-          retries = n;
-        }
-        if (opts.retryMode != null && !['auto', 'failed', 'full'].includes(opts.retryMode)) {
-          console.error(
-            `flakefinder: --retry-mode must be auto|failed|full (got "${opts.retryMode}")`,
-          );
-          exitCode = 2;
-          return;
-        }
-        const overrides: Partial<FlakefinderConfig> = {};
-        if (opts.failOnFlake) overrides.failOnFlakes = true;
-        if (retries != null) overrides.liveRetries = retries;
-        if (opts.retryMode != null) {
-          overrides.retryMode = opts.retryMode as FlakefinderConfig['retryMode'];
-        }
-        if (opts.timeout != null) {
-          const seconds = flagInt(
-            'run --timeout',
-            opts.timeout,
-            1,
-            TIMEOUT_MAX_SECONDS,
-            ' (seconds)',
-          );
-          if (seconds === null) {
-            exitCode = 2;
-            return;
-          }
-          overrides.timeoutSeconds = seconds;
-        }
-        const cfg = resolveCfg(g, overrides);
-        // runLive keeps its HistoryStore private: collect what it warns about
-        // (corrupt lines, busy prune skipped, …) and show it after the report
-        const storeWarnings: string[] = [];
-        const color = shouldColor(g.color, process.stdout);
-        const result = await runLive(command, cfg, {
-          retries: retries ?? cfg.liveRetries,
-          cwd: g.cwd,
-          applyQuarantine: opts.quarantine !== false,
-          color,
-          onStoreWarning: (warning) => storeWarnings.push(warning),
-        });
-        const printRunStoreWarnings = (): void => {
-          for (const w of new Set(storeWarnings)) console.warn(`flakefinder: ${w}`);
-        };
-        if (result.finalExitCode === 2 && result.attempts.length === 0) {
-          // the command could not be started — runLive already said why; a
-          // "no test history yet" report here would only mislead
-          printRunStoreWarnings();
-          exitCode = 2;
-          return;
-        }
-        console.log(
-          renderTerminal(result.verdicts, {
-            color,
-            flakesOnly: false,
-          }),
-        );
-        printRunStoreWarnings();
-        exitCode = result.finalExitCode;
-      },
-    );
+  registerRun(program, globals, setExitCode);
 
-  program
-    .command('ingest')
-    .description('parse report files into the history store')
-    .argument('[files...]', 'report files (omit to use configured globs)')
-    .option('--attempt <n>', 'attempt number to record', '1')
-    .option('--source <source>', 'live | report | action', 'report')
-    .option(
-      '--run-id <id>',
-      'share a runId across ingests so fail→pass counts as a retry rescue (e.g. per CI job)',
-    )
-    .action((files: string[], opts: { attempt: string; source: string; runId?: string }) => {
-      const g = globals();
-      const attempt = flagInt('ingest --attempt', opts.attempt, 1, 1_000_000);
-      if (attempt === null) {
-        exitCode = 2;
-        return;
-      }
-      const cfg = resolveCfg(g);
-      if (!['live', 'report', 'action'].includes(opts.source)) {
-        console.error(`flakefinder: --source must be live|report|action (got ${opts.source})`);
-        exitCode = 2;
-        return;
-      }
-      const targets = discoverReportFiles(g.cwd, cfg.reports, files);
-      if (targets.length === 0) {
-        console.error(
-          'flakefinder: no report files matched — pass files explicitly or set "reports" globs (see flakefinder init)',
-        );
-        exitCode = 2;
-        return;
-      }
-      let runId: string = randomUUID();
-      if (opts.runId != null) {
-        if (!RUN_ID_RE.test(opts.runId)) {
-          console.error(
-            `flakefinder: --run-id must be 1–128 characters of letters, digits, '.', '_' or '-', starting with a letter or digit — e.g. a UUID or "$GITHUB_RUN_ID" (got "${escapeControlChars(opts.runId)}")`,
-          );
-          exitCode = 2;
-          return;
-        }
-        runId = opts.runId;
-      }
-      const store = storeFor(g, cfg);
-      const batch = ingestReports(targets, {
-        cwd: g.cwd,
-        reportScopes: cfg.reportScopes,
-        runId,
-        attempt,
-        source: opts.source as RunRecord['source'],
-        commitSha: gitSha(g.cwd),
-      });
-      const diagnostics = batch.diagnostics;
-      let warnings = diagnostics.length;
-      for (const diagnostic of diagnostics) {
-        console.warn(`flakefinder: ${reportDiagnosticMessage(diagnostic)}`);
-      }
-      for (const { record } of batch.reports) {
-        if (record.results.length > 0) store.append(record);
-      }
-      const used = batch.reports.length;
-      if (used === 0) {
-        // nothing was recorded: every file was missing, empty or unparseable —
-        // a success exit here would let a broken CI pipeline look healthy
-        console.error(
-          `flakefinder: none of the ${targets.length} report file(s) could be read and parsed — nothing ingested`,
-        );
-        exitCode = 2;
-        return;
-      }
-      if (batch.observations > 0) store.prune(cfg.maxRuns);
-      printStoreWarnings(store);
-      reconcileReportResults(
-        store.runs().filter((r) => r.runId === runId && r.attempt === attempt),
-        (message) => {
-          warnings++;
-          console.warn(`flakefinder: ${message}`);
-        },
-      );
-      console.log(
-        `ingested ${batch.observations} test result(s) from ${used}/${targets.length} file(s) (${warnings} warning(s)) → ${store.path}`,
-      );
-    });
+  registerIngest(program, globals, setExitCode);
 
   program
     .command('report')
@@ -596,228 +267,9 @@ export async function main(argv: string[]): Promise<number> {
       if (opts.open) openInBrowser(out);
     });
 
-  program
-    .command('quarantine')
-    .description('manage the quarantine list (tests excluded from runs)')
-    .argument('<action>', 'list | add | remove | prune')
-    .argument('[testId]', 'testId for add/remove')
-    .option('--reason <text>', 'reason recorded with the entry', 'flaky')
-    .action((action: string, testId: string | undefined, opts: { reason: string }) => {
-      const g = globals();
-      const cfg = resolveCfg(g);
-      const qPath = path.resolve(g.cwd, cfg.quarantineFile);
-      const qm = new QuarantineManager(qPath);
+  registerQuarantine(program, globals, setExitCode);
 
-      if (action === 'list') {
-        const entries = qm.list();
-        if (entries.length === 0) {
-          console.log('quarantine is empty');
-          return;
-        }
-        console.log(`${entries.length} quarantined test(s):`);
-        for (const e of entries) {
-          // hand-edited files and --reason may carry ESC/CR/LF — never echo raw
-          console.log(
-            `  ${esc(e.testId)}  ${esc(e.suite)} :: ${esc(e.name)}  (score ${e.flakeScore}, ${esc(String(e.reason))})`,
-          );
-        }
-        const runner = cfg.runner === 'auto' ? detectRunner(g.cwd) : cfg.runner;
-        if (runner === 'go' || runner === 'generic') {
-          console.log(
-            `note: runner "${runner}" has no per-test exclusion — entries are informational only`,
-          );
-        } else if (runner === 'mocha') {
-          console.log('next run will apply quarantine alongside your Mocha filters');
-        } else {
-          console.log(`next run will add: ${esc(exclusionArgs(runner, entries, g.cwd).join(' '))}`);
-        }
-        return;
-      }
-
-      if (action === 'add') {
-        if (!testId) {
-          console.error('flakefinder: quarantine add requires a testId (see flakefinder report)');
-          exitCode = 2;
-          return;
-        }
-        const history = storeFor(g, cfg).runs();
-        const verdicts = classifyAll(history, cfg);
-        const v = verdicts.find((x) => x.testId === testId);
-        if (!v) {
-          // a lookup miss, not a usage error: exit 1 (documented)
-          console.error(
-            `flakefinder: testId ${esc(testId)} not in history — run "flakefinder report --format json" to list testIds`,
-          );
-          exitCode = 1;
-          return;
-        }
-        const runner = cfg.runner === 'auto' ? detectRunner(g.cwd) : cfg.runner;
-        if (
-          (runner === 'jest' || runner === 'mocha') &&
-          ambiguousQuarantineName([v.name], history)
-        ) {
-          console.error(
-            `flakefinder: quarantine cannot exclude ${JSON.stringify(v.name)} in only one file or report scope with ${runner}`,
-          );
-          exitCode = 2;
-          return;
-        }
-        qm.add({
-          testId,
-          suite: v.suite,
-          name: v.name,
-          reason: opts.reason,
-          quarantinedAt: new Date().toISOString(),
-          flakeScore: v.flakeScore,
-        });
-        qm.save();
-        console.log(
-          `quarantined ${esc(v.suite)} :: ${esc(v.name)} (${v.classification}, score ${v.flakeScore})`,
-        );
-        console.log(`quarantine list: ${qPath}`);
-        return;
-      }
-
-      if (action === 'remove') {
-        if (!testId) {
-          console.error('flakefinder: quarantine remove requires a testId');
-          exitCode = 2;
-          return;
-        }
-        if (qm.remove(testId)) {
-          qm.save();
-          console.log(`removed ${esc(testId)} from quarantine`);
-        } else {
-          console.error(`flakefinder: ${esc(testId)} is not quarantined`);
-          exitCode = 1;
-        }
-        return;
-      }
-
-      if (action === 'prune') {
-        const runs = storeFor(g, cfg).runs();
-        const removed = qm.prune(classifyAll(runs, cfg), runs);
-        if (removed.length === 0) {
-          // no write: an empty history must not create the quarantine file
-          console.log('nothing to prune');
-          return;
-        }
-        qm.save();
-        console.log(`pruned ${removed.length} entr${removed.length === 1 ? 'y' : 'ies'}:`);
-        for (const e of removed) console.log(`  ${esc(e.suite)} :: ${esc(e.name)}`);
-        return;
-      }
-
-      console.error(
-        `flakefinder: unknown quarantine action "${esc(action)}" (list|add|remove|prune)`,
-      );
-      exitCode = 2;
-    });
-
-  program
-    .command('ci')
-    .description(
-      'CI one-shot: ingest configured reports, report, GitHub annotations, snapshot diff',
-    )
-    .option(
-      '--fail-on-new-flakes',
-      'exit 1 when flakes appear that were not flaky in the previous snapshot',
-    )
-    .action(async (opts: { failOnNewFlakes?: boolean }) => {
-      const g = globals();
-      const cfg = resolveCfg(g);
-      const targets = discoverReportFiles(g.cwd, cfg.reports);
-      if (targets.length === 0) {
-        console.error(
-          'flakefinder ci: no report files matched — configure "reports" globs (flakefinder init)',
-        );
-        exitCode = 2;
-        return;
-      }
-      const store = storeFor(g, cfg);
-      const runId = randomUUID();
-      const batch = ingestReports(targets, {
-        cwd: g.cwd,
-        reportScopes: cfg.reportScopes,
-        runId,
-        attempt: 1,
-        source: 'action',
-        commitSha: ciCommitSha(g.cwd),
-      });
-      for (const diagnostic of batch.diagnostics) {
-        console.warn(`flakefinder: ${reportDiagnosticMessage(diagnostic)}`);
-      }
-      const usable = batch.reports.filter(({ record }) => record.results.length > 0);
-      for (const { record } of usable) store.append(record);
-      const ingestedFiles = usable.length;
-      if (opts.failOnNewFlakes && ingestedFiles === 0) {
-        console.error('flakefinder ci: no usable report data for the new-flakes gate');
-        exitCode = 2;
-        return;
-      }
-      if (ingestedFiles > 0) store.prune(cfg.maxRuns);
-      const verdicts = classifyAll(store.runs(), cfg, (message) =>
-        console.warn(`flakefinder: ${message}`),
-      );
-      printStoreWarnings(store);
-
-      console.log(renderTerminal(verdicts, { color: false, flakesOnly: false }));
-
-      for (const v of verdicts.filter(isFlakyVerdict)) {
-        console.log(
-          `::warning title=flakefinder::${ghEscape(escapeControlChars(`${redact(v.suite)} :: ${redact(v.name)} (${v.classification}, score ${v.flakeScore})`))}`,
-        );
-      }
-
-      const reportPath = path.resolve(g.cwd, 'flakefinder-report.json');
-      writeFileSync(reportPath, renderJson(verdicts, cfg), 'utf8');
-      console.log(`json report → ${reportPath}`);
-
-      const storeDir = path.resolve(g.cwd, cfg.storeDir);
-      const snap = snapshotPath(storeDir);
-      const workflowRunId = process.env.GITHUB_RUN_ID?.trim() ?? '';
-      const baselineDir = path.join(storeDir, 'ci-baselines');
-      const baselineFile = /^\d+$/.test(workflowRunId)
-        ? path.join(baselineDir, `${workflowRunId}.json`)
-        : null;
-      const baseline = baselineFile ? resolveBaseline(storeDir, workflowRunId, baselineFile) : null;
-      for (const warning of baseline?.warnings ?? []) console.warn(`flakefinder: ${warning}`);
-      const previous = baseline ? baseline.previous : readSnapshot(snap);
-      const newFlakes = computeNewFlakes(verdicts, previous);
-      // nothing parsed on a first run → no store dir yet (QA ACT-5 / CLI-7)
-      mkdirSync(path.dirname(snap), { recursive: true });
-      if (baselineFile && baseline?.source !== 'earlier-attempt') {
-        recordBaseline(storeDir, workflowRunId, previous, baselineFile);
-        pruneWorkflowBaselines(baselineDir, cfg.maxRuns);
-      }
-      writeFileSync(snap, JSON.stringify(verdicts), 'utf8');
-
-      // GitLab MR note (D4): activates only on GitLab CI with the user's vars set
-      const gl = gitlabEnvFromProcess();
-      if (gl) {
-        try {
-          const noteVerdict = await upsertMrNote(gl, buildPrComment(verdicts, previous));
-          if (noteVerdict === 'unavailable') {
-            console.warn(
-              'flakefinder: GitLab MR note could not be posted (check GITLAB_TOKEN scope)',
-            );
-          } else {
-            console.log(`gitlab: MR note ${noteVerdict}`);
-          }
-        } catch (err) {
-          console.warn(`flakefinder: GitLab MR note failed: ${(err as Error).message}`);
-        }
-      }
-
-      if (opts.failOnNewFlakes && newFlakes.length > 0) {
-        console.error(`flakefinder ci: ${newFlakes.length} NEW flake(s):`);
-        for (const v of newFlakes)
-          console.error(
-            `  ${escapeControlChars(redact(v.suite))} :: ${escapeControlChars(redact(v.name))} (score ${v.flakeScore})`,
-          );
-        exitCode = 1;
-      }
-    });
+  registerCi(program, globals, setExitCode);
 
   program
     .command('doctor')

@@ -19,7 +19,7 @@ Flakefinder is a local-first TypeScript CLI and GitHub Action that detects flaky
 
 | Area | Code and behavior |
 | --- | --- |
-| CLI and setup | [src/cli/index.ts](../src/cli/index.ts) registers `init`, `run`, `ingest`, `report`, `html`, `quarantine`, `ci`, `doctor`, `help`, and `version`. [src/config.ts](../src/config.ts) validates JSONC configuration and resolves paths. [src/doctor.ts](../src/doctor.ts) diagnoses setup issues. |
+| CLI and setup | [src/cli/index.ts](../src/cli/index.ts) registers commands. The `run`, `ingest`, `ci`, and `quarantine` handlers live in [src/cli/commands](../src/cli/commands). [src/config.ts](../src/config.ts) validates JSONC configuration and resolves paths. [src/doctor.ts](../src/doctor.ts) diagnoses setup issues. |
 | Report input | [src/parsers/index.ts](../src/parsers/index.ts) detects JUnit XML, Jest/Vitest JSON, Mocha JSON, Go test JSON lines, TAP, TRX, Playwright JSON, and pytest JSON reports. [src/util/read-text.ts](../src/util/read-text.ts) handles report encodings and gzip. Real parser samples are under `tests/parsers-fixtures`. |
 | Live runs | [src/runner/wrap.ts](../src/runner/wrap.ts) handles subprocesses, shell operators, retries, timeouts, and report discovery. [adapters.ts](../src/runner/adapters.ts) builds runner-specific arguments. [git-state.ts](../src/runner/git-state.ts) identifies clean and dirty code states. |
 | Storage and scoring | [src/store/history-store.ts](../src/store/history-store.ts) manages the append-only JSONL history, warnings for malformed records, locking, and pruning. The default file is `.flakefinder/history.jsonl`. [src/engine/classify.ts](../src/engine/classify.ts) computes verdicts, and [stats.ts](../src/engine/stats.ts) computes duration statistics. |
