@@ -165,7 +165,7 @@ directly to skip live retries.
 
 **What happens when tests get renamed?**
 A rename starts a new history. See the usage guide for file and report scopes
-available in the development checkout. [Test identity](docs/USAGE.md#test-identity)
+available in `1.2.1` and later. [Test identity](docs/USAGE.md#test-identity)
 
 **Monorepo support?**
 Yes — run each package with `--cwd <dir>` (config, reports, and store resolve

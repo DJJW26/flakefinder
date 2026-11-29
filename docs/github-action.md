@@ -6,7 +6,7 @@ known flakes, uploads an HTML dashboard artifact, and can fail the job when
 *new* flakes appear.
 
 Examples pin the `v1.2.0` release. The storage and output filename changes
-marked below apply to the development checkout. [Unreleased](../CHANGELOG.md#unreleased)
+marked below require `v1.2.1` or later. [Release notes](../CHANGELOG.md#121)
 
 ## Quick start
 
@@ -48,7 +48,7 @@ files your test runner writes, e.g.:
 { "reports": ["junit.xml"], "runner": "jest" }
 ```
 
-In the development checkout, bare include patterns in the config file, such
+Starting in `v1.2.1`, bare include patterns in the config file, such
 as `junit.xml`, also match nested files. The Action continues to support
 GitHub Actions glob syntax, including `!` exclusions. The explicit `reports`
 input keeps its existing matching rules.
@@ -60,7 +60,7 @@ GitHub Actions cache: the JSONL history, verdict snapshot, and run baseline.
 The cache format can change when upgrading. The first run after such an
 upgrade may start with empty history.
 
-In the development checkout, an Action step with a non-default
+Starting in `v1.2.1`, an Action step with a non-default
 `working-directory` or a non-empty `history-key` stores these files under `<storeDir>/action-streams/<stream>/`.
 This keeps steps that share a workspace or a configured store directory from
 reading each other's history. These streams start fresh when upgrading from
@@ -164,7 +164,7 @@ results before the Action updates the snapshot.
 | `failing-count` | Deterministically failing tests |
 | `report-json` | Path to the full JSON verdict report |
 
-In the development checkout, a non-empty `history-key` (including a matrix
+Starting in `v1.2.1`, a non-empty `history-key` (including a matrix
 default) makes the Action write
 `flakefinder-report-<stream>.json` and `flakefinder-dashboard-<stream>.html`
 so multiple steps in the same working directory can retain their outputs.

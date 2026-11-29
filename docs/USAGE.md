@@ -5,8 +5,8 @@ behind the scores. For a shorter introduction see the
 [README](../README.md); for the GitHub Action see
 [GitHub Action guide](github-action.md).
 
-This guide follows the development checkout. npm currently ships `1.2.0`.
-See [Unreleased](../CHANGELOG.md#unreleased) for changes that need a source build.
+This guide covers flakefinder `1.2.1`. See the [release notes](../CHANGELOG.md#121)
+for changes affecting existing installs.
 
 - [Installation](#installation)
 - [The 5-minute path](#the-5-minute-path)
@@ -527,7 +527,7 @@ matter most require *proof*:
 - **Long track record → +10 points** at ≥ 10 observed runs when both pass
   and fail outcomes have been observed.
 - **Playwright aggregate evidence → `flaky-confirmed`, +50 points.** In the
-  development checkout, a reported flaky verdict with mixed outcomes can
+  `1.2.1` release, a reported flaky verdict with mixed outcomes can
   confirm a flake without a same-commit flip or a failure-to-pass rescue.
 
 **What counts as a run.** One invocation — one `flakefinder run`, one
