@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -59,6 +59,28 @@ describe.skipIf(!hasGit)('detectCodeState (QA RUN-11)', () => {
     const head = git(dir, 'rev-parse', 'HEAD').trim();
     writeFileSync(path.join(dir, 'counter.txt'), '1');
     expect(detectCodeState(dir)).toEqual({ commitSha: head, dirtyFiles: [] });
+  });
+
+  it('distinguishes large tracked edits with identical size and mtime', () => {
+    const cwd = repo({ 'large.txt': 'initial' });
+    const file = path.join(cwd, 'large.txt');
+    const bytes = Buffer.alloc(8 * 1024 * 1024 + 1, 65);
+    const time = 1_700_000_000;
+    writeFileSync(file, bytes);
+    utimesSync(file, time, time);
+    const first = detectCodeState(cwd);
+    expect(first.dirtyFiles).toEqual(['large.txt']);
+    bytes[bytes.length - 1] = 66;
+    writeFileSync(file, bytes);
+    utimesSync(file, time, time);
+    expect(detectCodeState(cwd).commitSha).not.toBe(first.commitSha);
+  });
+
+  it('does not reuse HEAD when Git cannot inspect its index', () => {
+    const cwd = repo({ 'src.js': 'a' });
+    expect(git(cwd, 'rev-parse', 'HEAD').trim()).toMatch(/^[a-f0-9]+$/);
+    writeFileSync(path.join(cwd, '.git/index'), 'unreadable index');
+    expect(detectCodeState(cwd)).toEqual({ commitSha: undefined, dirtyFiles: [], uncertain: true });
   });
 
   it('a tracked edit → <sha>-dirty-<hash>, stable for the same content, new for new content', () => {

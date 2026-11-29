@@ -7,10 +7,10 @@ import {
   existsSync as existsSync7,
   mkdirSync as mkdirSync3,
   readdirSync as readdirSync2,
-  readFileSync as readFileSync8,
+  readFileSync as readFileSync7,
   realpathSync as realpathSync3,
   rmSync as rmSync4,
-  statSync as statSync7,
+  statSync as statSync6,
   writeFileSync as writeFileSync5
 } from "fs";
 import path11 from "path";
@@ -5820,10 +5820,10 @@ import { createHash as createHash6, randomUUID } from "crypto";
 import {
   existsSync as existsSync6,
   mkdtempSync,
-  readFileSync as readFileSync7,
+  readFileSync as readFileSync6,
   rmdirSync,
   rmSync as rmSync3,
-  statSync as statSync6,
+  statSync as statSync5,
   writeFileSync as writeFileSync4
 } from "fs";
 import { tmpdir } from "os";
@@ -5832,9 +5832,8 @@ import path10 from "path";
 // src/runner/git-state.ts
 import { spawnSync as spawnSync2 } from "child_process";
 import { createHash as createHash5 } from "crypto";
-import { readFileSync as readFileSync6, realpathSync as realpathSync2, statSync as statSync5 } from "fs";
+import { closeSync as closeSync2, lstatSync, openSync as openSync2, readlinkSync, readSync as readSync2, realpathSync as realpathSync2 } from "fs";
 import path9 from "path";
-var MAX_HASHED_BYTES = 8 * 1024 * 1024;
 var GIT_TIMEOUT_MS = 15e3;
 function git(cwd, args) {
   const r = spawnSync2("git", args, {
@@ -5870,22 +5869,39 @@ function detectCodeState(cwd, exclude = []) {
   if (!head) return { commitSha: void 0, dirtyFiles: [] };
   const status = git(cwd, ["status", "--porcelain", "-z", "--untracked-files=no"]);
   const top = git(cwd, ["rev-parse", "--show-toplevel"])?.trim();
-  if (status === null || !top) return { commitSha: head, dirtyFiles: [] };
+  if (status === null || !top) return { commitSha: void 0, dirtyFiles: [], uncertain: true };
   const root = real(top);
   const excluded = exclude.map((p) => real(path9.resolve(cwd, p)));
   const isExcluded = (abs) => excluded.some((e) => abs === e || abs.startsWith(e + path9.sep));
   const dirtyFiles = parsePorcelainZ(status).filter((rel) => !isExcluded(path9.join(root, rel))).sort();
   if (dirtyFiles.length === 0) return { commitSha: head, dirtyFiles };
   const h = createHash5("sha256");
+  const buffer = Buffer.allocUnsafe(128 * 1024);
   for (const rel of dirtyFiles) {
     const abs = path9.join(root, rel);
     h.update(rel).update("\0");
     try {
-      const st = statSync5(abs);
-      if (!st.isFile()) h.update(`[${st.isDirectory() ? "dir" : "other"}]`);
-      else if (st.size > MAX_HASHED_BYTES) h.update(`[${st.size}:${st.mtimeMs}]`);
-      else h.update(readFileSync6(abs));
-    } catch {
+      const st = lstatSync(abs);
+      if (st.isSymbolicLink()) {
+        h.update("symlink\0").update(readlinkSync(abs, { encoding: "buffer" }));
+      } else if (st.isFile()) {
+        const fd = openSync2(abs, "r");
+        try {
+          for (; ; ) {
+            const size = readSync2(fd, buffer, 0, buffer.length, null);
+            if (size === 0) break;
+            h.update(buffer.subarray(0, size));
+          }
+        } finally {
+          closeSync2(fd);
+        }
+      } else {
+        return { commitSha: void 0, dirtyFiles, uncertain: true };
+      }
+    } catch (err) {
+      if (err.code !== "ENOENT") {
+        return { commitSha: void 0, dirtyFiles, uncertain: true };
+      }
       h.update("[deleted]");
     }
     h.update("\0");
@@ -5896,7 +5912,7 @@ function detectCodeState(cwd, exclude = []) {
 // src/runner/wrap.ts
 function statOf(file) {
   try {
-    const s = statSync6(file);
+    const s = statSync5(file);
     return { size: s.size, mtimeMs: s.mtimeMs };
   } catch {
     return null;
@@ -5904,7 +5920,7 @@ function statOf(file) {
 }
 function shaOf(file) {
   try {
-    return createHash6("sha256").update(readFileSync7(file)).digest("hex");
+    return createHash6("sha256").update(readFileSync6(file)).digest("hex");
   } catch {
     return null;
   }
@@ -5969,7 +5985,7 @@ function commandResolvable(word, cwd, env = process.env, platform = process.plat
   const exts = platform === "win32" ? ["", ...(env.PATHEXT ?? ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean)] : [""];
   const isFile = (p) => {
     try {
-      return statSync6(p).isFile();
+      return statSync5(p).isFile();
     } catch {
       return false;
     }
@@ -6164,7 +6180,7 @@ async function runLive(command, cfg, opts) {
   const cwd = path10.resolve(opts.cwd);
   const runId = randomUUID();
   const storeDir = path10.resolve(cwd, cfg.storeDir);
-  const { commitSha, dirtyFiles } = detectCodeState(cwd, [
+  const { commitSha, dirtyFiles, uncertain } = detectCodeState(cwd, [
     ...[
       "history.jsonl",
       "history.jsonl.lock",
@@ -6178,6 +6194,10 @@ async function runLive(command, cfg, opts) {
     "flakefinder.config.json",
     ...matchGlobs(cwd, cfg.reports)
   ]);
+  if (uncertain)
+    console.warn(
+      "flakefinder: could not verify the Git code state \u2014 recording without a commit SHA"
+    );
   if (dirtyFiles.length > 0 && commitSha) {
     console.log(
       `flakefinder: working tree has uncommitted changes (${dirtyFiles.length} file(s)) \u2014 recording code state ${commitSha.replace(/^([0-9a-f]{7})[0-9a-f]*/, "$1")}, distinct from HEAD`
@@ -6513,7 +6533,7 @@ function pytestSection(text2, header) {
 }
 function readIfFile(file) {
   try {
-    return statSync6(file).isFile() ? readTextFile(file) : null;
+    return statSync5(file).isFile() ? readTextFile(file) : null;
   } catch {
     return null;
   }
@@ -6677,7 +6697,7 @@ function resolveCfg(g, overrides = {}) {
 function checkCwd(dir) {
   let isDir = false;
   try {
-    isDir = statSync7(dir).isDirectory();
+    isDir = statSync6(dir).isDirectory();
   } catch {
     throw new Error(`--cwd ${dir} does not exist`);
   }
@@ -6699,7 +6719,7 @@ function readSnapshot(file) {
   if (!existsSync7(file)) return null;
   let parsed;
   try {
-    parsed = JSON.parse(readFileSync8(file, "utf8"));
+    parsed = JSON.parse(readFileSync7(file, "utf8"));
   } catch (err) {
     console.warn(
       `flakefinder: ignoring unreadable verdict snapshot ${file} (${err.message}) \u2014 no baseline this run, every current flake counts as new; it is rewritten below`

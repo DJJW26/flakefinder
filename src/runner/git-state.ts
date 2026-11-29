@@ -1,10 +1,8 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync, realpathSync, statSync } from 'node:fs';
+import { closeSync, lstatSync, openSync, readlinkSync, readSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 
-/** Files above this size are identified by size+mtime instead of being hashed. */
-const MAX_HASHED_BYTES = 8 * 1024 * 1024;
 const GIT_TIMEOUT_MS = 15_000;
 
 export interface CodeState {
@@ -12,6 +10,8 @@ export interface CodeState {
   commitSha: string | undefined;
   /** Tracked files with uncommitted changes (repo-root relative), after exclusions. */
   dirtyFiles: string[];
+  /** Git found HEAD but the working-tree contents could not be verified. */
+  uncertain?: true;
 }
 
 function git(cwd: string, args: string[]): string | null {
@@ -68,7 +68,7 @@ export function detectCodeState(cwd: string, exclude: string[] = []): CodeState 
   if (!head) return { commitSha: undefined, dirtyFiles: [] };
   const status = git(cwd, ['status', '--porcelain', '-z', '--untracked-files=no']);
   const top = git(cwd, ['rev-parse', '--show-toplevel'])?.trim();
-  if (status === null || !top) return { commitSha: head, dirtyFiles: [] };
+  if (status === null || !top) return { commitSha: undefined, dirtyFiles: [], uncertain: true };
 
   const root = real(top);
   const excluded = exclude.map((p) => real(path.resolve(cwd, p)));
@@ -80,15 +80,32 @@ export function detectCodeState(cwd: string, exclude: string[] = []): CodeState 
   if (dirtyFiles.length === 0) return { commitSha: head, dirtyFiles };
 
   const h = createHash('sha256');
+  const buffer = Buffer.allocUnsafe(128 * 1024);
   for (const rel of dirtyFiles) {
     const abs = path.join(root, rel);
     h.update(rel).update('\0');
     try {
-      const st = statSync(abs);
-      if (!st.isFile()) h.update(`[${st.isDirectory() ? 'dir' : 'other'}]`);
-      else if (st.size > MAX_HASHED_BYTES) h.update(`[${st.size}:${st.mtimeMs}]`);
-      else h.update(readFileSync(abs));
-    } catch {
+      const st = lstatSync(abs);
+      if (st.isSymbolicLink()) {
+        h.update('symlink\0').update(readlinkSync(abs, { encoding: 'buffer' }));
+      } else if (st.isFile()) {
+        const fd = openSync(abs, 'r');
+        try {
+          for (;;) {
+            const size = readSync(fd, buffer, 0, buffer.length, null);
+            if (size === 0) break;
+            h.update(buffer.subarray(0, size));
+          }
+        } finally {
+          closeSync(fd);
+        }
+      } else {
+        return { commitSha: undefined, dirtyFiles, uncertain: true };
+      }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+        return { commitSha: undefined, dirtyFiles, uncertain: true };
+      }
       h.update('[deleted]');
     }
     h.update('\0');

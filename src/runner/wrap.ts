@@ -521,7 +521,7 @@ export async function runLive(
 
   // a dirty tree is NOT HEAD: uncommitted edits (say, a local fix) get their
   // own code state, so they never look like a same-SHA flip (PLAN §5)
-  const { commitSha, dirtyFiles } = detectCodeState(cwd, [
+  const { commitSha, dirtyFiles, uncertain } = detectCodeState(cwd, [
     ...[
       'history.jsonl',
       'history.jsonl.lock',
@@ -535,6 +535,10 @@ export async function runLive(
     'flakefinder.config.json',
     ...matchGlobs(cwd, cfg.reports),
   ]);
+  if (uncertain)
+    console.warn(
+      'flakefinder: could not verify the Git code state — recording without a commit SHA',
+    );
   if (dirtyFiles.length > 0 && commitSha) {
     console.log(
       `flakefinder: working tree has uncommitted changes (${dirtyFiles.length} file(s)) — recording code state ${commitSha.replace(/^([0-9a-f]{7})[0-9a-f]*/, '$1')}, distinct from HEAD`,
