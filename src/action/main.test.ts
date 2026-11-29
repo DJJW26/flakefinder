@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -286,6 +286,62 @@ describe('runAction (QA ACT-14)', () => {
     expect(names).toHaveLength(3);
     expect(new Set(names).size).toBe(3);
   });
+
+  it.each(['history-key', 'working-directory'])(
+    'keeps local history and baselines separate by %s when the cache misses',
+    async (scope) => {
+      const ws = workspace();
+      writeFileSync(path.join(ws, 'flakefinder.config.json'), '{"storeDir": ".shared"}');
+      const cache: CacheApi = {
+        isFeatureAvailable: () => true,
+        restoreCache: async () => undefined,
+        saveCache: async () => 1,
+      };
+      const run = async (stream: string, status: 'pass' | 'fail', runId = '1') => {
+        const dir = scope === 'working-directory' ? path.join(ws, stream) : ws;
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(path.join(dir, 'junit.xml'), junit(status));
+        const { deps: d, rec } = deps(
+          ws,
+          {
+            INPUT_REPORTS: 'junit.xml',
+            [`INPUT_${scope.toUpperCase()}`]: stream,
+            'INPUT_FAIL-ON-NEW-FLAKES': 'true',
+            GITHUB_RUN_ID: runId,
+          },
+          { cache },
+        );
+        await runAction(d);
+        return rec;
+      };
+
+      const first = await run('first', 'fail');
+      expect(first.failed).toEqual([]);
+      const firstReport = String(first.outputs['report-json']);
+      const firstDashboard = first.uploads[0]![0]!;
+      const second = await run('second', 'pass');
+      expect(second.failed).toEqual([]);
+      expect(second.outputs['new-flaky-count']).toBe(0);
+      expect(second.infos).not.toContain(
+        're-run detected: comparing against the baseline of this run’s first attempt',
+      );
+      const secondReport = String(second.outputs['report-json']);
+      const secondDashboard = second.uploads[0]![0]!;
+      expect(firstReport).not.toBe(secondReport);
+      expect(firstDashboard).not.toBe(secondDashboard);
+      expect(JSON.parse(readFileSync(firstReport, 'utf8')).verdicts).toContainEqual(
+        expect.objectContaining({ name: 'wobbly', lastStatus: 'fail' }),
+      );
+      expect(JSON.parse(readFileSync(secondReport, 'utf8')).verdicts).toContainEqual(
+        expect.objectContaining({ name: 'wobbly', lastStatus: 'pass' }),
+      );
+      expect(readFileSync(firstDashboard, 'utf8')).toContain('"lastStatus":"fail"');
+      expect(readFileSync(secondDashboard, 'utf8')).not.toContain('"lastStatus":"fail"');
+      const firstAgain = await run('first', 'pass', '2');
+      expect(firstAgain.failed).toHaveLength(1);
+      expect(firstAgain.outputs['new-flaky-count']).toBe(1);
+    },
+  );
 
   it('invalid inputs fail before any side effect', async () => {
     const ws = workspace();

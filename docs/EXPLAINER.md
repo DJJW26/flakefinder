@@ -13,10 +13,10 @@ strategy. Start with the [usage guide](USAGE.md) for command examples or the
 - **Part 4 — The 60-second tour**
 - **Part 5 — Architecture overview** (module map, data flow)
 - **Part 6 — From atom to atom** (every module, in depth)
-  - 6.1 The frozen contract — `src/types.ts`
+  - 6.1 The shared contract — `src/types.ts`
   - 6.2 Test identity — `makeTestId`
   - 6.3 The utilities — glob matcher, redaction
-  - 6.4 The parser layer — all six formats in depth
+  - 6.4 The parser layer — report formats and detection
   - 6.5 The history store — JSONL, locking, pruning
   - 6.6 The detection engine — signals, precedence, scoring, tags
   - 6.7 The runner — live execution, spawning, targeted re-runs
@@ -96,7 +96,7 @@ called a **GitHub Action**. Anyone can publish an Action, and anyone else
 can use it in their workflow with one line:
 
 ```yaml
-- uses: DJJW26/flakefinder@f1bc4dd92ad2a11ac49d74d7ac272f9f25e11d7f
+- uses: DJJW26/flakefinder@024fccee61b5ac58e18adf35e2739c7231192e64 # v1.2.0
 ```
 
 The traffic light is sacred. Entire team rituals, merge rules, and release
@@ -186,13 +186,11 @@ that for a thousand tests. So teams *know* they have flakes and can't even
 | Re-run and hope | Treats the symptom, pays forever, trains people to ignore red. |
 | Delete the test | Throws away real protection because it's annoying. |
 | `sleep(5)` before the assertion | Hides the race; fails again on a slower machine. |
-| Buy a SaaS dashboard | Paid, closed, cloud-only — your test data leaves your network, and local developers get nothing. |
+| Use a hosted dashboard | Teams must decide where to send test results and how to give developers access. |
 | Write your own scripts | Every team rebuilds the same fragile log-grepping scripts. |
 
-The gap in the ecosystem: a **free, open-source, deterministic,
-local-first** tool that tells you *which* tests are flaky, *how bad*, and
-*what to do about it* — on your laptop and in your CI, without shipping
-your data anywhere. That gap is exactly what flakefinder fills.
+Flakefinder can build a local history from the reports your runner already
+produces. It uses published rules for scoring and can also run inside CI.
 
 ---
 
@@ -206,11 +204,9 @@ your data anywhere. That gap is exactly what flakefinder fills.
 > requests, and renders an offline dashboard. Free, open-source,
 > local-first, no AI, no accounts, no telemetry.
 
-One npm package that is simultaneously:
-
-1. a **CLI** (`npx flakefinder …`) for local use and any CI system,
-2. a **GitHub Action** for GitHub,
-3. a **library** (the engine is importable inside the project).
+The npm package provides the CLI (`npx flakefinder …`). GitHub Actions runs
+its own bundle directly from the repository. The two entry points share a
+TypeScript engine.
 
 ## 3.2 Live retry mode
 
@@ -224,10 +220,8 @@ flakefinder executes your normal command. **If it fails, it runs it again**
 (up to two more times by default — configurable). Then it reads the results
 and separates:
 
-- A test that **failed, then passed on an identical re-run** → *proven
-  flake*. Deterministic tests cannot do that; the re-run is mathematical
-  proof.
-- A test that **failed every time** → *real failure*. Go fix it.
+- A test that fails and then passes on the next attempt has a retry rescue.
+- A test that still fails on its last execution can fail the invocation.
 
 And it encodes the difference in the process **exit code** — the numeric
 result a program returns to the shell, which CI systems use as their traffic
@@ -236,11 +230,13 @@ light:
 | Exit code | Meaning |
 |---|---|
 | `0` | Clean run, **or** every failure was proven to be a rescued flake |
-| `1` | A real failure persisted (a bug — block the merge) |
-| `2` | flakefinder itself couldn't operate (bad config, missing files) |
+| `1` | The last command attempt failed, a test still failed, or the flake gate was triggered |
+| `2` | A usage or environment error prevented execution |
+| `130` | The run was interrupted |
 
 This is the whole trick that makes CI sane again: **flaky no longer means
-red.** A rescued flake exits 0 (with a loud report), a real failure exits 1.
+red.** A run can exit `0` after rescuing a flake. `--fail-on-flake` enables a
+separate gate for detected flakes.
 
 ## 3.3 History mode
 
@@ -248,12 +244,9 @@ Every run flakefinder sees is appended to a private diary:
 `.flakefinder/history.jsonl` inside your project (one JSON object per line —
 human-readable, `cat`-able, deletable at will).
 
-From that diary the engine derives **mathematical proof** of flakiness. The
-strongest signal:
-
-> The **same version of the code** (same Git commit — literally identical
-> bytes) produced both a pass and a failure for the same test. A healthy
-> test cannot do that. Only a flake can.
+A pass and a failure on the same recorded code state provide evidence of an
+inconsistent result. The report leaves the cause open. For example, CI
+jobs at the same commit may have different runtime dependencies or settings.
 
 Weaker statistical signals (repeated flip-flopping across versions) add
 evidence for tests that fail rarely. Everything combines into two numbers
@@ -276,40 +269,27 @@ AI in it. Every rule is published in docs/PLAN.md and pinned by tests.)
 - **PR comments** (GitHub Action) — "3 flaky, 1 NEW this week," with
   evidence and a one-click quarantine command. New flakes are distinguished
   from known ones, so you're only pinged when things get worse.
-- **Annotations + MR notes** (any CI) — GitHub-style warnings, GitLab
-  merge-request notes.
+- **CI reporting** — GitHub-style warnings and optional GitLab merge-request
+  notes.
 - **Exit codes you can script against** — the tool composes with everything.
 
 ## 3.5 What it does NOT do (boundaries, stated plainly)
 
 - **Never edits your test files.** Quarantine uses the runner's own skip
   flags. Remove an entry, the test is back.
-- **Never sends data anywhere.** No cloud, no accounts, no telemetry. The
-  GitHub Action uploads only to *your* repository's own cache and artifacts.
-  When data does leave the machine (a PR comment), credential-shaped
-  strings are redacted first.
+- **Local storage by default.** The GitHub Action uses GitHub's cache,
+  artifacts, and PR comments. The configured GitLab integration can send an
+  MR note from `flakefinder ci`. See [Privacy](USAGE.md#privacy).
 - **No AI, no guessing.** Every verdict is deterministic arithmetic on
   recorded evidence; the rules are published and pinned by tests.
 - **No daemon, no background processes.** Run it, get answers, done.
 
 ## 3.6 Project design and trade-offs
 
-The flaky-test space has commercial players (BuildPulse, Trunk Flaky Tests,
-Datadog Test Visibility, Buildkite Test Engine — all good products, all
-paid SaaS, all cloud-first). What flakefinder adds:
-
-| Dimension | What exists | flakefinder |
-|---|---|---|
-| Cost | Paid SaaS | Free, MIT |
-| Data locality | Your results leave your network | Everything local; the Action only touches your repo's own cache |
-| Transparency | Closed-source scoring | Every rule published (PLAN §5), table-test driven |
-| Setup | Vendor onboarding | `npx flakefinder init` → done; no account |
-| Local experience | CI-only products | First-class CLI: your laptop is a first-class citizen |
-| Determinism | Some vendors add opaque "AI scoring" | Pure arithmetic; reproducible verdicts |
-| Format coverage | Varies by vendor | Eight supported formats, including JUnit, TAP, TRX, and Playwright JSON |
-| Story for CI cost | Detection only | *Targeted re-runs*: retry loops cost suite + 2×(failed tests), not 3×(whole suite) |
-
-The detection engine is a TypeScript module shared by the CLI and the GitHub Action.
+The CLI and GitHub Action share a TypeScript detection engine and support
+eight report formats. Targeted retries can reduce CI time by rerunning the
+previous attempt's failing tests. If a runner cannot target them, it falls back
+to rerunning the whole command. See [Live retry options](USAGE.md#run).
 
 ---
 
@@ -355,13 +335,14 @@ pipeline from the terminal and from CI.
 
 ```
                        ┌─────────────────────────────────────────┐
-   your test runner ──►│ report files (JUnit XML / Jest JSON /   │
-   (jest, pytest, go,  │ Mocha JSON / go test -json / TAP / TRX) │
-   dotnet …)           └───────────────────┬─────────────────────┘
+   your test runner ──►│ Reports: JUnit XML, Jest/Vitest JSON,   │
+   (Jest, pytest, Go,  │ Mocha JSON, Go JSON, TAP, TRX,          │
+   .NET …)            │ Playwright JSON, and pytest JSON        │
+                       └───────────────────┬─────────────────────┘
                                        │  sniff + parse
                                        ▼
                             ┌─────────────────────┐
-                            │   src/parsers/*     │  six parsers + detectParser
+                            │   src/parsers/*     │  eight parsers + detectParser
                             │  → TestCaseResult[] │  (normalize to one shape)
                             └─────────┬───────────┘
                                       │ RunRecord {runId, attempt, commitSha, results}
@@ -379,11 +360,11 @@ pipeline from the terminal and from CI.
                                       │ TestVerdict[]
               ┌───────────┬───────────┼───────────────┬──────────────┐
               ▼           ▼           ▼               ▼              ▼
-        terminal.md   json.ts    markdown.ts      html.ts       quarantine/
+        terminal.ts   json.ts    markdown.ts      html.ts       quarantine/
         (CLI table)  (machine)   (PR comments,   (offline       (runner-flag
                                   redacted)       dashboard)    exclusions)
 
-   driven by: src/cli (8+1 commands)  ·  src/runner (live execution)
+   driven by: src/cli  ·  src/runner (live execution)
               src/action (GitHub)     ·  src/doctor (setup checks)
 ```
 
@@ -394,11 +375,11 @@ flakefinder/
 ├── README.md                the product page
 ├── action.yml               GitHub Action definition (inputs/outputs/runtime)
 ├── dist/                    COMMITTED build output (the Action runs from here)
-├── docs/                    usage, architecture, project context, releases, and archive
+├── docs/                    usage, architecture, project context, and releases
 ├── fixtures/                real jest/pytest/go projects with deterministic flakes
 ├── scripts/                 e2e harness, perf smoke, release automation
 ├── src/
-│   ├── types.ts             THE frozen contract (all shared types)
+│   ├── types.ts             shared types
 │   ├── config.ts            config loading/validation/defaults + runner detection
 │   ├── doctor.ts            the `doctor` setup checker
 │   ├── parsers/             report parsers and format detection
@@ -421,29 +402,33 @@ flakefinder/
 This part explains every module the way a maintainer would: what it does,
 why it is shaped that way, and the non-obvious decisions inside it.
 
-## 6.1 The frozen contract — `src/types.ts`
+## 6.1 The shared contract — `src/types.ts`
 
 Everything starts here. `types.ts` defines the shared vocabulary every other
-module speaks, and the project treats it as a **contract**: changing it
-requires updating docs/PLAN.md and the tests in the same commit. The important
+module uses. Update the tests and the [shared contracts](PLAN.md#4-shared-contracts)
+when changing behavior. The important
 types, field by field:
 
-### `TestCaseResult` — one test, one run
+### `TestCaseResult` — one test in one report
 
 ```ts
 interface TestCaseResult {
   testId: string;        // stable identity (see 6.2)
   suite: string;         // grouping: file, describe-block, class, or package
   name: string;          // the test's own title
+  file?: string;         // identity scope when needed
+  playwrightProject?: string;
+  reportScope?: string;  // explicit scope from the workspace config
   status: TestStatus;    // 'pass' | 'fail' | 'skip' | 'error'
   durationMs: number | null;
   message?: string;      // failure message (truncated)
   stack?: string;        // stack trace excerpt (truncated)
+  attempts?: TestStatus[]; // oldest first
+  reportedOutcome?: 'expected' | 'unexpected' | 'flaky' | 'skipped';
 }
 ```
 
-Why a *normalized* shape? Because six different ecosystems describe the same
-concept six different ways (`classname` vs `ancestorTitles` vs `className`
+Parsers translate several field layouts into one shape (`classname` vs `ancestorTitles` vs `className`
 vs `Package/Test` vs suite nesting). The parsers' whole job is to flatten
 their native formats into this one shape so the engine never cares where
 data came from. `fail` vs `error` distinction: both are treated as the
@@ -459,6 +444,7 @@ interface RunRecord {
   timestamp: string;     // ISO 8601
   source: RunSource;     // 'live' | 'report' | 'action'
   parsedFrom: string;    // which parser produced it ('junit', 'jest', …)
+  reportFile?: string;   // source report path when known
   attempt: number;       // 1 = first execution; 2+ = a retry
   commitSha?: string;    // best-effort `git rev-parse HEAD`
   branch?: string;       // CI only
@@ -477,11 +463,13 @@ rescues** detectable: attempt 1 failed, attempt 2 passed, same code.
 ```ts
 interface TestVerdict {
   testId: string; suite: string; name: string;
+  file?: string;
+  reportScope?: string;
   classification: Classification;   // the label (see 6.6)
   tags: TestTag[];                  // 'slow' | 'recently-fixed' | 'long-unseen'
   flakeScore: number;               // 0–100
   confidence: number;               // 0–100
-  passRate: number;                 // 0–1 over non-skip observations
+  passRate: number;                 // 0–1 over non-skip executions
   runsObserved: number;
   lastStatus: TestStatus;
   lastSeen: string;                 // ISO 8601
@@ -511,7 +499,7 @@ implements: `name`, `sniff(content)`, `parse(content, path)`), `DashboardData`
 
 The engine tracks tests *across runs*, so it needs a stable identity. The
 obvious choice — the test's name — breaks when two files have a test with
-the same title. The actual identity:
+the same title. The legacy and unscoped identity uses the suite and name.
 
 ```
 testId = sha256( normalize(suite) + "\0" + normalize(name) ).slice(0, 16)
@@ -519,14 +507,15 @@ testId = sha256( normalize(suite) + "\0" + normalize(name) ).slice(0, 16)
 
 - `normalize` trims and collapses whitespace, so `adds  numbers` and
   `adds numbers` are the same test.
-- The NUL separator guarantees `("ab","c")` and `("a","bc")` hash differently.
+- The NUL separator makes the hash inputs for `("ab","c")` and `("a","bc")`
+  different.
 - 16 hex chars (64 bits) is plenty to avoid collisions in any realistic
   suite, and keeps reports compact.
 
-**Consequence (documented, accepted):** renaming a test or moving it between
-files *forks its history* — the old id goes `gone`, the new id starts fresh.
-That is honest (observably it *is* a new test) and the alternative — content
-hashing of test bodies — is fragile and invasive.
+A file scope changes the hash input when a path is needed to distinguish
+same-named tests. An explicit `reportScopes` entry can supply another identity
+namespace. Renaming a test, or changing its file when the ID uses a file
+scope, starts a new history. See [Test identity](USAGE.md#test-identity).
 
 ## 6.3 The utilities
 
@@ -534,17 +523,17 @@ hashing of test bodies — is fragile and invasive.
 
 Report locations are configured as glob patterns (`junit*.xml`,
 `test-results/*.json`). Rather than pull in a glob library (runtime
-dependency budget: two, see §6.10), the project ships a ~60-line matcher
+dependency budget: two, see §6.10), the CLI ships a local matcher
 supporting exactly what's needed:
 
 - `**` crosses directories, `*` within one segment, `?` one character;
-- a pattern without `/` matches at any depth (so `junit.xml` "just works");
-- the walk **skips** `node_modules`, `.git`, `dist`, hidden dirs, and the
-  store directory — both for speed and to avoid re-ingesting the store's own
+- a pattern without `/` matches at any depth, so `junit.xml` also matches
+  `reports/junit.xml`;
+- the walk **skips** `node_modules`, `.git`, `dist`, `coverage`, and hidden directories, including the default
+  `.flakefinder` store — both for speed and to avoid re-ingesting the store's own
   artifacts;
-- walks happen **once per attempt** in `run` mode, deliberately: a walk is
-  how *newly created* report files get caught (a walk-once optimization was
-  evaluated and rejected for exactly this reason);
+- `run` compares snapshots to catch reports that are created or rewritten
+  during each attempt;
 - symlinks/junctions are not followed — a deliberate cycle-safety trade-off,
   documented in USAGE.md.
 
@@ -573,15 +562,12 @@ mangled diagnostics). Redaction is idempotent and applied *before* any
 length truncation, so a token can never be split across a boundary and leak
 partially.
 
-### `src/util/test-id.ts`
-
-Covered in 6.2.
-
 ## 6.4 The parser layer — `src/parsers/*`
 
 Parsers are the translation layer between the messy real world of test
-runners and the clean `TestCaseResult` shape. Six parsers ship, in registry
-order: **junit, jest, mocha, go, tap, trx**.
+runners and the shared `TestCaseResult` shape. The registry covers JUnit XML,
+Jest/Vitest JSON, Mocha JSON, Go JSON lines, TAP, TRX, Playwright JSON, and
+pytest-json-report.
 
 ### The two-method contract
 
@@ -611,8 +597,7 @@ One format, many dialects, which is why this is the most intricate parser:
   suite hierarchies;
 - suite = the testcase's `classname` attribute when present, else the
   nearest enclosing suite's name;
-- `<failure>` → `fail`, `<error>` → `error`, `<skipped>` → `skip` (failure
-  wins if both are present);
+- `<failure>` → `fail`, `<error>` → `error`, `<skipped>` → `skip` (including rows that also contain a failure);
 - `time="0.456"` (seconds) → `456 ms`; garbage times (`NaN`, negative) →
   `null`;
 - message/stack are harvested from the failure/error element, trimmed to
@@ -649,9 +634,9 @@ documented `tests` array and the `results` shape some wrappers emit.
 Go streams one JSON object per line (NDJSON): `run`/`output`/`pass`/`fail`/
 `skip`/`pause` events per test, plus package-level events.
 
-- status = the test's **last terminal event** (pass/fail/skip), duration
-  from that event's `Elapsed` (capitalization varies across Go versions —
-  both spellings accepted);
+- a repeated test's terminal events supply its execution sequence. If any
+  repetition failed, the aggregate is a failure. Duration comes from the
+  terminal events' `Elapsed` values;
 - output events are harvested per test: ANSI color codes stripped, blank
   lines dropped, the **last** 2000 chars kept (failure detail comes *after*
   `t.Log` noise);
@@ -660,8 +645,7 @@ Go streams one JSON object per line (NDJSON): `run`/`output`/`pass`/`fail`/
   `error` result with "test started but never reported a result" — instead
   of silently vanishing;
 - **package-level failures:** a package that failed to *build* emits no test
-  events at all — synthesized as a `(package)` error result, so a build
-  break shows up in verdicts rather than as a mysterious "no results";
+  events. Compiler output and `build-fail` events are surfaced as warnings;
 - output-only events for unknown tests (a stream missing its head) invent
   nothing — no phantom tests.
 
@@ -700,15 +684,19 @@ and `<Results>` with `UnitTestResult` elements.
 - durations are `HH:MM:SS.fraction` TimeSpans, parsed to ms;
 - message/stack come from `Output/ErrorInfo`.
 
-### 6.4.7 `index.ts` — sniffing and the registry
+### 6.4.7 Playwright and pytest JSON
+
+Playwright JSON preserves the runner's verdict and chronological attempts.
+Recognized Playwright JUnit project rows can also be combined across reports
+within a run attempt. pytest JSON captures skips, setup or teardown errors,
+and collection errors. See [Report formats](USAGE.md#report-formats).
+
+### 6.4.8 `index.ts` — sniffing and the registry
 
 `parsers` is the ordered registry; `detectParser(content)` walks it and
 returns the first parser whose `sniff` claims the content, or `null` (the
-file is skipped with a warning). The sniffs are mutually exclusive by
-construction (JUnit XML starts with `<` + `testsuit`, TAP starts with
-`TAP version N`, the JSON shapes are structurally distinct, TRX has
-`<TestRun>`), which QA verified cross-wise: every fixture is claimed by
-exactly one parser.
+file is skipped with a warning). Detection uses format-specific signatures, such as the `<TestRun>` root
+for TRX or the structure of a Jest JSON object.
 
 `internal.ts` holds shared parser helpers (`stripBom`, `stripAnsi`,
 `trimTo`, `toArray`, `isObj`) — including the BOM stripper, because
@@ -790,9 +778,9 @@ chronologically. Three normalization rules matter:
 
 1. **Skips are excluded from all flake math** (a skipped test tells you
    nothing about flakiness) but still count for `lastStatus`.
-2. **Collapse per (runId, attempt):** if a report lists the same test twice
-   (rerun plugins do this), the *last* observation for that attempt wins.
-   `runsObserved` counts attempts, not lines.
+2. **Collapse per (runId, attempt).** Reconcile reported results first,
+   then retain the latest row with execution evidence for the attempt.
+   `runsObserved` counts unique runs with non-skip executions.
 3. **runId-grouped ordering:** records are ordered chronologically with all
    records of one `runId` kept *contiguous*, attempts ascending, groups
    ordered by their earliest timestamp. The naive (timestamp, attempt) sort
@@ -826,20 +814,17 @@ First matching rule wins:
 |---|---|---|
 | 1 | `gone` | seen historically, absent from the last 30 runs |
 | 2 | `skipped` | every observation was a skip |
-| 3 | `flaky-confirmed` | `sameShaFlips > 0` |
+| 3 | `flaky-confirmed` | same-SHA flip or a Playwright flaky aggregate with mixed outcomes and no retry rescue |
 | 4 | `flaky-retry` | `retryRescues > 0` |
 | 5 | `flaky-suspected` | `directionChanges ≥ 2` AND `runs ≥ minRuns` AND both families seen |
-| 6 | `failing` | last (≤5) observations all fail-family AND `runs ≥ minRuns` |
+| 6 | `failing` | last up to five observed runs failed and `runsObserved ≥ minRuns` |
 | 7 | `new-failure` | last observation failed (not enough data for anything stronger) |
 | 8 | `passing` | everything else |
 
-Design notes: `gone` before everything (no evidence, no claims — a test
-absent for 30 runs has no business in today's verdict). `flaky-confirmed`
-above `flaky-retry` because same-commit proof outranks retry proof (in a
-git repo, every retry rescue is *also* a same-sha flip — precedence
-promotes to the stronger signal; `flaky-retry` surfaces only where SHAs are
-absent). `failing` requires `minRuns` so one bad run on a brand-new test
-is `new-failure`, not a verdict.
+A test absent for 30 runs is `gone` even if it has earlier flake evidence.
+A retry rescue with a same-SHA flip is `flaky-confirmed`. The default
+`minRuns` of three means a test that fails on its first observed run is
+`new-failure`.
 
 ### 6.6.5 Flake score — the arithmetic
 
@@ -848,14 +833,14 @@ passed has score 0 — it's broken, not flaky):
 
 ```
 score = min(100, round(
-    min(50, 50 · sameShaFlips)          ← capped at 50
+    (confirmedEvidence ? 50 : 0)
   + min(40, 40 · retryRescues)          ← capped at 40
   + min(24, 8 · directionChanges · recency)
   + (runsObserved ≥ 10 ? 10 : 0)        ← data-volume bonus
 ))
 ```
 
-`recency` dampens stale evidence: the most recent failure ≤14 days old →
+`recency` uses the most recent direction change. A change ≤14 days old gets
 ×1.0, ≤30 days → ×0.6, older → ×0.3. A flake from six months ago that
 never recurred shouldn't outrank last night's.
 
@@ -880,8 +865,7 @@ score for evidence-thin verdicts:
 ### 6.6.7 Tags
 
 Three orthogonal flags: **`slow`** (median above `slowThresholdMs`, or p95
-more than `slowMultiplier`× the suite's own median — suite-relative so a
-100ms test in a 5ms suite gets flagged but in a 500ms suite doesn't);
+above `slowMultiplier` × the suite median, with a minimum p95 of 100 ms);
 **`recently-fixed`** (failed in the first half of history, clean for the
 last 5 — a candidate for un-quarantining); **`long-unseen`** (absent from
 the last 30 runs, co-occurs with `gone`).
@@ -904,11 +888,9 @@ full walk-through:
    *stale* reports (from a previous job — ignored) from this run's output.
 2. **Spawn attempt 1.** The command runs with `stdio: 'inherit'` so the user
    sees their own test output live, in color, unfiltered.
-3. **Re-snapshot and ingest:** files that are new or changed are parsed and
-   recorded as `attempt N` records. **Retry attempts (2+) re-record all
-   matched reports** even when byte-identical — the command ran again, so
-   the report state is a new observation (a fail-fail-pass sequence with a
-   deterministic report must be detected as a rescue; found by QA).
+3. **Re-snapshot and ingest.** Every attempt records newly created or changed
+   reports. A byte-identical rewrite counts when file metadata changes.
+   Stale reports are ignored on retries as well as on the first attempt.
 4. **Retry until `retries+1` attempts or an exit 0.**
 5. **Persist and classify:** append all attempt records (locked), prune,
    classify, and restrict the printed verdicts to tests observed *in this
@@ -922,7 +904,7 @@ Cross-platform process spawning with *injected arguments* (quarantine
 patterns, targeted selectors) requires platform-specific handling. The current model, hardened
 through three QA rounds:
 
-- **No shell by default.** Arguments pass verbatim — a pattern like
+- **Direct spawn by default.** Arguments pass verbatim — a pattern like
   `^(?!.*(?:my flaky test))` arrives as ONE argument, spaces intact. No
   quoting hazard exists in this mode.
 - **Shell mode fallback** when the command contains operator *tokens*
@@ -937,6 +919,8 @@ through three QA rounds:
   the real run.
 - **Package-manager wrappers use their own argument rules.** npm uses `--`
   and pnpm forwards the flags directly.
+## 6.8 Quarantine
+
 - **The list:** `flakefinder.quarantine.json` —
   `{ "version": 1, "entries": [ { testId, suite, name, reason,
   quarantinedAt, flakeScore } ] }`. Human-readable, git-committable,
@@ -971,19 +955,19 @@ tags), an `ok:` summary line, and **next-step hints** — including the exact
 `quarantine add <id>` command for the worst offender. Receives the FULL
 verdict set (filtered inputs would make the "N tracked / ok:" counts lie)
 and optionally hides below-threshold suspected flakes *with an explicit
-"N hidden" note* — never silently. The empty state is onboarding text; a
-filtered-to-zero state still shows the honest counts.
+"N hidden" note*. The empty state includes setup instructions. Counts still describe the
+full history when filters hide rows.
 
 ### `json.ts` — the machine format
 
-`{ generatedAt, flakefinderVersion, config, verdicts }` — stable field
-order, pretty-printed, safe to pipe into `jq`. Written by `ci` and the
-Action as `flakefinder-report.json`. Free-text fields are redacted (this
-file is routinely uploaded as a CI artifact).
+`{ schemaVersion, generatedAt, flakefinderVersion, config, verdicts }`
+is the machine-readable report. The CLI writes `flakefinder-report.json`
+in `ci` mode. In the Action, read the file path from `report-json`.
+Verdict fields such as failure text are checked for credential patterns.
 
 ### `markdown.ts` — PR comments
 
-`buildPrComment(verdicts, previous)` builds the GitHub/GitLab comment:
+`buildPrComment(verdicts, previous)` builds the GitHub PR comment. It contains
 a hidden marker line (`<!-- flakefinder:report -->`) that makes the
 comment **upsertable** (the action finds it and edits — never duplicates),
 a summary line (`**3 flaky** (1 new · 2 known) · 1 failing · 412
@@ -994,8 +978,8 @@ escape pipes and newlines; messages are redacted before truncation.
 
 ### `html.ts` — the dashboard
 
-One self-contained HTML file, zero network requests, dark theme by default
-with a light toggle persisted to localStorage. Sections: summary chips
+One self-contained HTML file, zero network requests, a theme that follows the viewer's system preference,
+and a manual toggle persisted to local storage. Sections: summary chips
 (click to filter), a runs strip chart (last 50 runs), a sortable/filterable
 tests table (score bars, badges, tag chips — **render-capped at 500 rows
 with a click-to-show-all** so a 10,000-test suite stays smooth), and a
@@ -1028,10 +1012,7 @@ injected `fetch`.
   values, with a "did you mean" hint) fail fast listing **all** problems.
   Before this existed, `runner: "Jest"` silently fell back to `generic` —
   which quietly disables quarantine. Wrong-typed configs fail loudly now.
-- **Defaults** (full table in Part 10): storeDir `.flakefinder`,
-  maxRuns 300, minRuns 3, liveRetries 2, flakeScoreThreshold 30,
-  slowThresholdMs 10000, slowMultiplier 5, runner auto, retryMode auto,
-  timeoutSeconds null.
+- **Defaults and accepted values.** [Configuration reference](USAGE.md#configuration-reference)
 - **`detectRunner(cwd)`** — best-effort detection from project markers
   (package.json deps/scripts → jest/mocha, with vitest mapped to jest
   because its JSON output is jest-shaped; pyproject/pytest.ini → pytest;
@@ -1040,7 +1021,7 @@ injected `fetch`.
 
 ## 6.11 The CLI — `src/cli/index.ts`
 
-Commander-based, eight commands plus `doctor`:
+Commander registers these commands.
 
 | command | what it does |
 |---|---|
@@ -1052,7 +1033,8 @@ Commander-based, eight commands plus `doctor`:
 | `quarantine` | `list / add / remove / prune` |
 | `ci` | CI one-shot: ingest globs → table → `::warning` annotations → JSON report → snapshot diff (`--fail-on-new-flakes` gate) → GitLab MR note when on GitLab |
 | `doctor` | setup checks (6.12) |
-| `version` | the version |
+| `help` | show global or command-specific help |
+| `version` | print the installed version |
 
 Global flags: `--cwd` (where everything resolves), `--config` (explicit
 config path), `--no-color`. Exit-code contract: `0` clean/flakes-only,
@@ -1092,11 +1074,12 @@ The Action is the same pipeline, wired into GitHub's machinery:
    re-run's history would be dropped. Restores go by the prefix
    `flakefinder-history-<stream>-` (newest on this branch, then the base or
    default branch). Re-runs first look for a previous attempt of the
-   same run within that stream.
+   same run within that stream. [Cache layout and migration](github-action.md#how-the-history-cache-works)
 3. **Ingest + classify** (same engine).
 4. **New-vs-known diff:** the previous run's verdicts were snapshotted to
    `verdicts-snapshot.json` in the cache; `computeNewFlakes(current,
-   previous)` separates flakes the repo has *never seen* from known ones.
+   previous)` compares the current flaky set with that baseline. A flake can
+   be flagged again after dropping out of the baseline.
    Each run records the baseline it used (with its run id) in
    `action-baseline.json`, so a re-run of the same workflow run compares
    against the same baseline instead of its own first attempt's snapshot
@@ -1144,7 +1127,7 @@ additionally upserts the MR note (6.9) — full recipe in docs/USAGE.md.
   bundle includes its dependencies.
 - **Release.** The preparation script updates version metadata and builds the
   bundles for review. After the release PR lands, a maintainer pushes the
-  version tag. The workflow checks the npm tarball on Windows and Ubuntu
+  version tag. The workflow checks the same tarball on Windows, Ubuntu, and macOS
   and publishes those verified bytes. See [Releasing flakefinder](RELEASING.md).
 
 ---
@@ -1172,14 +1155,13 @@ Verification covers source behavior, real runners, and the installed package.
    **deterministic by counter parity**, so test fixtures can assert the
    outcome of each attempt.
 4. **Performance smoke (`scripts/perf-smoke.mjs`, wired into CI):**
-   regenerates a worst-case store (300 runs × 500 tests = 150,000
-   observations, ~13 MB) and asserts `report` and `html` stay under budget
+   generates a store with 300 runs and 500 tests per run and asserts `report` and `html` stay under budget
    specified in the script. A regression fails CI.
 5. **Coverage gates (in CI):** ≥85% lines on `src/engine`, `src/parsers`,
    `src/store`.
-6. **Packed CLI checks:** Windows and Ubuntu install the same Ubuntu-built
-   tarball on Node 18 and 24. Both hosts also run the real runner fixtures in
-   strict mode. The [release runbook](RELEASING.md) describes the shared CI gate.
+6. **Packed CLI checks.** Windows, Ubuntu, and macOS install the same
+   Ubuntu-built tarball on Node 18 and 24. All three also run the real runner
+   fixtures in strict mode. The [release runbook](RELEASING.md) describes the shared CI gate.
 
 Beyond the automated layers, four rounds of **adversarial QA** (black-box
 agents attacking the built CLI from scratch directories — Part 9) found the
@@ -1256,24 +1238,8 @@ Each fix carries a regression test named after the finding.
 
 # Part 10 — Configuration reference
 
-`flakefinder.config.json` (JSONC allowed). All keys optional, all
-validated. Full prose reference: docs/USAGE.md.
-
-| Key | Type | Default | Meaning |
-|---|---|---|---|
-| `reports` | `string[]` | `[]` | globs for report files |
-| `storeDir` | string | `.flakefinder` | history directory |
-| `maxRuns` | int 1–100000 | `300` | history retention (runs) |
-| `minRuns` | int 1–1000 | `3` | observations before statistical claims |
-| `liveRetries` | int 0–10 | `2` | extra attempts for `run` |
-| `flakeScoreThreshold` | int 0–100 | `30` | inclusion bar for `flaky-suspected` |
-| `slowThresholdMs` | number\|null | `10000` | absolute slow-test bar |
-| `slowMultiplier` | number > 0 | `5` | relative slow bar (× suite median) |
-| `quarantineFile` | string | `flakefinder.quarantine.json` | quarantine list location |
-| `runner` | enum | `auto` | `auto\|pytest\|jest\|mocha\|go\|generic` |
-| `failOnFlakes` | boolean | `false` | flakes exit non-zero |
-| `retryMode` | enum | `auto` | `auto\|failed\|full` — targeted re-runs |
-| `timeoutSeconds` | number\|null | `null` | per-attempt wall-clock kill |
+Use the [configuration reference](USAGE.md#configuration-reference) for
+available keys, accepted values, and defaults.
 
 ---
 
@@ -1293,7 +1259,7 @@ validated. Full prose reference: docs/USAGE.md.
 | **deterministic** | Same input → same output, always. The property flaky tests lack. |
 | **report file** | The machine-readable receipt a test runner writes (JUnit XML, Jest JSON, …). |
 | **JSONL** | JSON Lines: one JSON object per line; flakefinder's history format. |
-| **testId** | flakefinder's stable identity for a test: 16 hex chars of `sha256(suite + name)`. |
+| **testId** | A 16-character hash of normalized identity fields such as suite, title, and optional file or report scope. |
 | **same-commit (same-SHA) flip** | The strongest flake proof: identical code observed passing AND failing. |
 | **retry rescue** | A test that failed on one attempt and passed on the next within one invocation. |
 | **flake score / confidence** | 0–100 severity and 0–100 evidence-strength per test. |
@@ -1305,18 +1271,17 @@ validated. Full prose reference: docs/USAGE.md.
 
 # Part 12 — FAQ
 
-**Does it slow my tests down?** In `report`/`ingest`/`html` modes, overhead
-is reading small files (~90 ms for a 150k-observation history). In `run`
-mode, the cost is the retries you asked for — and targeted re-runs make
-those cheap.
+**Does it slow my tests down?** `run` only spends time on retries after a
+failed attempt. Targeted retries can reduce that cost. `ingest`, `report`,
+and `html` work from report files or stored history.
 
-**Is my data sent anywhere?** No. The CLI is fully offline. The Action
-writes only to your repository's own cache/artifacts. Outbound text (PR
-comments, uploaded reports) is secret-redacted first.
+**Is my data sent anywhere?** The CLI stores data locally by default.
+GitHub Action and GitLab reporting use their respective services.
+[Privacy](USAGE.md#privacy)
 
 **Does it work with my runner?** If it can emit any of: JUnit XML, Jest
-JSON, Mocha JSON, `go test -json`, TAP, or TRX — which covers jest, vitest,
-pytest, Go, Mocha, .NET, node:test, and dozens more.
+JSON, Mocha JSON, `go test -json`, TAP, TRX, Playwright JSON, or
+pytest-json-report. [Report formats](USAGE.md#report-formats)
 
 **Does it use AI?** No. Every verdict is transparent arithmetic on recorded
 evidence, and the rules are published and test-pinned.
@@ -1327,17 +1292,15 @@ own flags.
 **What happens if I delete `.flakefinder/`?** Fresh start. It's a diary,
 not a database of record.
 
-**Why does a renamed test lose its history?** Identity is suite+name
-(hashed); a rename is observably a new test. Scores recover within a few
-runs.
+**Why does a renamed test lose its history?** The test title is part of its
+identity. The new ID accumulates its own observations.
+[Test identity](USAGE.md#test-identity)
 
 ---
 
 # Part 13 — Where to go next
 
-- **Use it:** README.md quickstart → docs/USAGE.md for every flag.
-- **Understand the algorithm:** docs/PLAN.md §5 (the contract) and
-  `src/engine/classify.test.ts` (the tests that pin it).
-- **Contribute:** CONTRIBUTING.md — especially the parser guide if your
-  ecosystem isn't covered yet.
+- [Quickstart](../README.md#quickstart) and [CLI reference](USAGE.md#command-reference).
+- [Scoring contract](PLAN.md#5-detection-algorithm) and [engine tests](../src/engine/classify.test.ts).
+- [Contributing](../CONTRIBUTING.md#adding-a-report-format), including adding a parser.
 - **Build and release:** [Project context](PROJECT_CONTEXT.md) and the [release runbook](RELEASING.md).

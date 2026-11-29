@@ -70,7 +70,7 @@ function cli(
   const r = spawnSync(process.execPath, [cliPath, ...args], {
     cwd,
     encoding: 'utf8',
-    env: { ...process.env, ...env },
+    env: { ...process.env, GITHUB_RUN_ID: undefined, ...env },
   });
   return { status: r.status, stdout: r.stdout, stderr: r.stderr };
 }
@@ -121,6 +121,218 @@ describe('ingest dedupes explicitly-passed files (QA A6)', () => {
     expect(result.status).toBe(0);
     expect(result.stdout).toContain('ingested 2 test result(s) from 1/1 file(s)');
   });
+});
+
+it('keeps same-title tests from separate files distinct on the same commit', () => {
+  const d = tmp();
+  writeFileSync(path.join(d, 'flakefinder.config.json'), '{"reports":["r.json"],"runner":"jest"}');
+  for (const [file, status] of [
+    ['left.test.js', 'failed'],
+    ['right.test.js', 'passed'],
+  ] as const) {
+    writeFileSync(
+      path.join(d, 'r.json'),
+      JSON.stringify({
+        testResults: [
+          {
+            name: path.join(d, file),
+            assertionResults: [{ ancestorTitles: ['suite'], title: 'shared title', status }],
+          },
+        ],
+      }),
+    );
+    expect(cli(['ci'], d, { GITHUB_SHA: 'a'.repeat(40) }).status).toBe(0);
+  }
+  const report = cli(['report', '--format', 'json'], d);
+  expect(report.status).toBe(0);
+  const { verdicts } = JSON.parse(report.stdout);
+  expect(verdicts).toHaveLength(2);
+  expect(verdicts).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        file: 'left.test.js',
+        classification: 'new-failure',
+        sameShaFlips: 0,
+      }),
+      expect.objectContaining({
+        file: 'right.test.js',
+        classification: 'passing',
+        sameShaFlips: 0,
+      }),
+    ]),
+  );
+  const failed = verdicts.find((v: { file: string }) => v.file === 'left.test.js');
+  const add = cli(['quarantine', 'add', failed.testId], d);
+  expect(add.status).toBe(2);
+  expect(add.stderr).toContain('cannot exclude "shared title" in only one file');
+  writeFileSync(
+    path.join(d, 'flakefinder.quarantine.json'),
+    JSON.stringify({
+      version: 1,
+      entries: [
+        {
+          testId: 'previous-generation-id',
+          suite: 'suite',
+          name: 'shared title',
+          reason: 'legacy entry',
+          quarantinedAt: '2026-11-28T00:00:00Z',
+          flakeScore: 50,
+        },
+      ],
+    }),
+  );
+  const run = cli(['run', '-R', '0', '--', 'node', '-p', '"should not start"'], d);
+  expect(run.status).toBe(2);
+  expect(run.stderr).toContain('remove the entry or run with --no-quarantine');
+});
+
+it.each([false, true])('keeps failed Playwright projects across separate files (%s)', (reverse) => {
+  const d = tmp();
+  const xml = (project: string, failure: string) =>
+    `<testsuites id="" name=""><testsuite name="spec.ts" timestamp="2026-11-28T11:52:40.952Z" hostname="${project}">` +
+    `<testcase classname="spec.ts" name="shared">${failure}</testcase></testsuite></testsuites>`;
+  writeFileSync(path.join(d, 'left.xml'), xml('chromium', '<failure message="project failed"/>'));
+  writeFileSync(path.join(d, 'right.xml'), xml('firefox', ''));
+  const reports = reverse ? ['right.xml', 'left.xml'] : ['left.xml', 'right.xml'];
+  for (const file of reports) {
+    expect(cli(['ingest', '--run-id', 'browser-run', file], d).status).toBe(0);
+  }
+  const report = cli(['report', '--format', 'json'], d);
+  expect(report.status).toBe(0);
+  expect(JSON.parse(report.stdout).verdicts).toEqual([
+    expect.objectContaining({
+      name: 'shared',
+      classification: 'new-failure',
+      lastStatus: 'fail',
+      retryRescues: 0,
+      sameShaFlips: 0,
+      passRate: 0,
+      runsObserved: 1,
+    }),
+  ]);
+});
+
+it.each([false, true])(
+  'uses a corrected Playwright project result (%s starts combined)',
+  (combined) => {
+    const d = tmp();
+    const suite = (project: string, detail: string) =>
+      `<testsuite name="spec.ts" timestamp="2026-11-28T11:52:40.952Z" hostname="${project}">` +
+      `<testcase classname="spec.ts" name="shared">${detail}</testcase></testsuite>`;
+    const save = (name: string, ...suites: string[]) => {
+      writeFileSync(
+        path.join(d, name),
+        `<testsuites id="" name="">${suites.join('')}</testsuites>`,
+      );
+      expect(cli(['ingest', '--run-id', 'browser-run', name], d).status).toBe(0);
+    };
+    const failure = suite('chromium', '<failure/>');
+    const pass = suite('firefox', '');
+    if (combined) save('combined.xml', failure, pass);
+    else {
+      save('chromium.xml', failure);
+      save('firefox.xml', pass);
+    }
+    const verdict = () => JSON.parse(cli(['report', '--format', 'json'], d).stdout).verdicts;
+    expect(verdict()).toEqual([expect.objectContaining({ lastStatus: 'fail' })]);
+    save('corrected.xml', suite('chromium', ''));
+    expect(verdict()).toEqual([
+      expect.objectContaining({
+        classification: 'passing',
+        lastStatus: 'pass',
+        retryRescues: 0,
+        sameShaFlips: 0,
+        runsObserved: 1,
+      }),
+    ]);
+    expect(cli(['html'], d).status).toBe(0);
+    const html = readFileSync(path.join(d, 'flakefinder-report.html'), 'utf8');
+    const payload = html.match(/<script id="ff-data" type="application\/json">(.*?)<\/script>/s);
+    expect(JSON.parse(payload![1]!).runs).toEqual([
+      expect.objectContaining({ runId: 'browser-run', passCount: 1, failCount: 0 }),
+    ]);
+    save('new-firefox.xml', suite('firefox', '<failure/>'));
+    expect(verdict()).toEqual([expect.objectContaining({ lastStatus: 'fail', retryRescues: 0 })]);
+  },
+);
+
+it.each([false, true])('keeps conflicting unscoped JUnit failures across files (%s)', (reverse) => {
+  const d = tmp();
+  const xml = (failure: string) =>
+    `<testsuite name="suite"><testcase name="shared">${failure}</testcase></testsuite>`;
+  writeFileSync(path.join(d, 'fail.xml'), xml('<failure/>'));
+  writeFileSync(path.join(d, 'pass.xml'), xml(''));
+  const files = reverse ? ['pass.xml', 'fail.xml'] : ['fail.xml', 'pass.xml'];
+  expect(cli(['ingest', '--run-id', 'shared-run', files[0]!], d).status).toBe(0);
+  const ingest = cli(['ingest', '--run-id', 'shared-run', files[1]!], d);
+  expect(ingest.status).toBe(0);
+  expect(ingest.stderr).toContain('conflicting rows across JUnit reports without file information');
+  const report = cli(['report', '--format', 'json'], d);
+  expect(report.stderr).toContain('Add file paths or distinct reportScopes');
+  expect(JSON.parse(report.stdout).verdicts).toEqual([
+    expect.objectContaining({ classification: 'new-failure', lastStatus: 'fail', retryRescues: 0 }),
+  ]);
+  writeFileSync(path.join(d, 'fail.xml'), xml(''));
+  const corrected = cli(['ingest', '--run-id', 'shared-run', 'fail.xml'], d);
+  expect(corrected.status).toBe(0);
+  expect(corrected.stderr).not.toContain('conflicting rows');
+  const correctedReport = cli(['report', '--format', 'json'], d);
+  expect(JSON.parse(correctedReport.stdout).verdicts).toEqual([
+    expect.objectContaining({ classification: 'passing', lastStatus: 'pass', retryRescues: 0 }),
+  ]);
+});
+
+it('supports stable scopes for separate reports without file metadata', () => {
+  const d = tmp();
+  writeFileSync(
+    path.join(d, 'flakefinder.config.json'),
+    JSON.stringify({
+      reports: ['*.xml'],
+      reportScopes: { 'api-*.xml': 'api', 'web-*.xml': 'web' },
+    }),
+  );
+  const xml = (failure: string) =>
+    `<testsuite name="suite"><testcase name="shared">${failure}</testcase></testsuite>`;
+  writeFileSync(path.join(d, 'api-1.xml'), xml('<failure/>'));
+  writeFileSync(path.join(d, 'web-1.xml'), xml(''));
+  writeFileSync(path.join(d, 'api-2.xml'), xml('<failure/>'));
+  for (const file of ['api-1.xml', 'web-1.xml', 'api-2.xml']) {
+    expect(cli(['ingest', file], d).status).toBe(0);
+  }
+  const report = cli(['report', '--format', 'json'], d);
+  expect(report.status).toBe(0);
+  expect(JSON.parse(report.stdout).verdicts).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        name: 'shared',
+        lastStatus: 'fail',
+        runsObserved: 2,
+        sameShaFlips: 0,
+      }),
+      expect.objectContaining({
+        name: 'shared',
+        lastStatus: 'pass',
+        runsObserved: 1,
+        sameShaFlips: 0,
+      }),
+    ]),
+  );
+  expect(JSON.parse(report.stdout).verdicts).toHaveLength(2);
+});
+
+it('warns and preserves the failure when one report lacks identity data for conflicting rows', () => {
+  const d = tmp();
+  writeFileSync(
+    path.join(d, 'r.xml'),
+    '<testsuite name="suite"><testcase name="shared"><failure/></testcase><testcase name="shared"/></testsuite>',
+  );
+  const ingested = cli(['ingest', 'r.xml'], d);
+  expect(ingested.status).toBe(0);
+  expect(ingested.stderr).toContain('conflicting rows without file information');
+  const report = cli(['report', '--format', 'json'], d);
+  expect(JSON.parse(report.stdout).verdicts).toEqual([
+    expect.objectContaining({ classification: 'new-failure', lastStatus: 'fail', retryRescues: 0 }),
+  ]);
 });
 
 describe('strict integer flags (QA A7/A8)', () => {
@@ -283,7 +495,7 @@ describe('report/html/ci surface store warnings on stderr (R5 #7)', () => {
 });
 
 describe('newer-format store (QA CLI-5)', () => {
-  it('ingest warns about a v2 store and prune keeps the v2 header', () => {
+  it('ingest warns about a v2 store and keeps existing records when retention is exceeded', () => {
     const d = tmp();
     writeFileSync(path.join(d, 'flakefinder.config.json'), '{"maxRuns": 1}', 'utf8');
     writeFileSync(path.join(d, 'r.xml'), JUNIT, 'utf8');
@@ -292,11 +504,12 @@ describe('newer-format store (QA CLI-5)', () => {
     const lines = readFileSync(hist, 'utf8').split('\n');
     lines[0] = JSON.stringify({ version: 2 });
     writeFileSync(hist, lines.join('\n'), 'utf8');
-    const r = cli(['ingest', 'r.xml'], d); // 2 records > maxRuns 1 → prune rewrites
+    const r = cli(['ingest', 'r.xml'], d);
     expect(r.status).toBe(0);
     expect(r.stderr).toContain('store format v2 is newer than this flakefinder');
-    expect(JSON.parse(readFileSync(hist, 'utf8').split('\n')[0]!)).toEqual({ version: 2 });
-    expect(historyRecords(d)).toHaveLength(1);
+    expect(r.stderr).toContain('prune skipped for newer store format v2');
+    expect(readFileSync(hist, 'utf8').startsWith(lines.join('\n'))).toBe(true);
+    expect(historyRecords(d)).toHaveLength(2);
   });
 });
 
@@ -766,6 +979,40 @@ describe('ci verdict snapshot robustness (QA CLI-29)', () => {
     if (!content.startsWith('[')) expect(r.stderr).toContain('ignoring');
     expect(Array.isArray(JSON.parse(readFileSync(snap, 'utf8')))).toBe(true);
   });
+});
+
+it('preserves the new-flakes gate baseline across GitHub workflow reruns', () => {
+  const d = tmp();
+  writeFileSync(path.join(d, 'flakefinder.config.json'), '{"reports":["r.xml"]}');
+  const report = path.join(d, 'r.xml');
+  writeFileSync(report, JUNIT);
+  const gate = (runId: string, attempt: string) =>
+    cli(['ci', '--fail-on-new-flakes'], d, {
+      GITHUB_SHA: 'a'.repeat(40),
+      GITHUB_RUN_ID: runId,
+      GITHUB_RUN_ATTEMPT: attempt,
+    });
+  expect(gate('431', '1').status).toBe(0);
+  writeFileSync(report, JUNIT.replace('name="a"/>', 'name="a"><failure/></testcase>'));
+  expect(gate('432', '1').status).toBe(1);
+  const rerun = gate('432', '2');
+  expect(rerun.status).toBe(1);
+  expect(rerun.stderr).toContain('1 NEW flake');
+  expect(gate('433', '1').status).toBe(0);
+  expect(gate('432', '3').status).toBe(1);
+});
+
+it('keeps GitHub workflow baselines within the configured run retention', () => {
+  const d = tmp();
+  writeFileSync(path.join(d, 'flakefinder.config.json'), '{"reports":["r.xml"],"maxRuns":2}');
+  writeFileSync(path.join(d, 'r.xml'), JUNIT);
+  for (const runId of ['98', '99', '100']) {
+    expect(cli(['ci'], d, { GITHUB_RUN_ID: runId }).status).toBe(0);
+  }
+  const baseline = (id: string) => path.join(d, '.flakefinder', 'ci-baselines', `${id}.json`);
+  expect(existsSync(baseline('98'))).toBe(false);
+  expect(existsSync(baseline('99'))).toBe(true);
+  expect(existsSync(baseline('100'))).toBe(true);
 });
 
 describe('ci commit sha from the CI environment (QA ACT-18)', () => {

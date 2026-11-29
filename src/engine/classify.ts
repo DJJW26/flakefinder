@@ -9,6 +9,7 @@ import type {
   TestTag,
   TestVerdict,
 } from '../types.js';
+import { reconcileReportResults } from '../util/project-results.js';
 import { durationStats, median } from './stats.js';
 
 /** A test not seen for this many runs is classified `gone`. */
@@ -61,12 +62,16 @@ function sortRuns(runs: RunRecord[]): RunRecord[] {
 interface Execution extends Observation {
   sub: number;
   final: boolean;
+  aggregateStatus?: TestStatus;
+  reportedFlaky?: boolean;
 }
 
 interface ExecutionHistory {
   testId: string;
   suite: string;
   name: string;
+  file?: string;
+  reportScope?: string;
   observations: Execution[];
 }
 
@@ -75,28 +80,39 @@ const STATUSES: ReadonlySet<string> = new Set(['pass', 'fail', 'skip', 'error'])
 /**
  * The executions a result stands for, oldest first. In-report retries
  * (`attempts`, PLAN §5) expand into one execution each; the final one is
- * always the result's `status` (appended if a parser left it out). Results
- * without (meaningful) attempts are a single execution.
+ * normally the result's `status`. An explicit aggregate outcome is tracked
+ * separately so it cannot create a fictional retry execution.
  */
 function executionStatuses(r: TestCaseResult): TestStatus[] {
   if (!Array.isArray(r.attempts)) return [r.status];
   const statuses = r.attempts.filter((s): s is TestStatus => STATUSES.has(s as string));
+  if (r.reportedOutcome && statuses.length > 0) return statuses;
   if (statuses[statuses.length - 1] !== r.status) statuses.push(r.status);
   return statuses.length < 2 ? [r.status] : statuses;
 }
 
-function collectHistories(sortedRuns: RunRecord[]): ExecutionHistory[] {
+function collectHistories(
+  sortedRuns: RunRecord[],
+  warn?: (message: string) => void,
+): ExecutionHistory[] {
   const byId = new Map<string, ExecutionHistory>();
-  for (const run of sortedRuns) {
+  for (const run of reconcileReportResults(sortedRuns, warn)) {
     for (const r of run.results) {
       let h = byId.get(r.testId);
       if (!h) {
         h = { testId: r.testId, suite: r.suite, name: r.name, observations: [] };
+        if (r.file !== undefined) h.file = r.file;
+        if (r.reportScope !== undefined) h.reportScope = r.reportScope;
         byId.set(r.testId, h);
       }
       h.suite = r.suite;
       h.name = r.name;
       const statuses = executionStatuses(r);
+      const aggregateStatus = r.reportedOutcome ? r.status : undefined;
+      const reportedFlaky =
+        r.reportedOutcome === 'flaky' && statuses.includes('pass') && statuses.some(isFail);
+      const durationIndex =
+        aggregateStatus === undefined ? statuses.length - 1 : statuses.lastIndexOf(aggregateStatus);
       statuses.forEach((status, sub) => {
         h.observations.push({
           runId: run.runId,
@@ -105,10 +121,10 @@ function collectHistories(sortedRuns: RunRecord[]): ExecutionHistory[] {
           attempt: run.attempt,
           sub,
           final: sub === statuses.length - 1,
+          ...(aggregateStatus === undefined ? {} : { aggregateStatus, reportedFlaky }),
           commitSha: run.commitSha,
           message: r.message,
-          // the reported duration belongs to the final execution only
-          durationMs: sub === statuses.length - 1 ? (r.durationMs ?? undefined) : undefined,
+          durationMs: sub === durationIndex ? (r.durationMs ?? undefined) : undefined,
         });
       });
     }
@@ -124,21 +140,28 @@ function collectHistories(sortedRuns: RunRecord[]): ExecutionHistory[] {
 export function buildHistories(runs: RunRecord[]): TestHistory[] {
   return collectHistories(sortRuns(runs)).map((h) => ({
     ...h,
-    observations: h.observations.map(({ sub: _sub, final: _final, ...o }) => o),
+    observations: h.observations.map(
+      ({ sub: _sub, final: _final, aggregateStatus: _status, reportedFlaky: _flaky, ...o }) => o,
+    ),
   }));
 }
 
 /**
- * Collapse non-skip executions to one per (runId, attempt, in-report attempt)
- * — the LAST one for that key wins, since later report lines supersede
- * earlier ones.
+ * For each (runId, attempt), score the latest row with a non-skip execution.
+ * A replacement report supersedes the whole row, including its retry history.
+ * An entirely skipped row leaves the previous execution evidence intact.
  */
-function collapsePerAttempt(nonSkip: Execution[]): Execution[] {
-  const perAttempt = new Map<string, Execution>();
-  for (const o of nonSkip) {
-    perAttempt.set(`${o.runId}\u0000${o.attempt}\u0000${o.sub}`, o);
+function collapsePerAttempt(observations: Execution[]): Execution[] {
+  const perAttempt = new Map<string, Execution[]>();
+  let row: Execution[] = [];
+  for (const o of observations) {
+    if (o.sub === 0) row = [];
+    if (o.status !== 'skip') row.push(o);
+    if (o.final && row.length > 0) {
+      perAttempt.set(`${o.runId}\u0000${o.attempt}`, row);
+    }
   }
-  return [...perAttempt.values()];
+  return [...perAttempt.values()].flat();
 }
 
 /**
@@ -149,7 +172,10 @@ function collapsePerAttempt(nonSkip: Execution[]): Execution[] {
  */
 function collapsePerRun(collapsed: Execution[]): Execution[] {
   const perRun = new Map<string, Execution>();
-  for (const o of collapsed) perRun.set(o.runId, o); // groups are contiguous, attempts ascending
+  for (const o of collapsed) {
+    // Groups are contiguous and attempts ascending.
+    perRun.set(o.runId, o.aggregateStatus === undefined ? o : { ...o, status: o.aggregateStatus });
+  }
   return [...perRun.values()];
 }
 
@@ -246,13 +272,13 @@ function recencyMultiplier(lastChangeAt: string | undefined): number {
 }
 
 function flakeScore(opts: {
-  sameShaFlips: number;
+  confirmed: boolean;
   retryRescues: number;
   directionChanges: number;
   runsObserved: number;
   lastChangeAt: string | undefined;
 }): number {
-  let score = Math.min(50, opts.sameShaFlips * 50);
+  let score = opts.confirmed ? 50 : 0;
   score += Math.min(40, opts.retryRescues * 40);
   score += Math.min(24, opts.directionChanges * 8 * recencyMultiplier(opts.lastChangeAt));
   if (opts.runsObserved >= 10) score += 10;
@@ -263,7 +289,7 @@ function classify(opts: {
   seenRecently: boolean;
   perRun: Observation[];
   bothFamilies: boolean;
-  sameShaFlips: number;
+  confirmed: boolean;
   retryRescues: number;
   directionChanges: number;
   cfg: ResolvedConfig;
@@ -271,7 +297,7 @@ function classify(opts: {
   const { perRun, cfg } = opts;
   if (!opts.seenRecently) return 'gone';
   if (perRun.length === 0) return 'skipped';
-  if (opts.sameShaFlips > 0) return 'flaky-confirmed';
+  if (opts.confirmed) return 'flaky-confirmed';
   if (opts.retryRescues > 0) return 'flaky-retry';
   if (opts.directionChanges >= 2 && perRun.length >= cfg.minRuns && opts.bothFamilies)
     return 'flaky-suspected';
@@ -316,7 +342,11 @@ export const SLOW_RELATIVE_FLOOR_MS = 100;
  * classification precedence, score arithmetic, confidence formulas and tags
  * are contractual; change them only with an update to docs/PLAN.md.
  */
-export function classifyAll(runs: RunRecord[], cfg: ResolvedConfig): TestVerdict[] {
+export function classifyAll(
+  runs: RunRecord[],
+  cfg: ResolvedConfig,
+  warn?: (message: string) => void,
+): TestVerdict[] {
   if (runs.length === 0) return [];
 
   const sorted = sortRuns(runs);
@@ -326,18 +356,19 @@ export function classifyAll(runs: RunRecord[], cfg: ResolvedConfig): TestVerdict
   const runOrder: string[] = [];
   for (const r of sorted) if (runOrder[runOrder.length - 1] !== r.runId) runOrder.push(r.runId);
   const recentRunIds = new Set(runOrder.slice(-GONE_AFTER_RUNS));
-  const histories = collectHistories(sorted);
+  const histories = collectHistories(sorted, warn);
 
   const verdicts: TestVerdict[] = histories.map((h) => {
-    const nonSkip = h.observations.filter((o) => o.status !== 'skip');
-    // executions: one per (runId, attempt, in-report attempt) — retry evidence
-    const collapsed = collapsePerAttempt(nonSkip);
+    const collapsed = collapsePerAttempt(h.observations);
     // runs: one per invocation (its final execution) — run counts and windows
     const perRun = collapsePerRun(collapsed);
     const lastObs = h.observations[h.observations.length - 1]!;
 
     const sameShaFlips = countSameShaFlips(collapsed);
     const retryRescues = countRetryRescues(collapsed);
+    // A runner-confirmed mixed outcome can be pass → fail, with no rescue.
+    const confirmed =
+      sameShaFlips > 0 || (retryRescues === 0 && collapsed.some((o) => o.reportedFlaky));
     const dc = directionChanges(collapsed);
     const seenRecently = h.observations.some((o) => recentRunIds.has(o.runId));
     const bothFamilies =
@@ -347,7 +378,7 @@ export function classifyAll(runs: RunRecord[], cfg: ResolvedConfig): TestVerdict
       seenRecently,
       perRun,
       bothFamilies,
-      sameShaFlips,
+      confirmed,
       retryRescues,
       directionChanges: dc.changes,
       cfg,
@@ -356,7 +387,7 @@ export function classifyAll(runs: RunRecord[], cfg: ResolvedConfig): TestVerdict
     const lastFail = [...collapsed].reverse().find((o) => isFail(o.status));
     const score = bothFamilies
       ? flakeScore({
-          sameShaFlips,
+          confirmed,
           retryRescues,
           directionChanges: dc.changes,
           runsObserved: perRun.length,
@@ -383,6 +414,8 @@ export function classifyAll(runs: RunRecord[], cfg: ResolvedConfig): TestVerdict
       testId: h.testId,
       suite: h.suite,
       name: h.name,
+      ...(h.file === undefined ? {} : { file: h.file }),
+      ...(h.reportScope === undefined ? {} : { reportScope: h.reportScope }),
       classification,
       tags,
       flakeScore: score,
@@ -390,7 +423,7 @@ export function classifyAll(runs: RunRecord[], cfg: ResolvedConfig): TestVerdict
       // over executions (retry attempts included), so a rescued run reads 50%
       passRate: collapsed.length === 0 ? 0 : passes / collapsed.length,
       runsObserved: perRun.length,
-      lastStatus: lastObs.status,
+      lastStatus: lastObs.aggregateStatus ?? lastObs.status,
       lastSeen: lastObs.timestamp,
       lastMessage: lastFail?.message,
       medianDurationMs: medianMs,

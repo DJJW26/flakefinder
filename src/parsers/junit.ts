@@ -34,18 +34,20 @@
  *   per flaky element then 'pass'; failed-all → n × the final status.
  *
  * pytest-rerunfailures (`<testsuite name="pytest">` reports): rerun attempts are written as
- * empty duplicate testcases; they are collapsed into the final result with the same flaky
- * note / "(failed all n attempts)" representation and `attempts` (see collapsePytestReruns).
+ * empty duplicate testcases excluded from the declared test count. When the extra rows
+ * match those duplicates, they are collapsed into the final result with `attempts`.
  *
  * Never throws: malformed input produces warnings.
  */
 import { XMLParser } from 'fast-xml-parser';
 import type { ReportParser, TestCaseResult, TestStatus } from '../types.js';
-import { makeTestId } from '../util/test-id.js';
+import { parseStrictInt } from '../util/strict-int.js';
+import { makeTestId, testFileScope } from '../util/test-id.js';
 import {
   errorMessage,
   flakyRetryMessage,
   flakyRetryWarning,
+  hasClosedXmlRoot,
   isObj,
   retryAttempts,
   stripBom,
@@ -60,13 +62,13 @@ const STACK_MAX_CHARS = 1000;
 
 interface Ctx {
   sourcePath: string;
+  cwd?: string;
+  projects?: Map<Record<string, unknown>, string>;
   results: TestCaseResult[];
   warnings: string[];
   /** `suite.name` of tests that passed only after a Surefire rerun. */
   flaky: string[];
   pytestFlaky: string[];
-  /** The current suite came from pytest (`<testsuite name="pytest">`). */
-  pytest: boolean;
 }
 
 /** Attribute value as a non-empty string (whitespace-only counts as absent). */
@@ -128,7 +130,13 @@ function detailStack(detail: unknown): string | undefined {
   return undefined;
 }
 
-function mapTestCase(tc: unknown, suiteName: string, ctx: Ctx): void {
+function mapTestCase(
+  tc: unknown,
+  suiteName: string,
+  ctx: Ctx,
+  project?: string,
+  suiteFile?: string,
+): void {
   if (!isObj(tc)) return;
   const name = attr(tc, '@_name');
   if (name === undefined) {
@@ -136,6 +144,11 @@ function mapTestCase(tc: unknown, suiteName: string, ctx: Ctx): void {
     return;
   }
   const suite = attr(tc, '@_classname') ?? suiteName;
+  const sourceFile = attr(tc, '@_file') ?? suiteFile;
+  const file =
+    sourceFile && sourceFile.replace(/\\/g, '/') !== suite.replace(/\\/g, '/')
+      ? testFileScope(sourceFile, ctx.cwd)
+      : undefined;
 
   const failures = children(tc, 'failure');
   const errors = children(tc, 'error');
@@ -145,26 +158,27 @@ function mapTestCase(tc: unknown, suiteName: string, ctx: Ctx): void {
   // TODO) → skip, as TAP reports it. A real <error> still wins over <skipped>.
   let status: TestStatus = 'pass';
   let details: unknown[] = [];
-  if (skipped && errors.length === 0) {
-    status = 'skip';
+  if (skipped) {
+    status = errors.length > 0 ? 'error' : 'skip';
+    details = errors;
   } else if (failures.length > 0) {
     status = 'fail';
     details = failures;
   } else if (errors.length > 0) {
     status = 'error';
     details = errors;
-  } else if (skipped) {
-    status = 'skip';
   }
   const detail = details[0];
 
   const result: TestCaseResult = {
-    testId: makeTestId(suite, name),
+    testId: makeTestId(suite, name, file),
     suite,
     name,
     status,
     durationMs: durationOf(attr(tc, '@_time')),
   };
+  if (file !== undefined) result.file = file;
+  if (project !== undefined) result.playwrightProject = project;
   if (detail !== undefined) {
     let message = detailMessage(detail);
     if (details.length > 1) {
@@ -212,32 +226,37 @@ function mapTestCase(tc: unknown, suiteName: string, ctx: Ctx): void {
  * pytest-rerunfailures writes every rerun attempt as an EMPTY duplicate
  * <testcase> before the final one (the rerun outcome has no JUnit form), so a
  * fail→pass test looked like two clean passes. In a pytest report, a test
- * whose earlier duplicates are all empty passes is collapsed into its final
- * result: pass → flaky note (like Surefire reruns), fail → "(failed all n
- * attempts)". Other duplicates are left as they are.
+ * whose earlier duplicates are all empty passes can be collapsed into its final
+ * result. Pytest counts ordinary duplicate executions in the suite's declared
+ * total. Only collapse when the number of candidate reruns matches the excess
+ * rows, since otherwise we cannot identify which duplicates were reruns.
  */
-function collapsePytestReruns(ctx: Ctx): void {
+function collapsePytestReruns(ctx: Ctx, excess: number): void {
   const groups = new Map<string, TestCaseResult[]>();
   for (const r of ctx.results) {
-    const g = groups.get(r.testId);
+    const key = JSON.stringify([r.suite, r.name, r.file]);
+    const g = groups.get(key);
     if (g) g.push(r);
-    else groups.set(r.testId, [r]);
+    else groups.set(key, [r]);
   }
-  const out: TestCaseResult[] = [];
-  for (const group of groups.values()) {
+  const rerunGroups = [...groups.values()].filter(
+    (group) =>
+      group.length > 1 &&
+      group
+        .slice(0, -1)
+        .every((r) => r.status === 'pass' && r.message === undefined && r.stack === undefined),
+  );
+  const candidates = rerunGroups.reduce((total, group) => total + group.length - 1, 0);
+  if (candidates !== excess) return;
+
+  const placeholders = new Set<TestCaseResult>();
+  for (const group of rerunGroups) {
     const final = group[group.length - 1]!;
-    const earlier = group.slice(0, -1);
-    const reruns =
-      earlier.length > 0 &&
-      earlier.every((r) => r.status === 'pass' && r.message === undefined && r.stack === undefined);
-    if (!reruns) {
-      out.push(...group);
-      continue;
-    }
+    const retries = group.length - 1;
     const how = 'pytest-rerunfailures rerun';
     if (final.status === 'pass') {
-      final.message = flakyRetryMessage(earlier.length, how, undefined, MESSAGE_MAX_CHARS);
-      final.attempts = retryAttempts(earlier.length, 'pass');
+      final.message = flakyRetryMessage(retries, how, undefined, MESSAGE_MAX_CHARS);
+      final.attempts = retryAttempts(retries, 'pass');
       ctx.pytestFlaky.push(`${final.suite}.${final.name}`);
     } else if (final.status === 'fail' || final.status === 'error') {
       const note = `(failed all ${group.length} attempts)`;
@@ -245,11 +264,11 @@ function collapsePytestReruns(ctx: Ctx): void {
         final.message !== undefined ? `${final.message}\n${note}` : note,
         MESSAGE_MAX_CHARS,
       );
-      final.attempts = retryAttempts(earlier.length, final.status, final.status);
+      final.attempts = retryAttempts(retries, final.status, final.status);
     }
-    out.push(final);
+    for (const earlier of group.slice(0, -1)) placeholders.add(earlier);
   }
-  ctx.results = out;
+  ctx.results = ctx.results.filter((result) => !placeholders.has(result));
 }
 
 /**
@@ -268,21 +287,65 @@ function children(el: Record<string, unknown>, localName: string): unknown[] {
 }
 
 /**
+ * Playwright writes one top-level suite per (spec file, project), using the
+ * project name as hostname. Require its file-suite shape before folding:
+ * generic JUnit reporters also use hostname, often for unrelated machines.
+ */
+function playwrightSuites(root: unknown): Map<Record<string, unknown>, string> | undefined {
+  if (!isObj(root) || !Object.hasOwn(root, '@_id') || !Object.hasOwn(root, '@_name')) {
+    return undefined;
+  }
+  const suites = children(root, 'testsuite');
+  if (suites.length === 0 || children(root, 'testcase').length > 0) return undefined;
+  const projects = new Map<Record<string, unknown>, string>();
+  let reportTimestamp: string | undefined;
+  for (const suite of suites) {
+    if (!isObj(suite)) return undefined;
+    const name = attr(suite, '@_name');
+    const timestamp = attr(suite, '@_timestamp');
+    const project = suite['@_hostname'];
+    if (
+      !name ||
+      !/\.[cm]?[jt]sx?$/i.test(name) ||
+      !timestamp ||
+      !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(timestamp) ||
+      (reportTimestamp !== undefined && timestamp !== reportTimestamp) ||
+      typeof project !== 'string' ||
+      children(suite, 'testsuite').length > 0
+    )
+      return undefined;
+    reportTimestamp = timestamp;
+    for (const testcase of children(suite, 'testcase')) {
+      if (!isObj(testcase) || attr(testcase, '@_classname') !== name) return undefined;
+    }
+    projects.set(suite, project);
+  }
+  return projects;
+}
+
+/**
  * Walk a testsuites/testsuite element: map its direct testcases, then recurse
  * into nested testsuites. A nested suite without @_name inherits the parent name.
  */
-function walk(el: unknown, inheritedSuite: string, ctx: Ctx): void {
+function walk(el: unknown, inheritedSuite: string, ctx: Ctx, inheritedFile?: string): void {
   if (!isObj(el)) return;
-  const ownSuite = attr(el, '@_name') ?? inheritedSuite;
-  if (ownSuite === 'pytest' && !ctx.pytest) {
-    const local: Ctx = { ...ctx, pytest: true, results: [] };
-    walk(el, ownSuite, local);
-    collapsePytestReruns(local);
+  const suiteName = attr(el, '@_name');
+  const ownSuite = suiteName ?? inheritedSuite;
+  const suiteFile = attr(el, '@_file') ?? inheritedFile;
+  const testCases = children(el, 'testcase');
+  const declaredTests =
+    suiteName === 'pytest'
+      ? parseStrictInt(attr(el, '@_tests') ?? '', 0, Number.MAX_SAFE_INTEGER)
+      : null;
+  const excess = declaredTests === null ? 0 : testCases.length - declaredTests;
+  const local: Ctx = excess > 0 ? { ...ctx, results: [] } : ctx;
+  const project = ctx.projects?.get(el);
+  for (const tc of testCases) mapTestCase(tc, ownSuite, local, project, suiteFile);
+  if (local !== ctx) {
+    collapsePytestReruns(local, excess);
     for (const result of local.results) ctx.results.push(result);
-    return;
   }
-  for (const tc of children(el, 'testcase')) mapTestCase(tc, ownSuite, ctx);
-  for (const ts of children(el, 'testsuite')) walk(ts, ownSuite, ctx);
+  for (const ts of children(el, 'testsuite')) walk(ts, ownSuite, ctx, suiteFile);
 }
 
 export const junitParser: ReportParser = {
@@ -294,14 +357,18 @@ export const junitParser: ReportParser = {
     return trimmed.startsWith('<') && /<(?:[\w.-]+:)?testsuit/.test(trimmed);
   },
 
-  parse(content: string, sourcePath: string): { results: TestCaseResult[]; warnings: string[] } {
+  parse(
+    content: string,
+    sourcePath: string,
+    cwd?: string,
+  ): { results: TestCaseResult[]; warnings: string[] } {
     const ctx: Ctx = {
       sourcePath,
+      cwd,
       results: [],
       warnings: [],
       flaky: [],
       pytestFlaky: [],
-      pytest: false,
     };
     const body = stripBom(content);
 
@@ -309,7 +376,8 @@ export const junitParser: ReportParser = {
       ctx.warnings.push(`junit: ${sourcePath}: file is empty`);
       return { results: ctx.results, warnings: ctx.warnings };
     }
-    if (!body.trimEnd().endsWith('>')) {
+    const endsInTag = body.trimEnd().endsWith('>');
+    if (!endsInTag) {
       ctx.warnings.push(`junit: ${sourcePath}: content appears truncated (does not end with '>')`);
     }
 
@@ -328,6 +396,11 @@ export const junitParser: ReportParser = {
     // namespace-tolerant root lookup: <testsuites>, <testsuite>, <x:testsuites>…
     const rootKey = Object.keys(doc).find((k) => /(?:^|:)testsuites?$/.test(k));
     let root = rootKey !== undefined ? doc[rootKey] : undefined;
+    if (endsInTag && rootKey !== undefined && !hasClosedXmlRoot(body, rootKey, root)) {
+      ctx.warnings.push(
+        `junit: ${sourcePath}: content appears truncated or malformed (check </${rootKey}>)`,
+      );
+    }
     if (Array.isArray(root)) {
       // two <testsuites> blocks in one file: fast-xml-parser yields an array —
       // use the first and say so rather than silently dropping everything
@@ -340,6 +413,7 @@ export const junitParser: ReportParser = {
       ctx.warnings.push(`junit: ${sourcePath}: no <testsuites> or <testsuite> root element found`);
       return { results: ctx.results, warnings: ctx.warnings };
     }
+    if (rootKey?.endsWith('testsuites')) ctx.projects = playwrightSuites(root);
     walk(root, 'unknown', ctx);
     if (ctx.flaky.length > 0) {
       ctx.warnings.push(flakyRetryWarning('junit', sourcePath, 'Surefire rerun', ctx.flaky));
@@ -349,6 +423,9 @@ export const junitParser: ReportParser = {
         flakyRetryWarning('junit', sourcePath, 'pytest-rerunfailures rerun', ctx.pytestFlaky),
       );
     }
-    return { results: ctx.results, warnings: ctx.warnings };
+    return {
+      results: ctx.results,
+      warnings: ctx.warnings,
+    };
   },
 };

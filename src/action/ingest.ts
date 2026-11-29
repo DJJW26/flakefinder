@@ -1,11 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { classifyAll } from '../engine/classify.js';
-import { detectParser, unrecognizedReason } from '../parsers/index.js';
+import { detectParser, parseReport, unrecognizedReason } from '../parsers/index.js';
 import { HistoryStore } from '../store/history-store.js';
 import type { ResolvedConfig, RunRecord, TestVerdict } from '../types.js';
 import { readTextFile } from '../util/read-text.js';
+import { testFileScope } from '../util/test-id.js';
 
 export interface IngestContext {
+  cwd?: string;
   commitSha?: string;
   branch?: string;
   ciRunId?: string;
@@ -49,7 +51,7 @@ export function ingestReports(
     }
     let parsed: ReturnType<typeof parser.parse>;
     try {
-      parsed = parser.parse(content, file);
+      parsed = parseReport(parser, content, file, ctx.cwd ?? process.cwd(), cfg.reportScopes);
     } catch (err) {
       // one malformed report must not abort the whole action
       warnings.push(
@@ -67,6 +69,9 @@ export function ingestReports(
       timestamp: new Date().toISOString(),
       source: 'action',
       parsedFrom: parser.name,
+      ...(parser.name === 'junit'
+        ? { reportFile: testFileScope(file, ctx.cwd ?? process.cwd()) }
+        : {}),
       attempt: 1,
       commitSha: ctx.commitSha,
       branch: ctx.branch,
@@ -78,6 +83,6 @@ export function ingestReports(
   }
 
   if (ingestedFiles.length > 0) store.prune(cfg.maxRuns);
-  const verdicts = classifyAll(store.runs(), cfg);
+  const verdicts = classifyAll(store.runs(), cfg, (message) => warnings.push(message));
   return { store, verdicts, ingestedFiles, warnings: [...warnings, ...store.warnings] };
 }

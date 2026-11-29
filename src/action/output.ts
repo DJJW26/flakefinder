@@ -54,7 +54,7 @@ export function jobSummaryHtml(
   out.push('</table>');
   if (flakyTotal > limit) {
     out.push(
-      `<p><em>…and ${flakyTotal - limit} more flaky test(s) — full list in <code>flakefinder-report.json</code> (the <code>report-json</code> output).</em></p>`,
+      `<p><em>…and ${flakyTotal - limit} more flaky test(s) — see the <code>report-json</code> output for the full list.</em></p>`,
     );
   }
   return `${out.join('\n')}\n`;

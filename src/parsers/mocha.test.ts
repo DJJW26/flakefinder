@@ -14,7 +14,11 @@ describe('mochaParser', () => {
 
     // [0] pass with file attr
     expect(results[0]).toMatchObject({
-      testId: makeTestId('Array #indexOf()', 'should return -1 when the value is not present'),
+      testId: makeTestId(
+        'Array #indexOf()',
+        'should return -1 when the value is not present',
+        'test/array.test.js',
+      ),
       suite: 'Array #indexOf()',
       name: 'should return -1 when the value is not present',
       status: 'pass',
@@ -33,7 +37,7 @@ describe('mochaParser', () => {
 
     // [2] failure matched by fullTitle (JSON.parse creates distinct objects)
     expect(results[2]).toMatchObject({
-      testId: makeTestId('Math max()', 'should return the max'),
+      testId: makeTestId('Math max()', 'should return the max', 'test/math.test.js'),
       suite: 'Math max()',
       name: 'should return the max',
       status: 'fail',
@@ -63,8 +67,22 @@ describe('mochaParser', () => {
 
     // testId consistency
     for (const r of results) {
-      expect(r.testId).toBe(makeTestId(r.suite, r.name));
+      expect(r.testId).toBe(makeTestId(r.suite, r.name, r.file));
     }
+  });
+
+  it('keeps matching full titles from separate files distinct', () => {
+    const left = { title: 'works', fullTitle: 'suite works', file: 'test/left.js' };
+    const right = { ...left, file: 'test/right.js' };
+    const { results } = mochaParser.parse(
+      JSON.stringify({ passes: [left], failures: [right] }),
+      'mocha.json',
+    );
+    expect(results.map(({ file, status }) => [file, status])).toEqual([
+      ['test/left.js', 'pass'],
+      ['test/right.js', 'fail'],
+    ]);
+    expect(new Set(results.map((r) => r.testId)).size).toBe(2);
   });
 
   it('accepts the "results" array spelling of the document', () => {

@@ -40,11 +40,21 @@ function redactData(data: DashboardData): DashboardData {
     verdicts: data.verdicts.map((v) => {
       const name = escapeControlChars(redact(v.name));
       const suite = escapeControlChars(redact(v.suite));
+      const file = v.file === undefined ? undefined : escapeControlChars(redact(v.file));
+      const reportScope =
+        v.reportScope === undefined ? undefined : escapeControlChars(redact(v.reportScope));
       const lastMessage = v.lastMessage
         ? escapeControlCharsMultiline(redact(v.lastMessage))
         : v.lastMessage;
-      if (name === v.name && suite === v.suite && lastMessage === v.lastMessage) return v;
-      return { ...v, name, suite, lastMessage };
+      if (
+        name === v.name &&
+        suite === v.suite &&
+        file === v.file &&
+        reportScope === v.reportScope &&
+        lastMessage === v.lastMessage
+      )
+        return v;
+      return { ...v, name, suite, file, reportScope, lastMessage };
     }),
     runs: data.runs.map((r) =>
       r.commitSha === undefined ? r : { ...r, commitSha: escapeControlChars(r.commitSha) },
@@ -1045,7 +1055,8 @@ ${lightTokens}    }
 
     td = el('td', 'td-name');
     var nameDiv = el('div', 'tname');
-    nameDiv.title = v.suite + ' :: ' + v.name;
+    nameDiv.title = v.suite + ' :: ' + v.name + (v.file ? ' (' + v.file + ')' : '') +
+      (v.reportScope ? ' [' + v.reportScope + ']' : '');
     nameDiv.appendChild(el('span', 'suite', midTrunc(v.suite, 46) + ' ::'));
     nameDiv.appendChild(el('span', 'nm', midTrunc(v.name, 56)));
     td.appendChild(nameDiv);

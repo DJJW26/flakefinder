@@ -1,12 +1,21 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { detectRunner } from '../config.js';
 import { classifyAll } from '../engine/classify.js';
-import { detectParser, unrecognizedReason } from '../parsers/index.js';
+import { detectParser, parseReport, unrecognizedReason } from '../parsers/index.js';
 import {
+  ambiguousQuarantineName,
   deselectedNodeIds,
   exclusionArgs,
   PYTEST_EXACT_PLUGIN_MODULE,
@@ -23,7 +32,9 @@ import type {
   TestVerdict,
 } from '../types.js';
 import { matchGlobs } from '../util/glob.js';
+import { reconcileReportResults } from '../util/project-results.js';
 import { readTextFile } from '../util/read-text.js';
+import { testFileScope } from '../util/test-id.js';
 import { failedNamesOf, failedOnlyArgs } from './adapters.js';
 import { detectCodeState } from './git-state.js';
 
@@ -381,8 +392,8 @@ export const SPAWN_FAILED = -2;
 /**
  * Exit codes a shell uses for "command not found". POSIX sh uses 127. cmd.exe
  * normally uses 9009, but `cmd /d /s /c <missing>` (what Node's shell:true
- * spawns) exits 1, which is also the ordinary failure code — callers therefore
- * confirm with missingCommandWord() before calling it a start failure.
+ * spawns) exits 1, which is also the ordinary failure code. For exit 1, only
+ * a single command can be checked without guessing which segments executed.
  */
 const SHELL_NOT_FOUND_CODES: readonly number[] = process.platform === 'win32' ? [1, 9009] : [127];
 
@@ -466,9 +477,14 @@ function spawnCommand(
         // "not found" from the shell: the command could not start at all —
         // when the direct spawn already said ENOENT, or when a command word
         // of the line genuinely resolves nowhere (a test script that itself
-        // exits 127 must stay a test failure)
+        // exits 127 must stay a test failure). On cmd.exe, exit 1 from a chain
+        // may be an ordinary test failure before an unexecuted `&&` segment.
         const missing =
-          useShell && code !== null && SHELL_NOT_FOUND_CODES.includes(code) && !timedOut
+          useShell &&
+          code !== null &&
+          SHELL_NOT_FOUND_CODES.includes(code) &&
+          !timedOut &&
+          (code !== 1 || shellSegments(command).length === 1)
             ? (missingCommandWord(command, cwd) ??
               // code 1 is also cmd.exe's ordinary failure code; only the
               // definitive 9009 may stand in for a command word we cannot
@@ -502,7 +518,7 @@ function spawnCommand(
 export async function runLive(
   command: string[],
   cfg: ResolvedConfig,
-  opts: { retries: number; cwd: string; applyQuarantine: boolean },
+  opts: { retries: number; cwd: string; applyQuarantine: boolean; color?: boolean },
 ): Promise<LiveRunResult> {
   const cwd = path.resolve(opts.cwd);
   const runId = randomUUID();
@@ -531,6 +547,18 @@ export async function runLive(
     quarantinedIds = new Set(entries.map((e) => e.testId));
     if (runner === 'pytest' || runner === 'jest' || runner === 'mocha') {
       if (entries.length > 0) {
+        if (runner !== 'pytest') {
+          const runs = new HistoryStore(path.resolve(cwd, cfg.storeDir)).runs();
+          const ambiguous = ambiguousQuarantineName(
+            entries.map((e) => e.name),
+            runs,
+          );
+          if (ambiguous !== undefined) {
+            throw new Error(
+              `quarantine cannot exclude ${JSON.stringify(ambiguous)} in only one file or report scope with ${runner}; remove the entry or run with --no-quarantine`,
+            );
+          }
+        }
         quarantineFlags = exclusionArgs(runner, entries, cwd);
         if (runner === 'pytest') exactDeselect = setUpExactDeselect(quarantineFlags);
         quarantinedNames = entries.map((e) => e.name);
@@ -562,6 +590,7 @@ export async function runLive(
   let interrupted = false;
   let warnedSelectorClash = false;
   let notedSelectorMerge = false;
+  let mochaFilterFile: string | undefined;
   // the child runs in its own process group (POSIX), so the terminal's Ctrl-C
   // reaches only us: forward the signal to the whole tree ourselves
   const onInterrupt = (signal: NodeJS.Signals): void => {
@@ -582,7 +611,9 @@ export async function runLive(
         // the PREVIOUS attempt's failures only: a test that failed on 1 and
         // passed on 2 is already rescued — re-running it on 3 wastes time
         const previous = attempts.filter((r) => r.attempt === attempt - 1);
-        const failed = failedNamesOf(previous).filter((n) => !quarantinedNames.includes(n));
+        const failed = failedNamesOf(reconcileReportResults(previous)).filter(
+          (n) => !quarantinedNames.includes(n),
+        );
         let targeted = failedOnlyArgs(runner, failed, quarantinedNames);
         if (runner === 'pytest' && targeted) {
           // --lf needs pytest's cache plugin; without it pytest rejects the
@@ -614,8 +645,27 @@ export async function runLive(
           note = 'full re-run (no targeted adapter)';
         }
       }
-      // a user's own -t/--grep would be overridden (or, for jest, combined
-      // into a filter that matches nothing): fold it into ours instead
+      if (runner === 'mocha' && extraArgs[0] === '--grep' && extraArgs[1] !== undefined) {
+        // Compose with Mocha's resolved selector in its own process, so its
+        // native selected-test count and flags such as --fail-zero still apply.
+        mochaFilterFile ??= path.join(mkdtempSync(path.join(tmpdir(), 'ff-mocha-')), 'filter.cjs');
+        writeFileSync(
+          mochaFilterFile,
+          `const allowed = new RegExp(${JSON.stringify(extraArgs[1])});\n` +
+            'const { createRequire } = require("node:module");\n' +
+            'const { resolve } = require("node:path");\n' +
+            'const { Runner } = createRequire(resolve(process.argv[1] || "mocha.cjs"))("mocha");\n' +
+            'const grep = Runner.prototype.grep;\n' +
+            'Runner.prototype.grep = function (pattern, invert) {\n' +
+            '  const combined = /(?:)/;\n' +
+            '  combined.test = title => Boolean(pattern.test(title)) !== Boolean(invert) && allowed.test(title);\n' +
+            '  return grep.call(this, combined, false);\n' +
+            '};\n',
+          'utf8',
+        );
+        extraArgs = ['--require', mochaFilterFile];
+      }
+      // Jest takes only one -t filter. Combine any explicit one with ours.
       const merged = mergeUserSelector(command, extraArgs);
       if (merged.userPatterns.length > 0 && !notedSelectorMerge) {
         notedSelectorMerge = true;
@@ -632,11 +682,8 @@ export async function runLive(
         );
       }
       const built = insertRunnerArgs(runCommand, extraArgs);
-      console.log(
-        dim(
-          `flakefinder: attempt ${attempt}/${maxAttempts}${note ? ` (${note})` : ''} → ${truncateForLog(built.join(' '))}`,
-        ),
-      );
+      const attemptLine = `flakefinder: attempt ${attempt}/${maxAttempts}${note ? ` (${note})` : ''} → ${truncateForLog(built.join(' '))}`;
+      console.log(opts.color ? `\x1b[2m${attemptLine}\x1b[0m` : attemptLine);
       let code = await spawnCommand(
         built,
         cwd,
@@ -701,13 +748,14 @@ export async function runLive(
           console.warn(`flakefinder: ${unrecognizedReason(content)} — skipped ${file}`);
           continue;
         }
-        const { results, warnings } = parser.parse(content, file);
+        const { results, warnings } = parseReport(parser, content, file, cwd, cfg.reportScopes);
         for (const w of warnings) console.warn(`flakefinder: ${parser.name}: ${w}`);
         attempts.push({
           runId,
           timestamp: new Date().toISOString(),
           source: 'live',
           parsedFrom: parser.name,
+          ...(parser.name === 'junit' ? { reportFile: testFileScope(file, cwd) } : {}),
           attempt,
           commitSha,
           results,
@@ -720,6 +768,10 @@ export async function runLive(
     }
   } finally {
     if (exactDeselect) rmSync(exactDeselect.dir, { recursive: true, force: true });
+    if (mochaFilterFile) {
+      rmSync(mochaFilterFile, { force: true });
+      rmdirSync(path.dirname(mochaFilterFile));
+    }
     process.off('SIGINT', onInterrupt);
     process.off('SIGTERM', onInterrupt);
   }
@@ -728,15 +780,15 @@ export async function runLive(
   for (const record of attempts) store.append(record);
   store.prune(cfg.maxRuns);
 
-  const all = classifyAll(store.runs(), cfg);
+  const all = classifyAll(store.runs(), cfg, (message) => console.warn(`flakefinder: ${message}`));
   const invocationIds = new Set(attempts.flatMap((r) => r.results.map((t) => t.testId)));
   const verdicts = all.filter((v) => invocationIds.has(v.testId));
 
   const suiteFlake =
-    usedReportFiles.size === 0 && exitCodes.some((c) => c === 0) && exitCodes.some((c) => c !== 0);
+    invocationIds.size === 0 && exitCodes.some((c) => c === 0) && exitCodes.some((c) => c !== 0);
   if (suiteFlake) {
     console.warn(
-      'flakefinder: no report files matched — suite-level verdict only (exits varied across attempts).',
+      'flakefinder: no usable test results — suite-level verdict only (exits varied across attempts).',
     );
   }
 
@@ -745,7 +797,9 @@ export async function runLive(
   // that did not actually re-run a test (selector missed, runner reports the
   // rest as skipped) is not evidence that its failure went away.
   const lastRealStatus = new Map<string, TestStatus>();
-  for (const record of [...attempts].sort((a, b) => a.attempt - b.attempt)) {
+  for (const record of reconcileReportResults(
+    [...attempts].sort((a, b) => a.attempt - b.attempt),
+  )) {
     for (const t of record.results) if (t.status !== 'skip') lastRealStatus.set(t.testId, t.status);
   }
   // Deterministic failure = the test's last real execution failed and nothing
@@ -784,42 +838,35 @@ export async function runLive(
   };
 }
 
-/** Name-selector flags per injected flag: jest -t, mocha --grep, go -run. */
+/** Native name-selector aliases for Jest and Go. */
 const SELECTOR_ALIASES: Record<string, string[]> = {
   '-t': ['-t', '--testNamePattern'],
-  '--grep': ['--grep', '-g', '--fgrep', '-f'],
   '-run': ['-run', '--run'],
 };
 
-/** Literal-string selector flags (mocha --fgrep): their value is not a regex. */
-const LITERAL_SELECTORS = new Set(['--fgrep', '-f']);
-
 /**
- * Fold a user-supplied jest `-t` / mocha `--grep` (in the runner's segment)
+ * Fold a user-supplied Jest `-t` (in the runner segment)
  * into the selector flakefinder injects, so both apply: each user pattern
  * becomes a lookahead in front of ours (`^(?=[\s\S]*?(?:user))…`), which
  * keeps the runners' unanchored "search" semantics for the user's part.
- * The user's flag tokens are removed from the command. Go `-run` (slash
- * semantics) and mocha `--invert` are left alone — userSelectorClash warns.
+ * The user's selector tokens are removed from the command. Go is left alone.
  */
 export function mergeUserSelector(
   command: string[],
   extraArgs: string[],
-): { command: string[]; extraArgs: string[]; userPatterns: string[] } {
+): {
+  command: string[];
+  extraArgs: string[];
+  userPatterns: string[];
+} {
   const unchanged = { command, extraArgs, userPatterns: [] as string[] };
   const flag = extraArgs[0];
   const ours = extraArgs[1];
-  if ((flag !== '-t' && flag !== '--grep') || ours === undefined || !ours.startsWith('^')) {
+  if (flag !== '-t' || ours === undefined || !ours.startsWith('^')) {
     return unchanged;
   }
   const aliases = SELECTOR_ALIASES[flag]!;
   const { cmd, end } = runnerSegment(command);
-  if (
-    flag === '--grep' &&
-    command.slice(cmd + 1, end).some((t) => t === '--invert' || t === '-i')
-  ) {
-    return unchanged;
-  }
   const kept: string[] = command.slice(0, cmd + 1);
   const userPatterns: string[] = [];
   for (let i = cmd + 1; i < end; i++) {
@@ -840,8 +887,6 @@ export function mergeUserSelector(
     } else {
       value = t.slice(alias.length + 1);
     }
-    if (LITERAL_SELECTORS.has(alias)) value = value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    else if (flag === '--grep') value = value.replace(/^\/(.*)\/[a-z]*$/s, '$1'); // mocha "/re/flags"
     userPatterns.push(value);
   }
   if (userPatterns.length === 0) return unchanged;
@@ -999,10 +1044,6 @@ export const SELECTOR_BUDGET_CHARS = process.platform === 'win32' ? 6000 : 32_76
 /** Keep the per-attempt command echo readable when selectors get long. */
 function truncateForLog(line: string, max = 400): string {
   return line.length <= max ? line : `${line.slice(0, max)}… (+${line.length - max} chars)`;
-}
-
-function dim(s: string): string {
-  return process.stdout.isTTY ? `\x1b[2m${s}\x1b[0m` : s;
 }
 
 /** Package-manager commands consume flags themselves; only `--` forwards args to the underlying test runner. */

@@ -62,5 +62,11 @@
     "tsup": "^8.5.1",
     "typescript": "^7.0.2",
     "vitest": "^5.0.5"
+  },
+  "overrides": {
+    "archiver-utils": {
+      "glob": "14.0.6"
+    },
+    "esbuild": "0.28.2"
   }
 }

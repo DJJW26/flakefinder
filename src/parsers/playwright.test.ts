@@ -1,5 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { resolveConfig } from '../config.js';
+import { buildHistories, classifyAll } from '../engine/classify.js';
+import type { RunRecord } from '../types.js';
 import { makeTestId } from '../util/test-id.js';
 import { playwrightParser } from './playwright.js';
 
@@ -123,6 +126,100 @@ describe('playwrightParser (QA PAR-21)', () => {
       status: 'fail',
       attempts: ['pass', 'pass', 'fail'],
       message: 'flap',
+    });
+  });
+
+  it.each(['skipped', 'interrupted'])('keeps a pass before a %s repetition', (status) => {
+    const doc = {
+      config: {},
+      suites: [
+        {
+          title: 'repeat.spec.ts',
+          specs: [
+            {
+              title: 'repeated test',
+              tests: [
+                { projectName: 'chromium', results: [{ status: 'passed', duration: 12 }] },
+                { projectName: 'chromium', results: [{ status, duration: 0 }] },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+    const { results } = playwrightParser.parse(JSON.stringify(doc), 'inline');
+    expect(results[0]).toMatchObject({ status: 'pass', durationMs: 12 });
+  });
+
+  it('keeps Playwright serial retry verdicts without adding executions', () => {
+    const doc = {
+      config: {},
+      suites: [
+        {
+          title: 'serial.spec.ts',
+          specs: [
+            {
+              title: 'passes then fails on the group retry',
+              tests: [
+                {
+                  status: 'flaky',
+                  expectedStatus: 'passed',
+                  results: [
+                    { status: 'passed', duration: 11 },
+                    { status: 'failed', duration: 7 },
+                  ],
+                },
+              ],
+            },
+            {
+              title: 'fails then is blocked on the group retry',
+              tests: [
+                {
+                  status: 'unexpected',
+                  expectedStatus: 'passed',
+                  results: [
+                    { status: 'failed', duration: 5 },
+                    { status: 'skipped', duration: 0 },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+    const { results, warnings } = playwrightParser.parse(JSON.stringify(doc), 'serial.json');
+    expect(results).toMatchObject([
+      { status: 'pass', reportedOutcome: 'flaky', attempts: ['pass', 'fail'], durationMs: 11 },
+      { status: 'fail', reportedOutcome: 'unexpected', attempts: ['fail', 'skip'], durationMs: 5 },
+    ]);
+    expect(warnings).toEqual([expect.stringContaining('aggregate verdict')]);
+    const run: RunRecord = {
+      runId: 'serial-run',
+      source: 'report',
+      attempt: 1,
+      parsedFrom: 'playwright',
+      timestamp: '2026-11-28T00:00:00Z',
+      results,
+    };
+    expect(buildHistories([run]).map((row) => row.observations.map((o) => o.status))).toEqual([
+      ['pass', 'fail'],
+      ['fail', 'skip'],
+    ]);
+    const verdicts = classifyAll([run], resolveConfig({}));
+    expect(verdicts.find((row) => row.testId === results[0]!.testId)).toMatchObject({
+      classification: 'flaky-confirmed',
+      lastStatus: 'pass',
+      retryRescues: 0,
+      sameShaFlips: 0,
+      passRate: 0.5,
+      flakeScore: 50,
+    });
+    expect(verdicts.find((row) => row.testId === results[1]!.testId)).toMatchObject({
+      classification: 'new-failure',
+      lastStatus: 'fail',
+      retryRescues: 0,
+      passRate: 0,
     });
   });
 

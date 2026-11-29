@@ -122,6 +122,22 @@ describe('junitParser', () => {
     expect(Array.isArray(parsed.results)).toBe(true);
   });
 
+  it.each([
+    '<testsuite name="s"><testcase name="first"/>',
+    '<testsuite name="s"><testsuite name="inner"><testcase name="first"/></testsuite>',
+  ])('warns and keeps results when a closing suite tag is missing', (content) => {
+    const { results, warnings } = junitParser.parse(content, 'partial.xml');
+    expect(results).toMatchObject([{ name: 'first', status: 'pass' }]);
+    expect(warnings).toEqual([expect.stringContaining('truncated')]);
+  });
+
+  it('accepts a comment after a closed suite', () => {
+    const content = '<testsuite name="s"><testcase name="first"/></testsuite><!-- done -->';
+    const { results, warnings } = junitParser.parse(content, 'complete.xml');
+    expect(results).toHaveLength(1);
+    expect(warnings).toEqual([]);
+  });
+
   it('parses a bare <testsuite> root', () => {
     const content =
       '<?xml version="1.0"?><testsuite name="pkg.Module" tests="1">' +
@@ -313,12 +329,82 @@ describe('JUnit QA findings (PAR-13, PAR-14, PAR-17)', () => {
     );
   });
 
+  it.each([false, true])(
+    'retains each Playwright project row in either report order (%s)',
+    (reverse) => {
+      const suite = (project: string, failure: string) =>
+        `<testsuite name="projects.spec.ts" timestamp="2026-11-28T11:52:40.952Z" hostname="${project}">` +
+        `<testcase classname="projects.spec.ts" name="shared title">${failure}</testcase></testsuite>`;
+      const projects = [
+        suite('chromium', '<failure message="chromium failed"/>'),
+        suite('firefox', ''),
+      ];
+      if (reverse) projects.reverse();
+      const xml = `<testsuites id="custom" name="custom">${projects.join('')}</testsuites>`;
+      const { results, warnings } = junitParser.parse(xml, 'playwright-junit.xml');
+      expect(warnings).toEqual([]);
+      expect(results).toHaveLength(2);
+      expect(results).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            testId: makeTestId('projects.spec.ts', 'shared title'),
+            playwrightProject: 'chromium',
+            status: 'fail',
+            message: 'chromium failed',
+          }),
+          expect.objectContaining({
+            testId: makeTestId('projects.spec.ts', 'shared title'),
+            playwrightProject: 'firefox',
+            status: 'pass',
+          }),
+        ]),
+      );
+      const generic = xml.replace(' id="custom"', '');
+      expect(junitParser.parse(generic, 'generic-junit.xml').results).toHaveLength(2);
+    },
+  );
+
+  it('uses an explicit JUnit file attribute to separate equal class names and titles', () => {
+    const xml =
+      '<testsuite name="suite">' +
+      '<testcase classname="c" name="shared" file="/workspace/a.js"><failure/></testcase>' +
+      '<testcase classname="c" name="shared" file="/workspace/b.js"/></testsuite>';
+    const { results } = junitParser.parse(xml, 'r.xml', '/workspace');
+    expect(results.map(({ file, status }) => [file, status])).toEqual([
+      ['a.js', 'fail'],
+      ['b.js', 'pass'],
+    ]);
+    expect(new Set(results.map((row) => row.testId)).size).toBe(2);
+  });
+
   it('PAR-13: duplicates outside pytest reports are left alone', () => {
     const content =
       '<testsuites><testsuite name="a"><testcase classname="c" name="t"/></testsuite>' +
       '<testsuite name="b"><testcase classname="c" name="t"/></testsuite></testsuites>';
     const { results, warnings } = junitParser.parse(content, 'inline');
     expect(results).toHaveLength(2);
+    expect(warnings).toEqual([]);
+  });
+
+  it.each([' tests="2"', ''])(
+    'keeps clean duplicate pytest executions without evidence of reruns (%s)',
+    (tests) => {
+      const testcase = '<testcase classname="test_green" name="test_clean" time="0.000"/>';
+      const report = `<testsuites><testsuite name="pytest"${tests}>${testcase}${testcase}</testsuite></testsuites>`;
+      const { results, warnings } = junitParser.parse(report, 'duplicate.xml');
+      expect(results.map((r) => r.status)).toEqual(['pass', 'pass']);
+      expect(results.every((r) => r.attempts === undefined)).toBe(true);
+      expect(warnings).toEqual([]);
+    },
+  );
+
+  it('keeps duplicate pytest rows when the count cannot identify which one was a rerun', () => {
+    const a = '<testcase classname="c" name="a"/>';
+    const b = '<testcase classname="c" name="b"/>';
+    const report = `<testsuite name="pytest" tests="3">${a}${a}${b}${b}</testsuite>`;
+    const { results, warnings } = junitParser.parse(report, 'ambiguous.xml');
+    expect(results.map((r) => r.name)).toEqual(['a', 'a', 'b', 'b']);
+    expect(results.every((r) => r.attempts === undefined)).toBe(true);
     expect(warnings).toEqual([]);
   });
 
@@ -338,6 +424,15 @@ describe('JUnit QA findings (PAR-13, PAR-14, PAR-17)', () => {
     expect(results.find((r) => r.name === 'todo failing')!.status).toBe('skip');
     const attrs = junitParser.parse(load('junit-attrs.xml'), 'attrs.xml').results;
     expect(attrs.find((r) => r.name === 'skipped-and-failure')!.status).toBe('skip');
+  });
+
+  it('preserves a JUnit error on a skipped testcase with a TODO failure', () => {
+    const xml =
+      '<testsuite name="suite"><testcase name="test"><skipped/>' +
+      '<failure message="expected TODO failure"/><error message="teardown failed"/>' +
+      '</testcase></testsuite>';
+    const { results } = junitParser.parse(xml, 'inline');
+    expect(results[0]).toMatchObject({ status: 'error', message: 'teardown failed' });
   });
 
   it('PAR-17: multiple <failure>s keep the first message; bare <error type> uses the type', () => {

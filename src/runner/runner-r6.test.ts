@@ -69,7 +69,6 @@ const JEST_REPORT = (status: 'passed' | 'failed') =>
 
 describe('shell-mode "command not found" (QA RUN-12)', () => {
   it('a missing binary in a shell-mode command exits 2 after ONE attempt', async () => {
-    if (process.platform === 'win32') return;
     const cwd = tmpCwd();
     const err = quiet();
     const result = await runLive(['nosuch-binary-xyz-r6', '>', 'out.txt'], cfg(), {
@@ -82,6 +81,27 @@ describe('shell-mode "command not found" (QA RUN-12)', () => {
     const logged = (console.log as unknown as { mock: { calls: unknown[][] } }).mock.calls.flat();
     expect(logged.filter((l) => String(l).includes('attempt ')).length).toBe(1);
     expect(err.mock.calls.flat().join('\n')).toContain('command not found: nosuch-binary-xyz-r6');
+  });
+
+  it('records a failing command before a short-circuited missing command', async () => {
+    const cwd = tmpCwd();
+    writeFileSync(
+      path.join(cwd, 'fail.cjs'),
+      `require('node:fs').writeFileSync('out.json', ${JSON.stringify(JEST_REPORT('failed'))});
+process.exit(1);`,
+      'utf8',
+    );
+    const err = quiet();
+    const result = await runLive(['node', 'fail.cjs', '&&', 'nosuch-followup-xyz-r6'], cfg(), {
+      retries: 0,
+      cwd,
+      applyQuarantine: false,
+    });
+    expect(result.finalExitCode).toBe(1);
+    expect(result.attempts).toHaveLength(1);
+    expect(result.attempts[0]?.results[0]?.status).toBe('fail');
+    expect(existsSync(path.join(cwd, '.ffstore', 'history.jsonl'))).toBe(true);
+    expect(err.mock.calls.flat().join('\n')).not.toContain('command not found');
   });
 
   it('a script that itself exits 127 in shell mode is still a test failure (exit 1)', async () => {

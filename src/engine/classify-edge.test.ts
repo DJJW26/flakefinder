@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ResolvedConfig, RunRecord, TestStatus } from '../types.js';
 import { makeTestId } from '../util/test-id.js';
-import { classifyAll } from './classify.js';
+import { buildHistories, classifyAll } from './classify.js';
 
 const cfg: ResolvedConfig = {
   reports: [],
@@ -79,6 +79,55 @@ describe('QA probes: engine edge cases', () => {
     first.results[0]!.attempts = ['fail', 'skip'];
     const next = { ...run('pass', { runId: 'r' }), attempt: 2 };
     expect(classifyAll([first, next], cfg)[0]).toMatchObject({ retryRescues: 0, passRate: 0.5 });
+  });
+
+  it('a replacement row supersedes the entire stale retry sequence for scoring', () => {
+    const first = run('fail', { runId: 'r', sha: 'a' });
+    first.results[0]!.attempts = ['fail', 'fail'];
+    const replacement = run('pass', { runId: 'r', sha: 'a' });
+
+    const records = [first, replacement];
+    expect(classifyAll(records, cfg)[0]).toMatchObject({
+      classification: 'passing',
+      lastStatus: 'pass',
+      passRate: 1,
+      runsObserved: 1,
+      sameShaFlips: 0,
+      retryRescues: 0,
+      lastMessage: undefined,
+    });
+    expect(buildHistories(records)[0]?.observations.map((o) => o.status)).toEqual([
+      'fail',
+      'fail',
+      'pass',
+    ]);
+  });
+
+  it('a shorter replacement sequence can still rescue its own failure', () => {
+    const first = run('fail', { runId: 'r' });
+    first.results[0]!.attempts = ['fail', 'fail', 'fail'];
+    const replacement = run('pass', { runId: 'r' });
+    replacement.results[0]!.attempts = ['fail', 'pass'];
+
+    expect(classifyAll([first, replacement], cfg)[0]).toMatchObject({
+      classification: 'flaky-retry',
+      lastStatus: 'pass',
+      passRate: 0.5,
+      retryRescues: 1,
+    });
+  });
+
+  it('an entirely skipped duplicate preserves the previous scoring evidence', () => {
+    const first = run('fail', { runId: 'r' });
+    first.results[0]!.attempts = ['fail', 'fail'];
+    const skipped = run('skip', { runId: 'r' });
+
+    expect(classifyAll([first, skipped], cfg)[0]).toMatchObject({
+      classification: 'new-failure',
+      lastStatus: 'skip',
+      passRate: 0,
+      runsObserved: 1,
+    });
   });
 
   it('future timestamps do not produce NaN or negative-age weirdness', () => {

@@ -99,11 +99,12 @@ export function readInputs(get: (name: string) => string, baseDir: string): Acti
  */
 export function normalizeHistoryKey(raw: string): string {
   const v = raw.trim();
-  if (v === '' || v === 'null' || v === '{}') return '';
+  if (v === '' || v === 'null') return '';
   if (!v.startsWith('{')) return v;
   try {
     const parsed = JSON.parse(v) as unknown;
     if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return v;
+    if (Object.keys(parsed).length === 0) return '';
     return canonicalJson(parsed);
   } catch {
     return v;

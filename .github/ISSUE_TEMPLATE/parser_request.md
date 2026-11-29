@@ -12,4 +12,5 @@ e.g. `pytest --junitxml=junit.xml`, `go test -json ./... > out.jsonl`
 <!-- Paste real output here — real shapes matter more than pretty ones.
      Include a failing test, a skipped test, and anything exotic you can. -->
 
-**Why this format** (surefire/TRX/TAP/node:test/…):
+**Which workflow would this format support?**
+<!-- Check the supported formats in the README first. -->

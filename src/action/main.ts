@@ -6,6 +6,7 @@ import { renderJson } from '../report/json.js';
 import { buildPrComment } from '../report/markdown.js';
 import { snapshotPath } from '../store/history-store.js';
 import { FLAKEFINDER_VERSION } from '../types.js';
+import { reconcileReportResults } from '../util/project-results.js';
 import { cacheKeys, recordBaseline, resolveBaseline } from './baseline.js';
 import { computeNewFlakes } from './diff.js';
 import { githubEnv, upsertPrComment } from './github.js';
@@ -72,14 +73,18 @@ export async function runAction(deps: ActionDeps): Promise<void> {
       ? { reports: inputs.reports, maxRuns: inputs.historyMaxRuns }
       : { maxRuns: inputs.historyMaxRuns },
   );
-  const storeDir = path.resolve(cwd, cfg.storeDir);
-
   // 1. restore history cache (best-effort — miss on first run is normal).
   // Saved per run attempt + job, restored by prefix: see baseline.ts.
   const { leg, saveKey, restoreKeys } = cacheKeys(gh, {
     workingDirectory: inputs.workingDirectoryRel,
     historyKey: inputs.historyKey,
   });
+  const hasHistoryKey = inputs.historyKey !== '';
+  const scoped = hasHistoryKey || inputs.workingDirectoryRel !== '.';
+  const storeRoot = path.resolve(cwd, cfg.storeDir);
+  // Separate the on-disk files too: a cache miss leaves any existing files
+  // untouched, including history written by an earlier step in this job.
+  const storeDir = scoped ? path.join(storeRoot, 'action-streams', leg) : storeRoot;
   const useCache = cacheUsable(deps.cache, core);
   if (useCache) await restoreHistory(deps.cache, core, storeDir, saveKey, restoreKeys);
 
@@ -102,6 +107,7 @@ export async function runAction(deps: ActionDeps): Promise<void> {
   }
   const files = await deps.glob(patterns, cwd);
   const outcome = ingestReports(files, cfg, storeDir, {
+    cwd,
     commitSha: gh.sha,
     branch: gh.ref.replace('refs/heads/', ''),
     ciRunId: gh.runId,
@@ -140,7 +146,8 @@ export async function runAction(deps: ActionDeps): Promise<void> {
   core.setOutput('flaky-count', flakyCount);
   core.setOutput('new-flaky-count', newFlakes.length);
   core.setOutput('failing-count', failingCount);
-  const reportJsonPath = path.resolve(cwd, 'flakefinder-report.json');
+  const reportSuffix = hasHistoryKey ? `-${leg}` : '';
+  const reportJsonPath = path.resolve(cwd, `flakefinder-report${reportSuffix}.json`);
   writeFileSync(reportJsonPath, renderJson(verdicts, cfg), 'utf8');
   core.setOutput('report-json', reportJsonPath);
 
@@ -151,8 +158,8 @@ export async function runAction(deps: ActionDeps): Promise<void> {
   let dashboardArtifact: string | undefined;
   if (inputs.uploadDashboard) {
     try {
-      const runs = outcome.store
-        .runs()
+      const runs = reconcileReportResults(outcome.store.runs())
+        .filter((r) => r.results.length > 0)
         .slice(-50)
         .map((r) => ({
           runId: r.runId,
@@ -167,7 +174,7 @@ export async function runAction(deps: ActionDeps): Promise<void> {
         verdicts,
         runs,
       });
-      const htmlPath = path.resolve(cwd, 'flakefinder-dashboard.html');
+      const htmlPath = path.resolve(cwd, `flakefinder-dashboard${reportSuffix}.html`);
       writeFileSync(htmlPath, html, 'utf8');
       const artifactName = `flakefinder-dashboard-${leg}-${gh.runAttempt}`;
       await deps.uploadArtifact(artifactName, [htmlPath], cwd);
@@ -187,7 +194,7 @@ export async function runAction(deps: ActionDeps): Promise<void> {
         {
           fetchImpl: deps.fetchImpl,
           warn: (m) => core.warning(m),
-          stream: inputs.historyKey || inputs.workingDirectoryRel !== '.' ? leg : undefined,
+          stream: scoped ? leg : undefined,
         },
       );
       core.info(`PR comment: ${result}`);

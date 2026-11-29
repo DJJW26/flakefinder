@@ -29,7 +29,7 @@ npm run e2e
   arithmetic and confidence formulas are behavioral contracts covered by
   table-driven tests. If you change behavior, change docs/PLAN.md and the tests in
   the same PR.
-- **Parsers never throw.** Malformed input → `{ results: partial, warnings: [...] }`.
+- **Handle malformed reports gracefully.** Return usable results alongside warnings.
 - **Quarantine never edits test source files.** Exclusion happens via runner
   flags only.
 - **dist/ is committed.** The GitHub Action runs `dist/action/index.cjs`.
@@ -43,8 +43,8 @@ npm run e2e
 
 1. Create `src/parsers/<name>.ts` implementing `ReportParser` from `src/types.ts`.
 2. Add real-shaped fixtures to `tests/parsers-fixtures/` (happy path + malformed).
-3. Register in `src/parsers/index.ts` (`parsers` array + `detectParser` sniffing).
-4. Update the format table in README.md and docs/USAGE.md.
+3. Register in `src/parsers/index.ts` and verify that content detection picks it.
+4. Update the format table in [README.md](README.md) and the [usage guide](docs/USAGE.md#report-formats).
 
 ## Cross-platform CLI checks
 
@@ -76,8 +76,8 @@ Python fixture requirements with
 The `ci` workflow runs the source and fixture checks and ends with the
 `Release parity` check. Each workflow run packs the npm CLI once and verifies
 its SHA-256 in all six Windows, Ubuntu, and macOS runtime jobs. The packed checks
-cover the executable users install from npm. The Action bundle and
-runner-specific report identity are outside that packed CLI contract.
+cover the executable users install from npm. The reusable workflow also
+smoke-tests the checked-in Action bundle against a JUnit report.
 
 ## Releasing (maintainers)
 
@@ -89,5 +89,5 @@ checking the exact tag and artifacts, and configuring npm credentials.
 - [ ] `npm run typecheck`, `npm test`, `npm run lint` pass
 - [ ] Changed bundles from `npm run build` committed
 - [ ] Strict E2E passes for changes that affect runner or CLI behavior
-- [ ] docs/PLAN.md updated if contracts changed
+- [ ] Update the [usage guide](docs/USAGE.md) or [Action guide](docs/github-action.md) for user-facing behavior changes and [the plan](docs/PLAN.md) for shared contract changes.
 - [ ] No new runtime dependencies (or issue link justifying one)

@@ -3,13 +3,16 @@ import { randomUUID } from 'node:crypto';
 import {
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   realpathSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
 import path from 'node:path';
 import { Command } from 'commander';
+import { recordBaseline, resolveBaseline } from '../action/baseline.js';
 import { computeNewFlakes } from '../action/diff.js';
 import {
   CONFIG_FILE_NAME,
@@ -21,8 +24,12 @@ import {
 } from '../config.js';
 import { runDoctor } from '../doctor.js';
 import { classifyAll } from '../engine/classify.js';
-import { detectParser, unrecognizedReason } from '../parsers/index.js';
-import { exclusionArgs, QuarantineManager } from '../quarantine/manager.js';
+import { detectParser, parseReport, unrecognizedReason } from '../parsers/index.js';
+import {
+  ambiguousQuarantineName,
+  exclusionArgs,
+  QuarantineManager,
+} from '../quarantine/manager.js';
 import { gitlabEnvFromProcess, upsertMrNote } from '../report/gitlab.js';
 import { renderDashboard } from '../report/html.js';
 import { renderJson } from '../report/json.js';
@@ -40,9 +47,11 @@ import type {
 } from '../types.js';
 import { FLAKEFINDER_VERSION } from '../types.js';
 import { matchGlobs } from '../util/glob.js';
+import { reconcileReportResults } from '../util/project-results.js';
 import { readTextFile } from '../util/read-text.js';
 import { redact } from '../util/redact.js';
 import { parseStrictInt } from '../util/strict-int.js';
+import { testFileScope } from '../util/test-id.js';
 import { shouldColor } from './color.js';
 import { openInBrowser } from './open.js';
 
@@ -132,6 +141,14 @@ function readSnapshot(file: string): TestVerdict[] | null {
       typeof (v as TestVerdict).testId === 'string' &&
       typeof (v as TestVerdict).classification === 'string',
   );
+}
+
+function pruneWorkflowBaselines(dir: string, maxRuns: number): void {
+  const baselines = readdirSync(dir, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && /^\d+\.json$/.test(entry.name))
+    .map((entry) => entry.name)
+    .sort((a, b) => b.length - a.length || b.localeCompare(a));
+  for (const name of baselines.slice(maxRuns)) rmSync(path.join(dir, name), { force: true });
 }
 
 function storeFor(g: Globals, cfg: ResolvedConfig): HistoryStore {
@@ -373,12 +390,14 @@ export async function main(argv: string[]): Promise<number> {
         // (corrupt lines, busy prune skipped, …) and show it after the report
         const storeWarnings: string[] = [];
         const unsubscribe = subscribeStoreWarnings((w) => storeWarnings.push(w));
+        const color = shouldColor(g.color, process.stdout);
         let result: Awaited<ReturnType<typeof runLive>>;
         try {
           result = await runLive(command, cfg, {
             retries: retries ?? cfg.liveRetries,
             cwd: g.cwd,
             applyQuarantine: opts.quarantine !== false,
+            color,
           });
         } finally {
           unsubscribe();
@@ -395,7 +414,7 @@ export async function main(argv: string[]): Promise<number> {
         }
         console.log(
           renderTerminal(result.verdicts, {
-            color: shouldColor(g.color, process.stdout),
+            color,
             flakesOnly: false,
           }),
         );
@@ -478,7 +497,7 @@ export async function main(argv: string[]): Promise<number> {
           warnings++;
           continue;
         }
-        const parsed = parser.parse(content, file);
+        const parsed = parseReport(parser, content, file, g.cwd, cfg.reportScopes);
         warnings += parsed.warnings.length;
         for (const w of parsed.warnings) console.warn(`flakefinder: ${w}`);
         const record: RunRecord = {
@@ -486,6 +505,7 @@ export async function main(argv: string[]): Promise<number> {
           timestamp: new Date().toISOString(),
           source: opts.source as RunRecord['source'],
           parsedFrom: parser.name,
+          ...(parser.name === 'junit' ? { reportFile: testFileScope(file, g.cwd) } : {}),
           attempt,
           commitSha: gitSha(g.cwd),
           results: parsed.results,
@@ -505,6 +525,13 @@ export async function main(argv: string[]): Promise<number> {
       }
       store.prune(cfg.maxRuns);
       printStoreWarnings(store);
+      reconcileReportResults(
+        store.runs().filter((r) => r.runId === runId && r.attempt === attempt),
+        (message) => {
+          warnings++;
+          console.warn(`flakefinder: ${message}`);
+        },
+      );
       console.log(
         `ingested ${total} test result(s) from ${used}/${targets.length} file(s) (${warnings} warning(s)) → ${store.path}`,
       );
@@ -530,7 +557,9 @@ export async function main(argv: string[]): Promise<number> {
       }
       const cfg = resolveCfg(g);
       const store = storeFor(g, cfg);
-      const verdicts = classifyAll(store.runs(), cfg);
+      const verdicts = classifyAll(store.runs(), cfg, (message) =>
+        console.warn(`flakefinder: ${message}`),
+      );
       printStoreWarnings(store);
       if (opts.format === 'json') {
         console.log(renderJson(verdicts, cfg));
@@ -575,10 +604,12 @@ export async function main(argv: string[]): Promise<number> {
       }
       const cfg = resolveCfg(g);
       const store = storeFor(g, cfg);
-      const verdicts = classifyAll(store.runs(), cfg);
+      const verdicts = classifyAll(store.runs(), cfg, (message) =>
+        console.warn(`flakefinder: ${message}`),
+      );
       printStoreWarnings(store);
-      const runs = store
-        .runs()
+      const runs = reconcileReportResults(store.runs())
+        .filter((r) => r.results.length > 0)
         .slice(-50)
         .map((r) => ({
           runId: r.runId,
@@ -639,6 +670,8 @@ export async function main(argv: string[]): Promise<number> {
           console.log(
             `note: runner "${runner}" has no per-test exclusion — entries are informational only`,
           );
+        } else if (runner === 'mocha') {
+          console.log('next run will apply quarantine alongside your Mocha filters');
         } else {
           console.log(`next run will add: ${esc(exclusionArgs(runner, entries, g.cwd).join(' '))}`);
         }
@@ -651,7 +684,8 @@ export async function main(argv: string[]): Promise<number> {
           exitCode = 2;
           return;
         }
-        const verdicts = classifyAll(storeFor(g, cfg).runs(), cfg);
+        const history = storeFor(g, cfg).runs();
+        const verdicts = classifyAll(history, cfg);
         const v = verdicts.find((x) => x.testId === testId);
         if (!v) {
           // a lookup miss, not a usage error: exit 1 (documented)
@@ -659,6 +693,17 @@ export async function main(argv: string[]): Promise<number> {
             `flakefinder: testId ${esc(testId)} not in history — run "flakefinder report --format json" to list testIds`,
           );
           exitCode = 1;
+          return;
+        }
+        const runner = cfg.runner === 'auto' ? detectRunner(g.cwd) : cfg.runner;
+        if (
+          (runner === 'jest' || runner === 'mocha') &&
+          ambiguousQuarantineName([v.name], history)
+        ) {
+          console.error(
+            `flakefinder: quarantine cannot exclude ${JSON.stringify(v.name)} in only one file or report scope with ${runner}`,
+          );
+          exitCode = 2;
           return;
         }
         qm.add({
@@ -750,7 +795,7 @@ export async function main(argv: string[]): Promise<number> {
           console.warn(`flakefinder: ${unrecognizedReason(content)} — skipped ${file}`);
           continue;
         }
-        const parsed = parser.parse(content, file);
+        const parsed = parseReport(parser, content, file, g.cwd, cfg.reportScopes);
         for (const w of parsed.warnings) console.warn(`flakefinder: ${w}`);
         if (parsed.results.length === 0) {
           console.warn(`flakefinder: ${parser.name}: no test results in ${file}`);
@@ -761,6 +806,7 @@ export async function main(argv: string[]): Promise<number> {
           timestamp: new Date().toISOString(),
           source: 'action',
           parsedFrom: parser.name,
+          ...(parser.name === 'junit' ? { reportFile: testFileScope(file, g.cwd) } : {}),
           attempt: 1,
           commitSha,
           results: parsed.results,
@@ -773,7 +819,9 @@ export async function main(argv: string[]): Promise<number> {
         return;
       }
       if (ingestedFiles > 0) store.prune(cfg.maxRuns);
-      const verdicts = classifyAll(store.runs(), cfg);
+      const verdicts = classifyAll(store.runs(), cfg, (message) =>
+        console.warn(`flakefinder: ${message}`),
+      );
       printStoreWarnings(store);
 
       console.log(renderTerminal(verdicts, { color: false, flakesOnly: false }));
@@ -788,12 +836,23 @@ export async function main(argv: string[]): Promise<number> {
       writeFileSync(reportPath, renderJson(verdicts, cfg), 'utf8');
       console.log(`json report → ${reportPath}`);
 
-      const snap = snapshotPath(path.resolve(g.cwd, cfg.storeDir));
-      const previous = readSnapshot(snap);
-      // same semantics as the GitHub Action — one implementation (src/action/diff.ts)
+      const storeDir = path.resolve(g.cwd, cfg.storeDir);
+      const snap = snapshotPath(storeDir);
+      const workflowRunId = process.env.GITHUB_RUN_ID?.trim() ?? '';
+      const baselineDir = path.join(storeDir, 'ci-baselines');
+      const baselineFile = /^\d+$/.test(workflowRunId)
+        ? path.join(baselineDir, `${workflowRunId}.json`)
+        : null;
+      const baseline = baselineFile ? resolveBaseline(storeDir, workflowRunId, baselineFile) : null;
+      for (const warning of baseline?.warnings ?? []) console.warn(`flakefinder: ${warning}`);
+      const previous = baseline ? baseline.previous : readSnapshot(snap);
       const newFlakes = computeNewFlakes(verdicts, previous);
       // nothing parsed on a first run → no store dir yet (QA ACT-5 / CLI-7)
       mkdirSync(path.dirname(snap), { recursive: true });
+      if (baselineFile && baseline?.source !== 'earlier-attempt') {
+        recordBaseline(storeDir, workflowRunId, previous, baselineFile);
+        pruneWorkflowBaselines(baselineDir, cfg.maxRuns);
+      }
       writeFileSync(snap, JSON.stringify(verdicts), 'utf8');
 
       // GitLab MR note (D4): activates only on GitLab CI with the user's vars set

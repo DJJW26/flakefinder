@@ -35,7 +35,7 @@
  * Never throws: malformed input produces warnings.
  */
 import type { ReportParser, TestCaseResult, TestStatus } from '../types.js';
-import { makeTestId } from '../util/test-id.js';
+import { makeTestId, testFileScope } from '../util/test-id.js';
 import {
   flakyRetryMessage,
   flakyRetryWarning,
@@ -82,7 +82,11 @@ export const jestParser: ReportParser = {
     return doc.testResults.some((file) => isObj(file) && Array.isArray(file.assertionResults));
   },
 
-  parse(content: string, sourcePath: string): { results: TestCaseResult[]; warnings: string[] } {
+  parse(
+    content: string,
+    sourcePath: string,
+    cwd?: string,
+  ): { results: TestCaseResult[]; warnings: string[] } {
     const results: TestCaseResult[] = [];
     const warnings: string[] = [];
 
@@ -106,6 +110,7 @@ export const jestParser: ReportParser = {
         typeof file.name === 'string' && file.name.trim() !== ''
           ? file.name.replace(/\\/g, '/')
           : '(unknown file)';
+      const fileScope = filePath === '(unknown file)' ? undefined : testFileScope(filePath, cwd);
       const assertions = toArray(file.assertionResults);
       let anyAssertionFailed = false;
 
@@ -128,6 +133,7 @@ export const jestParser: ReportParser = {
             )
           : [];
         const suite = ancestors.length > 0 ? ancestors.join(' > ') : filePath;
+        const scope = ancestors.length > 0 ? fileScope : undefined;
         const name =
           typeof assertion.title === 'string' && assertion.title.trim() !== ''
             ? assertion.title
@@ -175,12 +181,13 @@ export const jestParser: ReportParser = {
         }
 
         const result: TestCaseResult = {
-          testId: makeTestId(suite, name),
+          testId: makeTestId(suite, name, scope),
           suite,
           name,
           status,
           durationMs,
         };
+        if (scope !== undefined) result.file = scope;
         if (message !== undefined) result.message = message;
         if (attempts !== undefined) result.attempts = attempts;
         results.push(result);

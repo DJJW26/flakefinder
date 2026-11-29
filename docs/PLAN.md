@@ -1,12 +1,12 @@
 # flakefinder — Build Plan (frozen contract v1)
 
 > **flakefinder** detects, tracks, and quarantines flaky tests — from your terminal and from CI.
-> One npm package (`flakefinder`) that is also a GitHub Action. TypeScript, ESM, Node >= 18.
+> An npm CLI (`flakefinder`) and a separately distributed GitHub Action.
 
-This plan records the original build design and the shared contracts in §4 and §5.
-Use the current [project context](PROJECT_CONTEXT.md) for the repository layout,
-verification, and release process. Keep contract changes in sync with the source
-and tests.
+Sections 4 and 5 track the shared contracts. The remaining sections preserve
+the original build design. For current commands, defaults, and workflows,
+use the [usage guide](USAGE.md), [Action guide](github-action.md), and
+[project context](PROJECT_CONTEXT.md).
 
 ---
 
@@ -83,87 +83,19 @@ The local CLI uses two direct runtime dependencies, `commander` and
     └── e2e.mjs              # end-to-end harness (Agent F)
 ```
 
-## 4. Frozen contracts
+## 4. Shared contracts
 
-`src/types.ts` (integrator-owned, already written — read it, import it, never edit it):
+The source defines the current interfaces and exported signatures.
 
-- `TestStatus` = `'pass' | 'fail' | 'skip' | 'error'` (fail and error are the "fail family")
-- `TestCaseResult`, `RunRecord`, `Observation`, `TestHistory`, `Classification`, `TestTag`,
-  `TestVerdict`, `FlakefinderConfig`, `ResolvedConfig`, `ReportParser`, `QuarantineEntry`,
-  `DashboardData`, `DashboardRun`
+| Area | Contract |
+| --- | --- |
+| Data and configuration | [Test results, run records, verdicts, configuration, and dashboard types](../src/types.ts) |
+| Input | [Config discovery and validation](../src/config.ts), [parser registry](../src/parsers/index.ts), and [test identity](../src/util/test-id.ts) |
+| History and scoring | [JSONL history store](../src/store/history-store.ts), [classification](../src/engine/classify.ts), and [statistics](../src/engine/stats.ts) |
+| Live execution and quarantine | [Runner](../src/runner/wrap.ts), [runner adapters](../src/runner/adapters.ts), and [quarantine manager](../src/quarantine/manager.ts) |
+| Output | [Report renderers](../src/report), [CLI entry point](../src/cli/index.ts), and [Action inputs and outputs](../action.yml) |
 
-Module export signatures (agents implement; stubs already exist at these paths):
-
-```ts
-// src/util/test-id.ts  (FROZEN, implemented)
-makeTestId(suite: string, name: string): string
-
-// src/config.ts  (Agent C)
-defaultConfig(): FlakefinderConfig
-loadConfig(cwd: string): { config: FlakefinderConfig; path: string | null }  // flakefinder.config.json w/ JSONC support
-resolveConfig(config: FlakefinderConfig, overrides?: Partial<FlakefinderConfig>): ResolvedConfig
-
-// src/parsers/*  (Agent P)
-junitParser: ReportParser; jestParser: ReportParser; mochaParser: ReportParser; goTestParser: ReportParser
-parsers: ReportParser[]
-detectParser(content: string): ReportParser | null
-
-// src/store/history-store.ts  (Agent E)
-class HistoryStore {
-  constructor(storeDir: string)
-  readonly path: string            // <storeDir>/history.jsonl
-  formatVersion: number | null     // schema header version; null = legacy header-less file
-  append(run: RunRecord): void     // fs append + in-memory; writes {"version":1} header when creating the file
-  loadAll(): RunRecord[]           // tolerant of corrupt lines (skips them)
-  runs(): RunRecord[]              // in-memory, chronological
-  prune(maxRuns: number): void     // keep last N, atomic rewrite (tmp+rename); preserves/inserts header
-}
-// v0.2.0+: the file starts with a {"version":1} header line; readers tolerate
-// legacy header-less stores and treat the header as a schema marker, not a record.
-snapshotPath(storeDir: string): string  // <storeDir>/verdicts-snapshot.json
-
-// src/engine/stats.ts  (Agent E)
-median(values: number[]): number | null
-p95(values: number[]): number | null          // nearest-rank
-durationStats(obs: Observation[]): { medianMs: number | null; p95Ms: number | null }
-
-// src/engine/classify.ts  (Agent E)
-buildHistories(runs: RunRecord[]): TestHistory[]
-classifyAll(runs: RunRecord[], cfg: ResolvedConfig): TestVerdict[]   // all tests ever seen, any order
-
-// src/runner/wrap.ts  (Agent C)
-interface LiveRunResult { attempts: RunRecord[]; finalExitCode: number; verdicts: TestVerdict[]; usedReportFiles: string[]; suiteFlake: boolean }
-runLive(command: string[], cfg: ResolvedConfig, opts: { retries: number; cwd: string; applyQuarantine: boolean }): Promise<LiveRunResult>
-
-// src/quarantine/manager.ts  (Agent C)
-class QuarantineManager {
-  constructor(filePath: string)
-  list(): QuarantineEntry[]
-  add(entry: QuarantineEntry): void
-  remove(testId: string): boolean
-  prune(verdicts: TestVerdict[], unseenRunCount?: number): QuarantineEntry[]
-  save(): void
-}
-exclusionArgs(runner: 'pytest'|'jest'|'mocha'|'go'|'generic', entries: QuarantineEntry[]): string[]
-
-// src/report/terminal.ts  (Agent C)
-renderTerminal(verdicts: TestVerdict[], opts: { color: boolean; flakesOnly: boolean }): string
-
-// src/report/json.ts  (Agent C)
-renderJson(verdicts: TestVerdict[], cfg: ResolvedConfig): string
-
-// src/report/markdown.ts  (Agent A)
-renderMarkdown(verdicts: TestVerdict[], opts: { flakesOnly: boolean }): string
-buildPrComment(verdicts: TestVerdict[], previous: TestVerdict[] | null): string  // includes marker '<!-- flakefinder:report -->'
-
-// src/report/html.ts  (Agent D)
-renderDashboard(data: DashboardData): string   // single self-contained HTML file content
-
-// src/action/index.ts  (Agent A)  — entry, wires real services into runAction() (src/action/main.ts); bundled to dist/action/index.cjs
-// src/cli/index.ts  (Agent C)    — entry; commander program; bin banner shebang added by tsup
-```
-
-## 5. Detection algorithm (Agent E implements EXACTLY this)
+## 5. Detection algorithm
 
 Given chronological `Observation[]` per test (from `RunRecord`s grouped by `runId`, groups
 ordered by their earliest timestamp, attempts ascending within a group):
@@ -172,9 +104,11 @@ ordered by their earliest timestamp, attempts ascending within a group):
 - **Executions vs runs.** An *execution* is one (`runId`, `attempt`, in-report attempt) — a
   live retry attempt, or one entry of a result's in-report `attempts` (the reporter retried
   the test itself: jest/vitest/mocha retries, Surefire reruns, go `-count`, …). A result
-  with `attempts` expands into one execution per entry, oldest first; its final entry is
-  always the result's `status`. Results without `attempts` are one execution, as before.
-  A *run* is one invocation = one `runId`; its outcome is its final non-skip execution.
+  with `attempts` expands into one execution per entry, oldest first.
+  Results without `attempts` are one execution. A *run* has one `runId`
+  and its outcome follows the final non-skip execution. If Playwright supplies
+  a different aggregate verdict, use it for run-level outcomes and `lastStatus`.
+  The actual executions still supply evidence for rescues and pass rate.
   Retry attempts are evidence for `sameShaFlips` / `retryRescues`, but are NOT extra runs:
   `runsObserved`, `cfg.minRuns`, the 5-run `failing` / `recently-fixed` windows and the
   `+10` data bonus all count **runs** (one `-R 2` invocation that fails 3 times is 1 run →
@@ -208,17 +142,17 @@ Classification precedence (first match wins):
 |---|---|---|
 | 1 | `gone` | seen historically but absent from the last 30 runs |
 | 2 | `skipped` | every observation is `skip` |
-| 3 | `flaky-confirmed` | `sameShaFlips > 0` |
+| 3 | `flaky-confirmed` | `sameShaFlips > 0` or Playwright reported a flaky aggregate with observed passes and failures and no retry rescue |
 | 4 | `flaky-retry` | `retryRescues > 0` |
 | 5 | `flaky-suspected` | `directionChanges >= 2` AND `runsObserved >= cfg.minRuns` AND both families seen |
-| 6 | `failing` | last 5 runs all ended fail-family AND `runsObserved >= cfg.minRuns` |
+| 6 | `failing` | last up to 5 observed runs all ended fail-family AND `runsObserved >= cfg.minRuns` |
 | 7 | `new-failure` | last run ended fail-family (insufficient data for the above) |
 | 8 | `passing` | everything else (pass-family + skips) |
 
 `flakeScore` 0–100 (only computed when both families have been seen; else 0):
 
 ```
-+ 50 per sameShaFlips                          (cap 50)
++ 50 for confirmed flake evidence             (cap 50)
 + 40 per retryRescue                           (cap 40)
 + min(24, 8 × directionChanges × recencyMultiplier)   (cap applied AFTER the multiplier)
 + 10 if runsObserved >= 10                             (runs, not attempts)

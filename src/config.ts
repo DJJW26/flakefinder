@@ -91,6 +91,7 @@ export class ConfigValidationError extends Error {}
 
 const KNOWN_KEYS: ReadonlySet<string> = new Set([
   'reports',
+  'reportScopes',
   'storeDir',
   'maxRuns',
   'minRuns',
@@ -154,6 +155,20 @@ export function validateConfig(config: FlakefinderConfig): void {
       problems.push(
         `reports: expected array of non-empty glob strings, got ${describe(c.reports)}`,
       );
+  }
+  if (
+    c.reportScopes !== undefined &&
+    (c.reportScopes === null ||
+      typeof c.reportScopes !== 'object' ||
+      Array.isArray(c.reportScopes) ||
+      !Object.entries(c.reportScopes).every(
+        ([glob, scope]) =>
+          glob.trim() !== '' && typeof scope === 'string' && /^[\w.-]+$/.test(scope),
+      ))
+  ) {
+    problems.push(
+      'reportScopes: expected an object mapping globs to stable names (letters, numbers, _, -, .)',
+    );
   }
   if (c.storeDir !== undefined && (typeof c.storeDir !== 'string' || c.storeDir.trim() === '')) {
     problems.push(`storeDir: expected non-empty string, got ${describe(c.storeDir)}`);
