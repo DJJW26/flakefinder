@@ -133832,11 +133832,11 @@ function trailingConsecutiveFails(perRun) {
   }
   return n;
 }
-function recencyMultiplier(lastChangeAt) {
+function recencyMultiplier(lastChangeAt, now) {
   if (lastChangeAt === void 0) return 0.3;
   const ts = Date.parse(lastChangeAt);
   if (Number.isNaN(ts)) return 1;
-  const ageDays = (Date.now() - ts) / 864e5;
+  const ageDays = (now - ts) / 864e5;
   if (ageDays <= 14) return 1;
   if (ageDays <= 30) return 0.6;
   return 0.3;
@@ -133844,7 +133844,7 @@ function recencyMultiplier(lastChangeAt) {
 function flakeScore(opts) {
   let score = opts.confirmed ? 50 : 0;
   score += Math.min(40, opts.retryRescues * 40);
-  score += Math.min(24, opts.directionChanges * 8 * recencyMultiplier(opts.lastChangeAt));
+  score += Math.min(24, opts.directionChanges * 8 * recencyMultiplier(opts.lastChangeAt, opts.now));
   if (opts.runsObserved >= 10) score += 10;
   return Math.min(100, Math.round(score));
 }
@@ -133878,7 +133878,7 @@ function confidenceFor(classification, perRun, executions, cfg) {
   }
 }
 var SLOW_RELATIVE_FLOOR_MS = 100;
-function classifyAll(runs, cfg, warn) {
+function classifyAll(runs, cfg, warn, now = Date.now()) {
   if (runs.length === 0) return [];
   const sorted = groupRuns(runs).flatMap((group) => group.records);
   const runOrder = [];
@@ -133910,7 +133910,8 @@ function classifyAll(runs, cfg, warn) {
       retryRescues,
       directionChanges: dc.changes,
       runsObserved: perRun.length,
-      lastChangeAt: dc.lastChangeAt
+      lastChangeAt: dc.lastChangeAt,
+      now
     }) : 0;
     const { medianMs, p95Ms } = durationStats(collapsed);
     const passes = collapsed.filter((o) => !isFail(o.status)).length;

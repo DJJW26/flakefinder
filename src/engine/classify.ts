@@ -232,11 +232,11 @@ function trailingConsecutiveFails(perRun: Observation[]): number {
 }
 
 /** Keyed on the most recent direction change (flip), not the last failure. */
-function recencyMultiplier(lastChangeAt: string | undefined): number {
+function recencyMultiplier(lastChangeAt: string | undefined, now: number): number {
   if (lastChangeAt === undefined) return 0.3;
   const ts = Date.parse(lastChangeAt);
   if (Number.isNaN(ts)) return 1.0; // unparseable timestamp: don't punish the score
-  const ageDays = (Date.now() - ts) / 86_400_000;
+  const ageDays = (now - ts) / 86_400_000;
   if (ageDays <= 14) return 1.0;
   if (ageDays <= 30) return 0.6;
   return 0.3;
@@ -248,10 +248,11 @@ function flakeScore(opts: {
   directionChanges: number;
   runsObserved: number;
   lastChangeAt: string | undefined;
+  now: number;
 }): number {
   let score = opts.confirmed ? 50 : 0;
   score += Math.min(40, opts.retryRescues * 40);
-  score += Math.min(24, opts.directionChanges * 8 * recencyMultiplier(opts.lastChangeAt));
+  score += Math.min(24, opts.directionChanges * 8 * recencyMultiplier(opts.lastChangeAt, opts.now));
   if (opts.runsObserved >= 10) score += 10;
   return Math.min(100, Math.round(score));
 }
@@ -317,6 +318,7 @@ export function classifyAll(
   runs: RunRecord[],
   cfg: ResolvedConfig,
   warn?: (message: string) => void,
+  now = Date.now(),
 ): TestVerdict[] {
   if (runs.length === 0) return [];
 
@@ -363,6 +365,7 @@ export function classifyAll(
           directionChanges: dc.changes,
           runsObserved: perRun.length,
           lastChangeAt: dc.lastChangeAt,
+          now,
         })
       : 0;
 

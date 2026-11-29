@@ -27,6 +27,20 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+it('can replay recency scoring at a supplied evaluation time', () => {
+  const records = [
+    run('fail', { timestamp: '2026-10-01T00:00:00.000Z' }),
+    run('pass', { timestamp: '2026-10-02T00:00:00.000Z' }),
+    run('fail', { timestamp: '2026-10-03T00:00:00.000Z' }),
+  ];
+  expect(
+    classifyAll(records, cfg, undefined, Date.parse('2026-10-17T00:00:00.000Z'))[0]?.flakeScore,
+  ).toBe(16);
+  expect(
+    classifyAll(records, cfg, undefined, Date.parse('2026-10-18T00:00:00.000Z'))[0]?.flakeScore,
+  ).toBe(10);
+});
+
 let clock = 0;
 function run(
   status: TestStatus,
