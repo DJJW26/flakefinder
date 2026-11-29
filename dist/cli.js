@@ -138,13 +138,6 @@ function breakStaleLock(lockPath, observed) {
     rmSync(claim, { force: true });
   }
 }
-var warningListeners = /* @__PURE__ */ new Set();
-function subscribeStoreWarnings(listener) {
-  warningListeners.add(listener);
-  return () => {
-    warningListeners.delete(listener);
-  };
-}
 function lastRuns(records, maxRuns) {
   if (records.length <= maxRuns) return records;
   const kept = /* @__PURE__ */ new Set();
@@ -171,6 +164,11 @@ function hasValidRunData(record) {
   (record.attempt === void 0 || Number.isInteger(record.attempt)) && isOptionalString(record.commitSha) && isOptionalString(record.branch) && isOptionalString(record.ciRunId) && isOptionalString(record.reportFile) && Array.isArray(record.results) && record.results.every(isTestResult);
 }
 var HistoryStore = class _HistoryStore {
+  constructor(storeDir, onWarning) {
+    this.onWarning = onWarning;
+    this.path = path.join(storeDir, "history.jsonl");
+  }
+  onWarning;
   path;
   warnings = [];
   /** Schema version read from the file header; null for legacy header-less stores. */
@@ -186,9 +184,6 @@ var HistoryStore = class _HistoryStore {
   records = [];
   /** Content of the lock file this instance wrote; release only removes a lock that still matches. */
   lockToken = null;
-  constructor(storeDir) {
-    this.path = path.join(storeDir, "history.jsonl");
-  }
   /**
    * Record a warning on this instance and tell any subscribers. Callers that
    * never see the instance — `run` goes through runLive, which keeps its
@@ -197,7 +192,7 @@ var HistoryStore = class _HistoryStore {
   warn(message, first = false) {
     if (first) this.warnings.unshift(message);
     else this.warnings.push(message);
-    for (const listener of warningListeners) listener(message);
+    this.onWarning?.(message);
   }
   ensureStoreDir() {
     mkdirSync(path.dirname(this.path), { recursive: true });
@@ -454,7 +449,7 @@ var HistoryStore = class _HistoryStore {
       return;
     }
     try {
-      const fresh = new _HistoryStore(path.dirname(this.path));
+      const fresh = new _HistoryStore(path.dirname(this.path), this.onWarning);
       const source = fresh.runs();
       if (fresh.unreadable !== null) {
         if (this.loaded) {
@@ -6186,7 +6181,10 @@ async function runLive(command, cfg, opts) {
     if (runner === "pytest" || runner === "jest" || runner === "mocha") {
       if (entries.length > 0) {
         if (runner !== "pytest") {
-          const runs = new HistoryStore(path10.resolve(cwd, cfg.storeDir)).runs();
+          const runs = new HistoryStore(
+            path10.resolve(cwd, cfg.storeDir),
+            opts.onStoreWarning
+          ).runs();
           const ambiguous = ambiguousQuarantineName(
             entries.map((e) => e.name),
             runs
@@ -6369,7 +6367,7 @@ Runner.prototype.grep = function (pattern, invert) {
     process.off("SIGINT", onInterrupt);
     process.off("SIGTERM", onInterrupt);
   }
-  const store = new HistoryStore(path10.resolve(cwd, cfg.storeDir));
+  const store = new HistoryStore(path10.resolve(cwd, cfg.storeDir), opts.onStoreWarning);
   for (const record of attempts) store.append(record);
   store.prune(cfg.maxRuns);
   const all = classifyAll(store.runs(), cfg, (message) => console.warn(`flakefinder: ${message}`));
@@ -6881,19 +6879,14 @@ async function main(argv) {
       }
       const cfg = resolveCfg(g, overrides);
       const storeWarnings = [];
-      const unsubscribe = subscribeStoreWarnings((w) => storeWarnings.push(w));
       const color = shouldColor(g.color, process.stdout);
-      let result;
-      try {
-        result = await runLive(command, cfg, {
-          retries: retries ?? cfg.liveRetries,
-          cwd: g.cwd,
-          applyQuarantine: opts.quarantine !== false,
-          color
-        });
-      } finally {
-        unsubscribe();
-      }
+      const result = await runLive(command, cfg, {
+        retries: retries ?? cfg.liveRetries,
+        cwd: g.cwd,
+        applyQuarantine: opts.quarantine !== false,
+        color,
+        onStoreWarning: (warning) => storeWarnings.push(warning)
+      });
       const printRunStoreWarnings = () => {
         for (const w of new Set(storeWarnings)) console.warn(`flakefinder: ${w}`);
       };

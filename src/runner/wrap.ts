@@ -517,7 +517,13 @@ function spawnCommand(
 export async function runLive(
   command: string[],
   cfg: ResolvedConfig,
-  opts: { retries: number; cwd: string; applyQuarantine: boolean; color?: boolean },
+  opts: {
+    retries: number;
+    cwd: string;
+    applyQuarantine: boolean;
+    color?: boolean;
+    onStoreWarning?: (message: string) => void;
+  },
 ): Promise<LiveRunResult> {
   const cwd = path.resolve(opts.cwd);
   const runId = randomUUID();
@@ -547,7 +553,10 @@ export async function runLive(
     if (runner === 'pytest' || runner === 'jest' || runner === 'mocha') {
       if (entries.length > 0) {
         if (runner !== 'pytest') {
-          const runs = new HistoryStore(path.resolve(cwd, cfg.storeDir)).runs();
+          const runs = new HistoryStore(
+            path.resolve(cwd, cfg.storeDir),
+            opts.onStoreWarning,
+          ).runs();
           const ambiguous = ambiguousQuarantineName(
             entries.map((e) => e.name),
             runs,
@@ -769,7 +778,7 @@ export async function runLive(
     process.off('SIGTERM', onInterrupt);
   }
 
-  const store = new HistoryStore(path.resolve(cwd, cfg.storeDir));
+  const store = new HistoryStore(path.resolve(cwd, cfg.storeDir), opts.onStoreWarning);
   for (const record of attempts) store.append(record);
   store.prune(cfg.maxRuns);
 

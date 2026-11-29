@@ -132955,7 +132955,6 @@ function breakStaleLock(lockPath, observed) {
     (0, import_node_fs7.rmSync)(claim, { force: true });
   }
 }
-var warningListeners = /* @__PURE__ */ new Set();
 function lastRuns(records, maxRuns) {
   if (records.length <= maxRuns) return records;
   const kept = /* @__PURE__ */ new Set();
@@ -132982,6 +132981,11 @@ function hasValidRunData(record) {
   (record.attempt === void 0 || Number.isInteger(record.attempt)) && isOptionalString(record.commitSha) && isOptionalString(record.branch) && isOptionalString(record.ciRunId) && isOptionalString(record.reportFile) && Array.isArray(record.results) && record.results.every(isTestResult);
 }
 var HistoryStore = class _HistoryStore {
+  constructor(storeDir, onWarning) {
+    this.onWarning = onWarning;
+    this.path = import_node_path5.default.join(storeDir, "history.jsonl");
+  }
+  onWarning;
   path;
   warnings = [];
   /** Schema version read from the file header; null for legacy header-less stores. */
@@ -132997,9 +133001,6 @@ var HistoryStore = class _HistoryStore {
   records = [];
   /** Content of the lock file this instance wrote; release only removes a lock that still matches. */
   lockToken = null;
-  constructor(storeDir) {
-    this.path = import_node_path5.default.join(storeDir, "history.jsonl");
-  }
   /**
    * Record a warning on this instance and tell any subscribers. Callers that
    * never see the instance — `run` goes through runLive, which keeps its
@@ -133008,7 +133009,7 @@ var HistoryStore = class _HistoryStore {
   warn(message, first = false) {
     if (first) this.warnings.unshift(message);
     else this.warnings.push(message);
-    for (const listener of warningListeners) listener(message);
+    this.onWarning?.(message);
   }
   ensureStoreDir() {
     (0, import_node_fs7.mkdirSync)(import_node_path5.default.dirname(this.path), { recursive: true });
@@ -133265,7 +133266,7 @@ var HistoryStore = class _HistoryStore {
       return;
     }
     try {
-      const fresh = new _HistoryStore(import_node_path5.default.dirname(this.path));
+      const fresh = new _HistoryStore(import_node_path5.default.dirname(this.path), this.onWarning);
       const source = fresh.runs();
       if (fresh.unreadable !== null) {
         if (this.loaded) {

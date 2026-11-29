@@ -122,21 +122,6 @@ export function breakStaleLock(lockPath: string, observed: string): boolean {
   }
 }
 
-const warningListeners = new Set<(message: string) => void>();
-
-/**
- * Receive every warning any HistoryStore records from now on (corrupt lines,
- * unreadable store, newer format, busy prune skipped, …). Each warning is
- * delivered once — a prune's fresh re-read is not reported twice. Returns
- * the unsubscribe function.
- */
-export function subscribeStoreWarnings(listener: (message: string) => void): () => void {
-  warningListeners.add(listener);
-  return () => {
-    warningListeners.delete(listener);
-  };
-}
-
 /**
  * The records of the last `maxRuns` distinct runIds, in file order. Counting
  * records instead used to cut a retried run in half (attempt 1 dropped,
@@ -227,7 +212,10 @@ export class HistoryStore {
   /** Content of the lock file this instance wrote; release only removes a lock that still matches. */
   private lockToken: string | null = null;
 
-  constructor(storeDir: string) {
+  constructor(
+    storeDir: string,
+    private readonly onWarning?: (message: string) => void,
+  ) {
     // deliberately does NOT create the directory: read-only commands (report,
     // doctor) must not leave a .flakefinder/ behind when nothing exists. Write
     // paths call ensureStoreDir() instead.
@@ -242,7 +230,7 @@ export class HistoryStore {
   private warn(message: string, first = false): void {
     if (first) this.warnings.unshift(message);
     else this.warnings.push(message);
-    for (const listener of warningListeners) listener(message);
+    this.onWarning?.(message);
   }
 
   private ensureStoreDir(): void {
@@ -534,7 +522,7 @@ export class HistoryStore {
       // fresh read under the lock — the on-disk state may include other
       // processes' appends made after our load. A separate instance parses
       // it with the same (line-indexed, single-copy) loader.
-      const fresh = new HistoryStore(path.dirname(this.path));
+      const fresh = new HistoryStore(path.dirname(this.path), this.onWarning);
       const source = fresh.runs();
       if (fresh.unreadable !== null) {
         if (this.loaded) {

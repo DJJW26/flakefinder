@@ -38,7 +38,7 @@ import { buildPrComment, renderMarkdown } from '../report/markdown.js';
 import { renderTerminal } from '../report/terminal.js';
 import { escapeControlChars } from '../report/text.js';
 import { runLive } from '../runner/wrap.js';
-import { HistoryStore, snapshotPath, subscribeStoreWarnings } from '../store/history-store.js';
+import { HistoryStore, snapshotPath } from '../store/history-store.js';
 import type {
   FlakefinderConfig,
   ResolvedConfig,
@@ -388,19 +388,14 @@ export async function main(argv: string[]): Promise<number> {
         // runLive keeps its HistoryStore private: collect what it warns about
         // (corrupt lines, busy prune skipped, …) and show it after the report
         const storeWarnings: string[] = [];
-        const unsubscribe = subscribeStoreWarnings((w) => storeWarnings.push(w));
         const color = shouldColor(g.color, process.stdout);
-        let result: Awaited<ReturnType<typeof runLive>>;
-        try {
-          result = await runLive(command, cfg, {
-            retries: retries ?? cfg.liveRetries,
-            cwd: g.cwd,
-            applyQuarantine: opts.quarantine !== false,
-            color,
-          });
-        } finally {
-          unsubscribe();
-        }
+        const result = await runLive(command, cfg, {
+          retries: retries ?? cfg.liveRetries,
+          cwd: g.cwd,
+          applyQuarantine: opts.quarantine !== false,
+          color,
+          onStoreWarning: (warning) => storeWarnings.push(warning),
+        });
         const printRunStoreWarnings = (): void => {
           for (const w of new Set(storeWarnings)) console.warn(`flakefinder: ${w}`);
         };
