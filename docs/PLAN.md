@@ -179,8 +179,10 @@ Tags:
 - `slow`: `medianMs > cfg.slowThresholdMs` OR (`p95Ms > cfg.slowMultiplier × suiteMedianMs`
   AND `p95Ms >= 100`, where suiteMedianMs = median of all per-test medians in the same
   suite; the 100 ms floor keeps 1 ms tests in a 0 ms-median suite from being "slow").
-  Durations are per execution; an expanded in-report attempt carries no duration except
-  the final one.
+  Durations are per execution. Normally the final expanded attempt carries the
+  reported duration. If the reporter supplies a separate aggregate status,
+  the last execution matching that status carries the duration. When no
+  execution matches the aggregate status, no duration is attributed.
 - `recently-fixed`: any run in the first half of the test's runs ended fail-family AND the
   last 5 runs all ended pass-family.
 - `long-unseen`: not observed in the last 30 runs (co-occurs with `gone`).
