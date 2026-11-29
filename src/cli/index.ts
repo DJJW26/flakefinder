@@ -14,6 +14,7 @@ import path from 'node:path';
 import { Command } from 'commander';
 import { recordBaseline, resolveBaseline } from '../action/baseline.js';
 import { computeNewFlakes } from '../action/diff.js';
+import { ingestReports, reportDiagnosticMessage } from '../application/ingest-reports.js';
 import {
   CONFIG_FILE_NAME,
   detectRunner,
@@ -25,12 +26,6 @@ import {
 import { runDoctor } from '../doctor.js';
 import { classifyAll } from '../engine/classify.js';
 import { summarizeRuns } from '../engine/runs.js';
-import {
-  detectParser,
-  parseReport,
-  unrecognizedReason,
-  validateReportScopes,
-} from '../parsers/index.js';
 import {
   ambiguousQuarantineName,
   exclusionArgs,
@@ -54,10 +49,8 @@ import type {
 import { FLAKEFINDER_VERSION } from '../types.js';
 import { matchGlobs } from '../util/glob.js';
 import { reconcileReportResults } from '../util/project-results.js';
-import { readTextFile } from '../util/read-text.js';
 import { redact } from '../util/redact.js';
 import { parseStrictInt } from '../util/strict-int.js';
-import { testFileScope } from '../util/test-id.js';
 import { shouldColor } from './color.js';
 import { openInBrowser } from './open.js';
 
@@ -473,7 +466,6 @@ export async function main(argv: string[]): Promise<number> {
         exitCode = 2;
         return;
       }
-      validateReportScopes(targets, g.cwd, cfg.reportScopes);
       let runId: string = randomUUID();
       if (opts.runId != null) {
         if (!RUN_ID_RE.test(opts.runId)) {
@@ -486,41 +478,21 @@ export async function main(argv: string[]): Promise<number> {
         runId = opts.runId;
       }
       const store = storeFor(g, cfg);
-      let total = 0;
-      let used = 0;
-      let warnings = 0;
-      for (const file of targets) {
-        let content: string;
-        try {
-          content = readTextFile(file); // UTF-8 or UTF-16 (PowerShell 5.1 `>`)
-        } catch (err) {
-          console.warn(`flakefinder: cannot read ${file}: ${(err as Error).message}`);
-          warnings++;
-          continue;
-        }
-        const parser = detectParser(content);
-        if (!parser) {
-          console.warn(`flakefinder: ${unrecognizedReason(content)} — skipped ${file}`);
-          warnings++;
-          continue;
-        }
-        const parsed = parseReport(parser, content, file, g.cwd, cfg.reportScopes);
-        warnings += parsed.warnings.length;
-        for (const w of parsed.warnings) console.warn(`flakefinder: ${w}`);
-        const record: RunRecord = {
-          runId,
-          timestamp: new Date().toISOString(),
-          source: opts.source as RunRecord['source'],
-          parsedFrom: parser.name,
-          ...(parser.name === 'junit' ? { reportFile: testFileScope(file, g.cwd) } : {}),
-          attempt,
-          commitSha: gitSha(g.cwd),
-          results: parsed.results,
-        };
-        store.append(record);
-        total += parsed.results.length;
-        used++;
+      const batch = ingestReports(targets, {
+        cwd: g.cwd,
+        reportScopes: cfg.reportScopes,
+        runId,
+        attempt,
+        source: opts.source as RunRecord['source'],
+        commitSha: gitSha(g.cwd),
+      });
+      const diagnostics = batch.diagnostics.filter((diagnostic) => diagnostic.kind !== 'empty');
+      let warnings = diagnostics.length;
+      for (const diagnostic of diagnostics) {
+        console.warn(`flakefinder: ${reportDiagnosticMessage(diagnostic)}`);
       }
+      for (const { record } of batch.reports) store.append(record);
+      const used = batch.reports.length;
       if (used === 0) {
         // nothing was recorded: every file was missing, empty or unparseable —
         // a success exit here would let a broken CI pipeline look healthy
@@ -540,7 +512,7 @@ export async function main(argv: string[]): Promise<number> {
         },
       );
       console.log(
-        `ingested ${total} test result(s) from ${used}/${targets.length} file(s) (${warnings} warning(s)) → ${store.path}`,
+        `ingested ${batch.observations} test result(s) from ${used}/${targets.length} file(s) (${warnings} warning(s)) → ${store.path}`,
       );
     });
 
@@ -780,40 +752,20 @@ export async function main(argv: string[]): Promise<number> {
       }
       const store = storeFor(g, cfg);
       const runId = randomUUID();
-      validateReportScopes(targets, g.cwd, cfg.reportScopes);
-      const commitSha = ciCommitSha(g.cwd);
-      let ingestedFiles = 0;
-      for (const file of targets) {
-        let content: string;
-        try {
-          content = readTextFile(file); // UTF-8 or UTF-16 (PowerShell 5.1 `>`)
-        } catch (err) {
-          console.warn(`flakefinder: cannot read ${file}: ${(err as Error).message}`);
-          continue;
-        }
-        const parser = detectParser(content);
-        if (!parser) {
-          console.warn(`flakefinder: ${unrecognizedReason(content)} — skipped ${file}`);
-          continue;
-        }
-        const parsed = parseReport(parser, content, file, g.cwd, cfg.reportScopes);
-        for (const w of parsed.warnings) console.warn(`flakefinder: ${w}`);
-        if (parsed.results.length === 0) {
-          console.warn(`flakefinder: ${parser.name}: no test results in ${file}`);
-          continue;
-        }
-        store.append({
-          runId,
-          timestamp: new Date().toISOString(),
-          source: 'action',
-          parsedFrom: parser.name,
-          ...(parser.name === 'junit' ? { reportFile: testFileScope(file, g.cwd) } : {}),
-          attempt: 1,
-          commitSha,
-          results: parsed.results,
-        });
-        ingestedFiles++;
+      const batch = ingestReports(targets, {
+        cwd: g.cwd,
+        reportScopes: cfg.reportScopes,
+        runId,
+        attempt: 1,
+        source: 'action',
+        commitSha: ciCommitSha(g.cwd),
+      });
+      for (const diagnostic of batch.diagnostics) {
+        console.warn(`flakefinder: ${reportDiagnosticMessage(diagnostic)}`);
       }
+      const usable = batch.reports.filter(({ record }) => record.results.length > 0);
+      for (const { record } of usable) store.append(record);
+      const ingestedFiles = usable.length;
       if (opts.failOnNewFlakes && ingestedFiles === 0) {
         console.error('flakefinder ci: no usable report data for the new-flakes gate');
         exitCode = 2;

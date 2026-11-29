@@ -11,9 +11,9 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { ingestReports, reportDiagnosticMessage } from '../application/ingest-reports.js';
 import { detectRunner } from '../config.js';
 import { classifyAll } from '../engine/classify.js';
-import { detectParser, parseReport, unrecognizedReason } from '../parsers/index.js';
 import {
   ambiguousQuarantineName,
   deselectedNodeIds,
@@ -34,7 +34,6 @@ import type {
 import { matchGlobs } from '../util/glob.js';
 import { reconcileReportResults } from '../util/project-results.js';
 import { readTextFile } from '../util/read-text.js';
-import { testFileScope } from '../util/test-id.js';
 import { failedNamesOf, failedOnlyArgs } from './adapters.js';
 import { detectCodeState } from './git-state.js';
 
@@ -718,6 +717,7 @@ export async function runLive(
       exitCodes.push(code);
 
       const after = snapshotReports(cwd, cfg, snapshot);
+      const changedFiles: string[] = [];
       for (const [file, stamp] of after) {
         // Every attempt ingests exactly the files it WROTE — new, or
         // mtime/size/content changed since the previous snapshot (taken
@@ -736,30 +736,23 @@ export async function runLive(
         ) {
           continue;
         }
-        let content: string;
-        try {
-          content = readTextFile(file);
-        } catch (err) {
-          console.warn(`flakefinder: cannot read report ${file}: ${(err as Error).message}`);
-          continue;
+        changedFiles.push(file);
+      }
+      const batch = ingestReports(changedFiles, {
+        cwd,
+        reportScopes: cfg.reportScopes,
+        runId,
+        attempt,
+        source: 'live',
+        commitSha,
+      });
+      for (const diagnostic of batch.diagnostics) {
+        if (diagnostic.kind !== 'empty') {
+          console.warn(`flakefinder: ${reportDiagnosticMessage(diagnostic, true)}`);
         }
-        const parser = detectParser(content);
-        if (!parser) {
-          console.warn(`flakefinder: ${unrecognizedReason(content)} — skipped ${file}`);
-          continue;
-        }
-        const { results, warnings } = parseReport(parser, content, file, cwd, cfg.reportScopes);
-        for (const w of warnings) console.warn(`flakefinder: ${parser.name}: ${w}`);
-        attempts.push({
-          runId,
-          timestamp: new Date().toISOString(),
-          source: 'live',
-          parsedFrom: parser.name,
-          ...(parser.name === 'junit' ? { reportFile: testFileScope(file, cwd) } : {}),
-          attempt,
-          commitSha,
-          results,
-        });
+      }
+      for (const { file, record } of batch.reports) {
+        attempts.push(record);
         usedReportFiles.add(file);
       }
       snapshot = after;

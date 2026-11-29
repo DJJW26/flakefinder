@@ -133572,6 +133572,114 @@ async function saveHistory(api, log3, storeDir, saveKey) {
 // src/action/ingest.ts
 var import_node_crypto9 = require("crypto");
 
+// src/util/read-text.ts
+var import_node_fs11 = require("fs");
+var import_node_zlib2 = require("zlib");
+function decodeText(buf) {
+  if (buf.length >= 2 && buf[0] === 31 && buf[1] === 139) {
+    try {
+      return decodeText((0, import_node_zlib2.gunzipSync)(buf, { maxOutputLength: 512 * 1024 * 1024 }));
+    } catch {
+    }
+  }
+  if (buf.length >= 3 && buf[0] === 239 && buf[1] === 187 && buf[2] === 191) {
+    return buf.subarray(3).toString("utf8");
+  }
+  if (buf.length >= 2 && buf[0] === 255 && buf[1] === 254) {
+    return buf.subarray(2).toString("utf16le");
+  }
+  if (buf.length >= 2 && buf[0] === 254 && buf[1] === 255) {
+    return swap16(buf.subarray(2)).toString("utf16le");
+  }
+  const probe = Math.min(buf.length, 512) & ~1;
+  if (probe >= 4) {
+    let evenNul = 0;
+    let oddNul = 0;
+    for (let i = 0; i < probe; i += 2) {
+      if (buf[i] === 0) evenNul++;
+      if (buf[i + 1] === 0) oddNul++;
+    }
+    const pairs = probe / 2;
+    if (oddNul > pairs * 0.4 && evenNul === 0) return buf.toString("utf16le");
+    if (evenNul > pairs * 0.4 && oddNul === 0) return swap16(buf).toString("utf16le");
+  }
+  return buf.toString("utf8");
+}
+function swap16(buf) {
+  const out = Buffer.from(buf.subarray(0, buf.length & ~1));
+  out.swap16();
+  return out;
+}
+function readTextFile(file) {
+  return decodeText((0, import_node_fs11.readFileSync)(file));
+}
+
+// src/application/ingest-reports.ts
+function reportDiagnosticMessage(diagnostic, live = false) {
+  switch (diagnostic.kind) {
+    case "read":
+      return `cannot read ${live ? "report " : ""}${diagnostic.file}: ${diagnostic.message}`;
+    case "unrecognized":
+      return `${diagnostic.message} \u2014 skipped ${diagnostic.file}`;
+    case "parser":
+      return live ? `${diagnostic.parser}: ${diagnostic.message}` : diagnostic.message;
+    case "parse-failed":
+      return `${diagnostic.parser}: failed to parse ${diagnostic.file} \u2014 skipped (${diagnostic.message})`;
+    case "empty":
+      return `${diagnostic.parser}: no test results in ${diagnostic.file}`;
+  }
+}
+function ingestReports(files, { cwd, reportScopes, ...context5 }) {
+  validateReportScopes(files, cwd, reportScopes);
+  const reports = [];
+  const diagnostics = [];
+  let observations = 0;
+  for (const file of files) {
+    let content;
+    try {
+      content = readTextFile(file);
+    } catch (err) {
+      diagnostics.push({ kind: "read", file, message: err.message });
+      continue;
+    }
+    const parser = detectParser(content);
+    if (!parser) {
+      diagnostics.push({ kind: "unrecognized", file, message: unrecognizedReason(content) });
+      continue;
+    }
+    let parsed;
+    try {
+      parsed = parseReport(parser, content, file, cwd, reportScopes);
+    } catch (err) {
+      diagnostics.push({
+        kind: "parse-failed",
+        file,
+        parser: parser.name,
+        message: err.message
+      });
+      continue;
+    }
+    for (const message of parsed.warnings) {
+      diagnostics.push({ kind: "parser", file, parser: parser.name, message });
+    }
+    if (parsed.results.length === 0) {
+      diagnostics.push({ kind: "empty", file, parser: parser.name });
+    }
+    observations += parsed.results.length;
+    reports.push({
+      file,
+      record: {
+        ...context5,
+        timestamp: (/* @__PURE__ */ new Date()).toISOString(),
+        parsedFrom: parser.name,
+        ...parser.name === "junit" ? { reportFile: testFileScope(file, cwd) } : {},
+        results: parsed.results
+      }
+    });
+  }
+  return { reports, diagnostics, observations };
+}
+
 // src/engine/stats.ts
 function median(values) {
   if (values.length === 0) return null;
@@ -133853,93 +133961,23 @@ function classifyAll(runs, cfg, warn) {
   return verdicts;
 }
 
-// src/util/read-text.ts
-var import_node_fs11 = require("fs");
-var import_node_zlib2 = require("zlib");
-function decodeText(buf) {
-  if (buf.length >= 2 && buf[0] === 31 && buf[1] === 139) {
-    try {
-      return decodeText((0, import_node_zlib2.gunzipSync)(buf, { maxOutputLength: 512 * 1024 * 1024 }));
-    } catch {
-    }
-  }
-  if (buf.length >= 3 && buf[0] === 239 && buf[1] === 187 && buf[2] === 191) {
-    return buf.subarray(3).toString("utf8");
-  }
-  if (buf.length >= 2 && buf[0] === 255 && buf[1] === 254) {
-    return buf.subarray(2).toString("utf16le");
-  }
-  if (buf.length >= 2 && buf[0] === 254 && buf[1] === 255) {
-    return swap16(buf.subarray(2)).toString("utf16le");
-  }
-  const probe = Math.min(buf.length, 512) & ~1;
-  if (probe >= 4) {
-    let evenNul = 0;
-    let oddNul = 0;
-    for (let i = 0; i < probe; i += 2) {
-      if (buf[i] === 0) evenNul++;
-      if (buf[i + 1] === 0) oddNul++;
-    }
-    const pairs = probe / 2;
-    if (oddNul > pairs * 0.4 && evenNul === 0) return buf.toString("utf16le");
-    if (evenNul > pairs * 0.4 && oddNul === 0) return swap16(buf).toString("utf16le");
-  }
-  return buf.toString("utf8");
-}
-function swap16(buf) {
-  const out = Buffer.from(buf.subarray(0, buf.length & ~1));
-  out.swap16();
-  return out;
-}
-function readTextFile(file) {
-  return decodeText((0, import_node_fs11.readFileSync)(file));
-}
-
 // src/action/ingest.ts
-function ingestReports(files, cfg, storeDir, ctx) {
+function ingestReports2(files, cfg, storeDir, ctx) {
   const store = new HistoryStore(storeDir);
-  const warnings = [];
+  const batch = ingestReports(files, {
+    cwd: ctx.cwd ?? process.cwd(),
+    reportScopes: cfg.reportScopes,
+    runId: (0, import_node_crypto9.randomUUID)(),
+    attempt: 1,
+    source: "action",
+    commitSha: ctx.commitSha,
+    branch: ctx.branch,
+    ciRunId: ctx.ciRunId
+  });
+  const warnings = batch.diagnostics.map((diagnostic) => reportDiagnosticMessage(diagnostic));
   const ingestedFiles = [];
-  const runId = (0, import_node_crypto9.randomUUID)();
-  for (const file of files) {
-    let content;
-    try {
-      content = readTextFile(file);
-    } catch (err) {
-      warnings.push(`cannot read ${file}: ${err.message}`);
-      continue;
-    }
-    const parser = detectParser(content);
-    if (!parser) {
-      warnings.push(`${unrecognizedReason(content)} \u2014 skipped ${file}`);
-      continue;
-    }
-    let parsed;
-    try {
-      parsed = parseReport(parser, content, file, ctx.cwd ?? process.cwd(), cfg.reportScopes);
-    } catch (err) {
-      warnings.push(
-        `${parser.name}: failed to parse ${file} \u2014 skipped (${err.message})`
-      );
-      continue;
-    }
-    warnings.push(...parsed.warnings);
-    if (parsed.results.length === 0) {
-      warnings.push(`${parser.name}: no test results in ${file}`);
-      continue;
-    }
-    const record = {
-      runId,
-      timestamp: (/* @__PURE__ */ new Date()).toISOString(),
-      source: "action",
-      parsedFrom: parser.name,
-      ...parser.name === "junit" ? { reportFile: testFileScope(file, ctx.cwd ?? process.cwd()) } : {},
-      attempt: 1,
-      commitSha: ctx.commitSha,
-      branch: ctx.branch,
-      ciRunId: ctx.ciRunId,
-      results: parsed.results
-    };
+  for (const { file, record } of batch.reports) {
+    if (record.results.length === 0) continue;
     store.append(record);
     ingestedFiles.push(file);
   }
@@ -134127,7 +134165,7 @@ async function runAction(deps) {
     core.info("re-run detected: comparing against the baseline of this run\u2019s first attempt");
   }
   const previous = baseline.previous;
-  const outcome = ingestReports(files, cfg, storeDir, {
+  const outcome = ingestReports2(files, cfg, storeDir, {
     cwd,
     commitSha: gh.sha,
     branch: gh.ref.replace("refs/heads/", ""),

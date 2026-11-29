@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto';
+import {
+  ingestReports as readReports,
+  reportDiagnosticMessage,
+} from '../application/ingest-reports.js';
 import { classifyAll } from '../engine/classify.js';
-import { detectParser, parseReport, unrecognizedReason } from '../parsers/index.js';
 import { HistoryStore } from '../store/history-store.js';
-import type { ResolvedConfig, RunRecord, TestVerdict } from '../types.js';
-import { readTextFile } from '../util/read-text.js';
-import { testFileScope } from '../util/test-id.js';
+import type { ResolvedConfig, TestVerdict } from '../types.js';
 
 export interface IngestContext {
   cwd?: string;
@@ -32,52 +33,20 @@ export function ingestReports(
   ctx: IngestContext,
 ): IngestOutcome {
   const store = new HistoryStore(storeDir);
-  const warnings: string[] = [];
+  const batch = readReports(files, {
+    cwd: ctx.cwd ?? process.cwd(),
+    reportScopes: cfg.reportScopes,
+    runId: randomUUID(),
+    attempt: 1,
+    source: 'action',
+    commitSha: ctx.commitSha,
+    branch: ctx.branch,
+    ciRunId: ctx.ciRunId,
+  });
+  const warnings = batch.diagnostics.map((diagnostic) => reportDiagnosticMessage(diagnostic));
   const ingestedFiles: string[] = [];
-  const runId = randomUUID();
-
-  for (const file of files) {
-    let content: string;
-    try {
-      content = readTextFile(file);
-    } catch (err) {
-      warnings.push(`cannot read ${file}: ${(err as Error).message}`);
-      continue;
-    }
-    const parser = detectParser(content);
-    if (!parser) {
-      warnings.push(`${unrecognizedReason(content)} — skipped ${file}`);
-      continue;
-    }
-    let parsed: ReturnType<typeof parser.parse>;
-    try {
-      parsed = parseReport(parser, content, file, ctx.cwd ?? process.cwd(), cfg.reportScopes);
-    } catch (err) {
-      // one malformed report must not abort the whole action
-      warnings.push(
-        `${parser.name}: failed to parse ${file} — skipped (${(err as Error).message})`,
-      );
-      continue;
-    }
-    warnings.push(...parsed.warnings);
-    if (parsed.results.length === 0) {
-      warnings.push(`${parser.name}: no test results in ${file}`);
-      continue;
-    }
-    const record: RunRecord = {
-      runId,
-      timestamp: new Date().toISOString(),
-      source: 'action',
-      parsedFrom: parser.name,
-      ...(parser.name === 'junit'
-        ? { reportFile: testFileScope(file, ctx.cwd ?? process.cwd()) }
-        : {}),
-      attempt: 1,
-      commitSha: ctx.commitSha,
-      branch: ctx.branch,
-      ciRunId: ctx.ciRunId,
-      results: parsed.results,
-    };
+  for (const { file, record } of batch.reports) {
+    if (record.results.length === 0) continue;
     store.append(record);
     ingestedFiles.push(file);
   }
