@@ -6163,8 +6163,17 @@ function spawnCommand(command, cwd, timeoutSeconds, currentChild, env = process.
 async function runLive(command, cfg, opts) {
   const cwd = path10.resolve(opts.cwd);
   const runId = randomUUID();
+  const storeDir = path10.resolve(cwd, cfg.storeDir);
   const { commitSha, dirtyFiles } = detectCodeState(cwd, [
-    cfg.storeDir,
+    ...[
+      "history.jsonl",
+      "history.jsonl.lock",
+      "history.jsonl.tmp",
+      "verdicts-snapshot.json",
+      "action-baseline.json",
+      "action-streams",
+      "ci-baselines"
+    ].map((name) => path10.join(storeDir, name)),
     cfg.quarantineFile,
     "flakefinder.config.json",
     ...matchGlobs(cwd, cfg.reports)
@@ -6185,10 +6194,7 @@ async function runLive(command, cfg, opts) {
     if (runner === "pytest" || runner === "jest" || runner === "mocha") {
       if (entries.length > 0) {
         if (runner !== "pytest") {
-          const runs = new HistoryStore(
-            path10.resolve(cwd, cfg.storeDir),
-            opts.onStoreWarning
-          ).runs();
+          const runs = new HistoryStore(storeDir, opts.onStoreWarning).runs();
           const ambiguous = ambiguousQuarantineName(
             entries.map((e) => e.name),
             runs
@@ -6371,7 +6377,7 @@ Runner.prototype.grep = function (pattern, invert) {
     process.off("SIGINT", onInterrupt);
     process.off("SIGTERM", onInterrupt);
   }
-  const store = new HistoryStore(path10.resolve(cwd, cfg.storeDir), opts.onStoreWarning);
+  const store = new HistoryStore(storeDir, opts.onStoreWarning);
   for (const record of attempts) store.append(record);
   store.prune(cfg.maxRuns);
   const all = classifyAll(store.runs(), cfg, (message) => console.warn(`flakefinder: ${message}`));

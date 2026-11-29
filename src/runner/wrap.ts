@@ -517,11 +517,20 @@ export async function runLive(
 ): Promise<LiveRunResult> {
   const cwd = path.resolve(opts.cwd);
   const runId = randomUUID();
+  const storeDir = path.resolve(cwd, cfg.storeDir);
 
   // a dirty tree is NOT HEAD: uncommitted edits (say, a local fix) get their
   // own code state, so they never look like a same-SHA flip (PLAN §5)
   const { commitSha, dirtyFiles } = detectCodeState(cwd, [
-    cfg.storeDir,
+    ...[
+      'history.jsonl',
+      'history.jsonl.lock',
+      'history.jsonl.tmp',
+      'verdicts-snapshot.json',
+      'action-baseline.json',
+      'action-streams',
+      'ci-baselines',
+    ].map((name) => path.join(storeDir, name)),
     cfg.quarantineFile,
     'flakefinder.config.json',
     ...matchGlobs(cwd, cfg.reports),
@@ -543,10 +552,7 @@ export async function runLive(
     if (runner === 'pytest' || runner === 'jest' || runner === 'mocha') {
       if (entries.length > 0) {
         if (runner !== 'pytest') {
-          const runs = new HistoryStore(
-            path.resolve(cwd, cfg.storeDir),
-            opts.onStoreWarning,
-          ).runs();
+          const runs = new HistoryStore(storeDir, opts.onStoreWarning).runs();
           const ambiguous = ambiguousQuarantineName(
             entries.map((e) => e.name),
             runs,
@@ -768,7 +774,7 @@ export async function runLive(
     process.off('SIGTERM', onInterrupt);
   }
 
-  const store = new HistoryStore(path.resolve(cwd, cfg.storeDir), opts.onStoreWarning);
+  const store = new HistoryStore(storeDir, opts.onStoreWarning);
   for (const record of attempts) store.append(record);
   store.prune(cfg.maxRuns);
 

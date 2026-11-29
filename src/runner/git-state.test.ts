@@ -95,6 +95,24 @@ describe.skipIf(!hasGit)('detectCodeState (QA RUN-11)', () => {
     expect(detectCodeState(app, exclude).dirtyFiles).toEqual(['README']);
   });
 
+  it('runLive ignores owned history but detects source edits with a root-level store', async () => {
+    const report = '<testsuite name="suite"><testcase name="test"/></testsuite>';
+    const script = `require('node:fs').writeFileSync('junit.xml', ${JSON.stringify(report)});`;
+    const cwd = repo({ 'run.cjs': script, 'src.js': 'a', 'history.jsonl': '{"version":1}\n' });
+    const cfg = resolveConfig({ storeDir: '.', reports: ['junit.xml'] });
+    const opts = { cwd, retries: 0, applyQuarantine: false };
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const head = git(cwd, 'rev-parse', 'HEAD').trim();
+
+    writeFileSync(path.join(cwd, 'history.jsonl'), '{"version":1}\n\n');
+    const clean = await runLive(['node', 'run.cjs'], cfg, opts);
+    expect(clean.attempts[0]?.commitSha).toBe(head);
+
+    writeFileSync(path.join(cwd, 'src.js'), 'b');
+    const dirty = await runLive(['node', 'run.cjs'], cfg, opts);
+    expect(dirty.attempts[0]?.commitSha).toMatch(new RegExp(`^${head}-dirty-[0-9a-f]{12}$`));
+  });
+
   it('runLive: a failure at HEAD then an uncommitted fix is NOT flaky-confirmed', async () => {
     const script = `
 const fs = require('fs');

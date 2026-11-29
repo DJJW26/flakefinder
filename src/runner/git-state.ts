@@ -57,7 +57,7 @@ export function parsePorcelainZ(out: string): string[] {
 /**
  * The code state a live run executes (PLAN §5 "Dirty working trees"). A clean
  * tree is HEAD's sha. Uncommitted changes to tracked files — ignoring
- * flakefinder's own files (`exclude`: store dir, quarantine file, config,
+ * flakefinder's own files (`exclude`: history files, quarantine file, config,
  * report files) — make it `<sha>-dirty-<hash>`, where the hash covers the
  * changed paths and their current contents: a local, uncommitted fix is a
  * different code state from HEAD (a direction change, not a same-SHA flip),
