@@ -37,7 +37,7 @@ import { trxParser } from './trx.js';
 /** The parser with BOM stripping in front of sniff and parse. */
 function bomTolerant(parser: ReportParser): ReportParser {
   return {
-    name: parser.name,
+    ...parser,
     sniff: (content) => parser.sniff(stripBom(content)),
     parse: (content, sourcePath, cwd) => parser.parse(stripBom(content), sourcePath, cwd),
   };
@@ -110,7 +110,7 @@ export function parseReport(
         .slice(0, 16);
     }
   }
-  if (!['junit', 'jest', 'mocha'].includes(parser.name)) return parsed;
+  if (!parser.reconcileFilelessRows) return parsed;
 
   // Conflicting no-file rows in one report cannot prove a retry or a pass.
   // Retain the strongest result and explain what data is missing.

@@ -160,6 +160,10 @@ export type ResolvedConfig = Required<Omit<FlakefinderConfig, 'reportScopes'>> &
 /** A report-format parser. `sniff` must be cheap and side-effect free. */
 export interface ReportParser {
   name: string;
+  /** Rows with identical suite and title can refer to different tests. */
+  reconcileFilelessRows?: true;
+  /** Keep the source report path for cross-report reconciliation. */
+  recordSourceFile?: true;
   sniff(content: string): boolean;
   parse(
     content: string,

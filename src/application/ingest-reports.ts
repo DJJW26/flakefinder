@@ -80,7 +80,7 @@ export function ingestReports(files: string[], { cwd, reportScopes, ...context }
         ...context,
         timestamp: new Date().toISOString(),
         parsedFrom: parser.name,
-        ...(parser.name === 'junit' ? { reportFile: testFileScope(file, cwd) } : {}),
+        ...(parser.recordSourceFile ? { reportFile: testFileScope(file, cwd) } : {}),
         results: parsed.results,
       },
     });

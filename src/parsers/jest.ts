@@ -71,6 +71,7 @@ function statusOf(status: unknown, failureMessages: unknown[]): TestStatus | nul
 
 export const jestParser: ReportParser = {
   name: 'jest',
+  reconcileFilelessRows: true,
 
   sniff(content: string): boolean {
     const parsed = parseJson(content);

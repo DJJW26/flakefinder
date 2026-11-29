@@ -350,6 +350,8 @@ function walk(el: unknown, inheritedSuite: string, ctx: Ctx, inheritedFile?: str
 
 export const junitParser: ReportParser = {
   name: 'junit',
+  reconcileFilelessRows: true,
+  recordSourceFile: true,
 
   sniff(content: string): boolean {
     const trimmed = stripBom(content).trimStart();
