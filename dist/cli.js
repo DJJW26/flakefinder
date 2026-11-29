@@ -8,7 +8,7 @@ import {
   mkdirSync as mkdirSync3,
   readdirSync as readdirSync2,
   readFileSync as readFileSync8,
-  realpathSync as realpathSync2,
+  realpathSync as realpathSync3,
   rmSync as rmSync4,
   statSync as statSync7,
   writeFileSync as writeFileSync5
@@ -1891,16 +1891,25 @@ import path8 from "path";
 
 // src/util/test-id.ts
 import { createHash as createHash3 } from "crypto";
+import { realpathSync } from "fs";
 import path7 from "path";
 function testFileScope(file, cwd) {
   const normalized = file.replace(/\\/g, "/");
   const windows = /^(?:[a-z]:\/|\/\/)/i.test(normalized);
   const paths = windows ? path7.win32 : path7.posix;
   const root = cwd?.replace(/\\/g, "/");
+  const withinWorkspace = (relative) => relative !== "" && relative !== ".." && !relative.startsWith("../") && !paths.isAbsolute(relative);
   if (root && windows === /^(?:[a-z]:\/|\/\/)/i.test(root) && paths.isAbsolute(normalized)) {
     const relative = paths.relative(root, normalized).replace(/\\/g, "/");
-    if (relative && relative !== ".." && !relative.startsWith("../") && !paths.isAbsolute(relative)) {
-      return relative;
+    if (withinWorkspace(relative)) return relative;
+    if (paths === path7) {
+      try {
+        const parent = realpathSync.native(paths.dirname(normalized));
+        const physical = paths.join(parent, paths.basename(normalized));
+        const scoped = paths.relative(realpathSync.native(root), physical).replace(/\\/g, "/");
+        if (withinWorkspace(scoped)) return scoped;
+      } catch {
+      }
     }
   }
   return paths.normalize(normalized).replace(/\\/g, "/");
@@ -5713,7 +5722,7 @@ function readTextFile(file) {
 // src/runner/git-state.ts
 import { spawnSync as spawnSync2 } from "child_process";
 import { createHash as createHash5 } from "crypto";
-import { readFileSync as readFileSync6, realpathSync, statSync as statSync5 } from "fs";
+import { readFileSync as readFileSync6, realpathSync as realpathSync2, statSync as statSync5 } from "fs";
 import path9 from "path";
 var MAX_HASHED_BYTES = 8 * 1024 * 1024;
 var GIT_TIMEOUT_MS = 15e3;
@@ -5728,7 +5737,7 @@ function git(cwd, args) {
 }
 function real(p) {
   try {
-    return realpathSync.native(p);
+    return realpathSync2.native(p);
   } catch {
     const parent = path9.dirname(p);
     return parent === p ? p : path9.join(real(parent), path9.basename(p));
@@ -6825,7 +6834,7 @@ async function main(argv) {
       const resolved = path11.resolve(g.cwd, file);
       let identity = resolved;
       try {
-        identity = realpathSync2.native(resolved);
+        identity = realpathSync3.native(resolved);
       } catch {
       }
       if (seen.has(identity)) continue;

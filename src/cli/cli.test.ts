@@ -123,8 +123,10 @@ describe('ingest dedupes explicitly-passed files (QA A6)', () => {
   });
 });
 
-it('keeps same-title tests from separate files distinct on the same commit', () => {
+it.each([false, true])('keeps same-title tests distinct (directory alias: %s)', (useAlias) => {
   const d = tmp();
+  const reportRoot = useAlias ? path.join(tmp(), 'workspace') : d;
+  if (useAlias) symlinkSync(d, reportRoot, 'junction');
   writeFileSync(path.join(d, 'flakefinder.config.json'), '{"reports":["r.json"],"runner":"jest"}');
   for (const [file, status] of [
     ['left.test.js', 'failed'],
@@ -135,7 +137,7 @@ it('keeps same-title tests from separate files distinct on the same commit', () 
       JSON.stringify({
         testResults: [
           {
-            name: path.join(d, file),
+            name: path.join(reportRoot, file),
             assertionResults: [{ ancestorTitles: ['suite'], title: 'shared title', status }],
           },
         ],

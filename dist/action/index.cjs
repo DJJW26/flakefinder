@@ -128911,7 +128911,7 @@ function saveCacheV2(paths_1, key_1, options_1) {
 init_core();
 
 // src/action/main.ts
-var import_node_fs12 = require("fs");
+var import_node_fs13 = require("fs");
 var import_node_path9 = __toESM(require("path"), 1);
 
 // src/config.ts
@@ -132005,16 +132005,25 @@ function matchesReportGlob(relativePath, pattern) {
 
 // src/util/test-id.ts
 var import_node_crypto7 = require("crypto");
+var import_node_fs10 = require("fs");
 var import_node_path6 = __toESM(require("path"), 1);
 function testFileScope(file, cwd) {
   const normalized = file.replace(/\\/g, "/");
   const windows = /^(?:[a-z]:\/|\/\/)/i.test(normalized);
   const paths = windows ? import_node_path6.default.win32 : import_node_path6.default.posix;
   const root = cwd?.replace(/\\/g, "/");
+  const withinWorkspace = (relative3) => relative3 !== "" && relative3 !== ".." && !relative3.startsWith("../") && !paths.isAbsolute(relative3);
   if (root && windows === /^(?:[a-z]:\/|\/\/)/i.test(root) && paths.isAbsolute(normalized)) {
     const relative3 = paths.relative(root, normalized).replace(/\\/g, "/");
-    if (relative3 && relative3 !== ".." && !relative3.startsWith("../") && !paths.isAbsolute(relative3)) {
-      return relative3;
+    if (withinWorkspace(relative3)) return relative3;
+    if (paths === import_node_path6.default) {
+      try {
+        const parent2 = import_node_fs10.realpathSync.native(paths.dirname(normalized));
+        const physical = paths.join(parent2, paths.basename(normalized));
+        const scoped = paths.relative(import_node_fs10.realpathSync.native(root), physical).replace(/\\/g, "/");
+        if (withinWorkspace(scoped)) return scoped;
+      } catch {
+      }
     }
   }
   return paths.normalize(normalized).replace(/\\/g, "/");
@@ -133810,7 +133819,7 @@ function unrecognizedReason(content) {
 }
 
 // src/util/read-text.ts
-var import_node_fs10 = require("fs");
+var import_node_fs11 = require("fs");
 var import_node_zlib2 = require("zlib");
 function decodeText(buf) {
   if (buf.length >= 2 && buf[0] === 31 && buf[1] === 139) {
@@ -133848,7 +133857,7 @@ function swap16(buf) {
   return out;
 }
 function readTextFile(file) {
-  return decodeText((0, import_node_fs10.readFileSync)(file));
+  return decodeText((0, import_node_fs11.readFileSync)(file));
 }
 
 // src/action/ingest.ts
@@ -133905,7 +133914,7 @@ function ingestReports(files, cfg, storeDir, ctx) {
 }
 
 // src/action/inputs.ts
-var import_node_fs11 = require("fs");
+var import_node_fs12 = require("fs");
 var import_node_path8 = __toESM(require("path"), 1);
 var InputError = class extends Error {
 };
@@ -133927,7 +133936,7 @@ function readInputs(get, baseDir) {
   const wd = raw("working-directory", ".");
   const cwd = import_node_path8.default.resolve(baseDir, wd);
   try {
-    if (!(0, import_node_fs11.statSync)(cwd).isDirectory()) problems.push(`working-directory: not a directory: ${wd}`);
+    if (!(0, import_node_fs12.statSync)(cwd).isDirectory()) problems.push(`working-directory: not a directory: ${wd}`);
   } catch {
     problems.push(`working-directory: does not exist: ${wd}`);
   }
@@ -134089,8 +134098,8 @@ async function runAction(deps) {
   }
   const verdicts = outcome.verdicts;
   const newFlakes = computeNewFlakes(verdicts, previous);
-  (0, import_node_fs12.mkdirSync)(storeDir, { recursive: true });
-  (0, import_node_fs12.writeFileSync)(snapshotPath(storeDir), JSON.stringify(verdicts), "utf8");
+  (0, import_node_fs13.mkdirSync)(storeDir, { recursive: true });
+  (0, import_node_fs13.writeFileSync)(snapshotPath(storeDir), JSON.stringify(verdicts), "utf8");
   recordBaseline(storeDir, gh.runId, previous);
   if (useCache) await saveHistory(deps.cache, core, storeDir, saveKey);
   const flakyCount = verdicts.filter((v) => v.classification.startsWith("flaky-")).length;
@@ -134102,7 +134111,7 @@ async function runAction(deps) {
   core.setOutput("failing-count", failingCount);
   const reportSuffix = hasHistoryKey ? `-${leg}` : "";
   const reportJsonPath = import_node_path9.default.resolve(cwd, `flakefinder-report${reportSuffix}.json`);
-  (0, import_node_fs12.writeFileSync)(reportJsonPath, renderJson(verdicts, cfg), "utf8");
+  (0, import_node_fs13.writeFileSync)(reportJsonPath, renderJson(verdicts, cfg), "utf8");
   core.setOutput("report-json", reportJsonPath);
   await core.writeSummary(jobSummaryHtml(verdicts, newFlakes.length, failingCount));
   let dashboardArtifact;
@@ -134122,7 +134131,7 @@ async function runAction(deps) {
         runs
       });
       const htmlPath = import_node_path9.default.resolve(cwd, `flakefinder-dashboard${reportSuffix}.html`);
-      (0, import_node_fs12.writeFileSync)(htmlPath, html, "utf8");
+      (0, import_node_fs13.writeFileSync)(htmlPath, html, "utf8");
       const artifactName = `flakefinder-dashboard-${leg}-${gh.runAttempt}`;
       await deps.uploadArtifact(artifactName, [htmlPath], cwd);
       dashboardArtifact = artifactName;

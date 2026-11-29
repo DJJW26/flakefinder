@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { realpathSync } from 'node:fs';
 import path from 'node:path';
 
 /** Use workspace-relative paths when the report identifies a file in the workspace. */
@@ -7,15 +8,26 @@ export function testFileScope(file: string, cwd?: string): string {
   const windows = /^(?:[a-z]:\/|\/\/)/i.test(normalized);
   const paths = windows ? path.win32 : path.posix;
   const root = cwd?.replace(/\\/g, '/');
+  const withinWorkspace = (relative: string): boolean =>
+    relative !== '' &&
+    relative !== '..' &&
+    !relative.startsWith('../') &&
+    !paths.isAbsolute(relative);
   if (root && windows === /^(?:[a-z]:\/|\/\/)/i.test(root) && paths.isAbsolute(normalized)) {
     const relative = paths.relative(root, normalized).replace(/\\/g, '/');
-    if (
-      relative &&
-      relative !== '..' &&
-      !relative.startsWith('../') &&
-      !paths.isAbsolute(relative)
-    ) {
-      return relative;
+    if (withinWorkspace(relative)) return relative;
+
+    // A reporter can use a directory alias while the process sees its physical cwd.
+    // Resolve the parent so the test file itself can be absent.
+    if (paths === path) {
+      try {
+        const parent = realpathSync.native(paths.dirname(normalized));
+        const physical = paths.join(parent, paths.basename(normalized));
+        const scoped = paths.relative(realpathSync.native(root), physical).replace(/\\/g, '/');
+        if (withinWorkspace(scoped)) return scoped;
+      } catch {
+        // Reported paths may belong to another machine.
+      }
     }
   }
   return paths.normalize(normalized).replace(/\\/g, '/');
