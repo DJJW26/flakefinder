@@ -787,7 +787,8 @@ reports and assign stable names in `flakefinder.config.json`.
 
 Unmatched reports keep their normal IDs. Scoped verdicts show `reportScope`
 in JSON. If differently named scopes match
-one file, ingestion reports the overlap. Flakefinder warns and keeps the
+one file, ingestion stops with a configuration error before writing the batch
+to history. Flakefinder warns and keeps the
 stronger outcome when conflicting fileless JUnit rows have identical
 identities within a run attempt, even across report files. To separate
 them, supply source metadata or distinct report scopes.

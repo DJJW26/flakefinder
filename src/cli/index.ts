@@ -24,7 +24,12 @@ import {
 } from '../config.js';
 import { runDoctor } from '../doctor.js';
 import { classifyAll } from '../engine/classify.js';
-import { detectParser, parseReport, unrecognizedReason } from '../parsers/index.js';
+import {
+  detectParser,
+  parseReport,
+  unrecognizedReason,
+  validateReportScopes,
+} from '../parsers/index.js';
 import {
   ambiguousQuarantineName,
   exclusionArgs,
@@ -467,6 +472,7 @@ export async function main(argv: string[]): Promise<number> {
         exitCode = 2;
         return;
       }
+      validateReportScopes(targets, g.cwd, cfg.reportScopes);
       let runId: string = randomUUID();
       if (opts.runId != null) {
         if (!RUN_ID_RE.test(opts.runId)) {
@@ -780,6 +786,7 @@ export async function main(argv: string[]): Promise<number> {
       }
       const store = storeFor(g, cfg);
       const runId = randomUUID();
+      validateReportScopes(targets, g.cwd, cfg.reportScopes);
       const commitSha = ciCommitSha(g.cwd);
       let ingestedFiles = 0;
       for (const file of targets) {

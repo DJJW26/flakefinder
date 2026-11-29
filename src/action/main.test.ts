@@ -1,9 +1,10 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PR_COMMENT_MARKER } from '../report/markdown.js';
 import { snapshotPath } from '../store/history-store.js';
+import * as baseline from './baseline.js';
 import type { CacheApi } from './history-cache.js';
 import { type ActionDeps, inputFromEnv, runAction } from './main.js';
 
@@ -119,6 +120,65 @@ describe('inputFromEnv', () => {
 });
 
 describe('runAction (QA ACT-14)', () => {
+  it('finds nested reports using the same config glob rules as the CLI', async () => {
+    const ws = workspace();
+    mkdirSync(path.join(ws, 'nested'));
+    writeFileSync(path.join(ws, 'nested', 'junit.xml'), junit('pass'));
+    writeFileSync(path.join(ws, 'flakefinder.config.json'), '{"reports":["junit.xml"]}');
+    const { deps: d, rec } = deps(ws, {});
+
+    await runAction(d);
+
+    expect(rec.failed).toEqual([]);
+    expect(
+      JSON.parse(readFileSync(String(rec.outputs['report-json']), 'utf8')).verdicts,
+    ).toHaveLength(2);
+  });
+
+  it('rejects overlapping scopes before saving any report in the batch', async () => {
+    const ws = workspace();
+    writeFileSync(path.join(ws, 'a.xml'), junit('pass'));
+    writeFileSync(path.join(ws, 'b-overlap.xml'), junit('fail'));
+    writeFileSync(
+      path.join(ws, 'flakefinder.config.json'),
+      JSON.stringify({
+        reports: ['*.xml'],
+        reportScopes: { 'b*.xml': 'one', '*overlap.xml': 'two' },
+      }),
+    );
+    const { deps: d, rec } = deps(ws, { 'INPUT_FAIL-ON-NEW-FLAKES': 'true' });
+
+    await runAction(d);
+
+    expect(rec.failed).toEqual([expect.stringContaining('reportScopes overlap')]);
+    expect(existsSync(path.join(ws, '.flakefinder'))).toBe(false);
+    expect(rec.outputs).toEqual({});
+  });
+
+  it('still gates a new flake after an interrupted baseline write', async () => {
+    const ws = workspace();
+    const report = path.join(ws, 'junit.xml');
+    const env = { INPUT_REPORTS: 'junit.xml', 'INPUT_FAIL-ON-NEW-FLAKES': 'true' };
+    writeFileSync(report, junit('pass'));
+    await runAction(deps(ws, { ...env, GITHUB_RUN_ID: '10' }).deps);
+    writeFileSync(report, junit('fail'));
+    const first = deps(ws, { ...env, GITHUB_RUN_ID: '11', GITHUB_RUN_ATTEMPT: '1' });
+    const write = vi.spyOn(baseline, 'recordBaseline').mockImplementationOnce(() => {
+      throw new Error('interrupted baseline write');
+    });
+    try {
+      await expect(runAction(first.deps)).rejects.toThrow('interrupted baseline write');
+    } finally {
+      write.mockRestore();
+    }
+
+    const retry = deps(ws, { ...env, GITHUB_RUN_ID: '11', GITHUB_RUN_ATTEMPT: '2' });
+    await runAction(retry.deps);
+
+    expect(retry.rec.outputs['new-flaky-count']).toBe(1);
+    expect(retry.rec.failed).toEqual([expect.stringContaining('1 NEW flaky test(s)')]);
+  });
+
   it('push event: ingests, sets outputs, writes report + summary + dashboard, no comment', async () => {
     const ws = workspace();
     writeFileSync(path.join(ws, 'junit.xml'), junit('pass'), 'utf8');

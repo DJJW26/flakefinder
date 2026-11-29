@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Reject conflicting report scopes before writing history. The GitHub
+  Action now follows CLI glob rules for reports selected through the config file.
+- Preserve the GitHub Action's original comparison baseline before advancing
+  the latest snapshot so a retry can still flag a new flake after an interruption.
 - Apply the live flake gate when a failed attempt recovers and the reports
   contain no test results.
 - Skip pruning newer-format history files so records that require a newer

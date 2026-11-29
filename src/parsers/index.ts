@@ -65,15 +65,11 @@ export function detectParser(content: string): ReportParser | null {
   return null;
 }
 
-/** Apply the workspace's report identity policy at every ingestion entry point. */
-export function parseReport(
-  parser: ReportParser,
-  content: string,
+function reportScope(
   file: string,
   cwd: string,
-  scopes: Record<string, string> = {},
-): ReturnType<ReportParser['parse']> {
-  const parsed = parser.parse(content, file, cwd);
+  scopes: Record<string, string>,
+): string | undefined {
   const relative = path.relative(cwd, file);
   const matching = new Set(
     Object.entries(scopes)
@@ -82,7 +78,29 @@ export function parseReport(
   );
   if (matching.size > 1)
     throw new Error(`reportScopes overlap for ${file}; use one scope per report`);
-  const scope = [...matching][0];
+  return [...matching][0];
+}
+
+/** Reject ambiguous scopes before a batch writes any history. */
+export function validateReportScopes(
+  files: string[],
+  cwd: string,
+  scopes?: Record<string, string>,
+): void {
+  if (!scopes) return;
+  for (const file of files) reportScope(file, cwd, scopes);
+}
+
+/** Apply the workspace's report identity policy at every ingestion entry point. */
+export function parseReport(
+  parser: ReportParser,
+  content: string,
+  file: string,
+  cwd: string,
+  scopes: Record<string, string> = {},
+): ReturnType<ReportParser['parse']> {
+  const scope = reportScope(file, cwd, scopes);
+  const parsed = parser.parse(content, file, cwd);
   if (scope !== undefined) {
     for (const result of parsed.results) {
       result.reportScope = scope;

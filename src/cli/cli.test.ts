@@ -123,6 +123,35 @@ describe('ingest dedupes explicitly-passed files (QA A6)', () => {
   });
 });
 
+it.each(['ingest', 'ci', 'run'])(
+  '%s rejects overlapping report scopes before writing history',
+  (command) => {
+    const d = tmp();
+    writeFileSync(path.join(d, 'a.xml'), JUNIT);
+    writeFileSync(path.join(d, 'b-overlap.xml'), JUNIT);
+    writeFileSync(
+      path.join(d, 'flakefinder.config.json'),
+      JSON.stringify({
+        reports: ['*.xml'],
+        reportScopes: { 'b*.xml': 'one', '*overlap.xml': 'two' },
+      }),
+    );
+
+    const args = [command];
+    if (command === 'run') {
+      writeFileSync(
+        path.join(d, 'runner.cjs'),
+        `const fs = require('node:fs');\nfor (const file of ['a.xml', 'b-overlap.xml']) fs.writeFileSync(file, ${JSON.stringify(JUNIT)});`,
+      );
+      args.push('--', 'node', 'runner.cjs');
+    }
+    const result = cli(args, d);
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain('reportScopes overlap');
+    expect(existsSync(path.join(d, '.flakefinder', 'history.jsonl'))).toBe(false);
+  },
+);
+
 it.each([false, true])('keeps same-title tests distinct (directory alias: %s)', (useAlias) => {
   const d = tmp();
   const reportRoot = useAlias ? path.join(tmp(), 'workspace') : d;

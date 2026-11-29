@@ -129158,2166 +129158,72 @@ function loadConfig(cwd) {
   return { config: {}, path: null };
 }
 
-// src/util/redact.ts
-var PATTERNS = [
-  // PEM private keys (RSA/EC/OPENSSH/PKCS#8/encrypted…) — the whole block, or
-  // to the end of the text when a truncated message lost the END line.
-  // Certificates and public keys are not secrets and are left alone.
-  {
-    name: "pem-private-key",
-    re: /-----BEGIN ((?:[A-Z0-9]+ )*PRIVATE KEY)-----[\s\S]*?(?:-----END \1-----|$)/g,
-    replacement: "[REDACTED-PRIVATE-KEY]"
-  },
-  // Credentials embedded in URLs: scheme://user:password@host — the password
-  // goes, the user and host stay for debugging.
-  {
-    name: "url-credentials",
-    re: /\b([a-z][a-z0-9+.-]*:\/\/[^\s:@/]+:)[^\s@/]+@/gi,
-    replacement: "$1[REDACTED]@"
-  },
-  // GitHub tokens: ghp_ (classic PAT), gho_ (OAuth), ghu_ (user-to-server),
-  // ghs_ (server-to-server / GITHUB_TOKEN), ghr_ (refresh)
-  { name: "github-token", re: /(gh[pousr])_[A-Za-z0-9]{30,}/g, replacement: "$1_[REDACTED]" },
-  {
-    name: "github-pat-fine",
-    re: /github_pat_[A-Za-z0-9_]{20,}/g,
-    replacement: "github_pat_[REDACTED]"
-  },
-  // AKIA = long-lived access key id, ASIA = temporary (STS) key id. Exactly
-  // 16 trailing chars: a longer all-caps run is a word, not a key id.
-  {
-    name: "aws-access-key",
-    re: /(AKIA|ASIA)[0-9A-Z]{16}(?![0-9A-Z])/g,
-    replacement: "$1[REDACTED]"
-  },
-  {
-    name: "google-api-key",
-    re: /AIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])/g,
-    replacement: "AIza[REDACTED]"
-  },
-  {
-    name: "stripe-key",
-    // live keys only: sk_test_/rk_test_ are sandbox keys, and `…_test_…` is
-    // far too common in test names to match safely
-    re: /\b([sr]k)_live_[0-9A-Za-z]{10,}/g,
-    replacement: "$1_live_[REDACTED]"
-  },
-  // Azure storage / service bus connection strings
-  {
-    name: "azure-account-key",
-    re: /\b(AccountKey|SharedAccessKey)=[^;\s"']+/gi,
-    replacement: "$1=[REDACTED]"
-  },
-  { name: "openai-key", re: /sk-[A-Za-z0-9_-]{20,}/g, replacement: "sk-[REDACTED]" },
-  { name: "slack-token", re: /xox[baprs]-[A-Za-z0-9-]{10,}/g, replacement: "xox[REDACTED]" },
-  { name: "gitlab-pat", re: /glpat-[A-Za-z0-9_-]{20,}/g, replacement: "glpat-[REDACTED]" },
-  {
-    name: "npm-token",
-    re: /npm_[A-Za-z0-9]{30,}/g,
-    replacement: "npm_[REDACTED]"
-  },
-  // JWT-shaped: three base64url segments
-  {
-    name: "jwt",
-    re: /eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}/g,
-    replacement: "[REDACTED-JWT]"
-  },
-  // Authorization header schemes with raw tokens. `token` is deliberately
-  // absent — "Unexpected token 1234567890123456789" is ordinary JSON-error prose.
-  {
-    name: "auth-header",
-    re: /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{18,}/gi,
-    replacement: "$1 [REDACTED]"
-  },
-  // Assignment forms: SECRET_KEY=... / "api_key": "..." (quoted or not). No
-  // leading \b on purpose: compound names like AWS_SECRET_ACCESS_KEY have an
-  // underscore before the matched fragment, which is a word char. Values must
-  // reach 12+ chars so validation-error prose ("password: required") survives.
-  {
-    name: "secret-assignment",
-    re: /((?:api[_-]?key|secret[_-]?key|access[_-]?key|auth[_-]?token|password|passwd|client[_-]?secret)["']?\s*[:=]\s*["']?)([^\s"']{12,})/gi,
-    replacement: "$1[REDACTED]"
-  },
-  // Strict `=` assignments of token/secret/password (env dumps, query
-  // strings, CLI flags) are redacted at ANY length — `password=hunter2` is a
-  // real leak. Only the tight `key=value` form qualifies (no spaces, no
-  // `==`), so prose and code like `token === undefined` survive.
-  {
-    name: "short-assignment",
-    re: /((?:token|secret|password|passwd)["']?=["']?)(?!\[REDACTED\])[^\s"'=&;,()<>[\]][^\s"'&;,()<>]*/gi,
-    replacement: "$1[REDACTED]"
-  }
-];
-function redact(text2) {
-  let out = text2;
-  for (const p of PATTERNS) {
-    out = out.replace(p.re, p.replacement);
-  }
-  return out;
-}
+// src/parsers/index.ts
+var import_node_crypto6 = require("crypto");
+var import_node_path4 = __toESM(require("path"), 1);
 
-// src/report/text.ts
-var CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g;
-function escapeControlChars(s) {
-  return s.replace(CONTROL, visibleEscape);
-}
-function escapeControlCharsMultiline(s) {
-  return s.replace(/\r\n/g, "\n").replace(CONTROL, (c) => c === "\n" || c === "	" ? c : visibleEscape(c));
-}
-function visibleEscape(c) {
-  const code = c.charCodeAt(0);
-  return code < 256 ? `\\x${code.toString(16).padStart(2, "0")}` : `\\u${code.toString(16).padStart(4, "0")}`;
-}
-function truncateCodePoints(s, max) {
-  if (s.length <= max) return s;
-  const cps = Array.from(s);
-  return cps.length <= max ? s : `${cps.slice(0, max - 1).join("")}\u2026`;
-}
-
-// src/report/html.ts
-function redactData(data) {
-  return {
-    ...data,
-    verdicts: data.verdicts.map((v) => {
-      const name = escapeControlChars(redact(v.name));
-      const suite = escapeControlChars(redact(v.suite));
-      const file = v.file === void 0 ? void 0 : escapeControlChars(redact(v.file));
-      const reportScope = v.reportScope === void 0 ? void 0 : escapeControlChars(redact(v.reportScope));
-      const lastMessage = v.lastMessage ? escapeControlCharsMultiline(redact(v.lastMessage)) : v.lastMessage;
-      if (name === v.name && suite === v.suite && file === v.file && reportScope === v.reportScope && lastMessage === v.lastMessage)
-        return v;
-      return { ...v, name, suite, file, reportScope, lastMessage };
-    }),
-    runs: data.runs.map(
-      (r) => r.commitSha === void 0 ? r : { ...r, commitSha: escapeControlChars(r.commitSha) }
-    )
-  };
-}
-function embedJson(data) {
-  return JSON.stringify(data).replace(/</g, "\\u003c").replace(
-    /[\u2028\u2029\u202a-\u202e\u2066-\u2069]/g,
-    (c) => `\\u${c.charCodeAt(0).toString(16)}`
-  );
-}
-function renderDashboard(data) {
-  const safeData = redactData(data);
-  const json = embedJson(safeData);
-  const hasVerdicts = safeData.verdicts.length > 0;
-  const hasRuns = safeData.runs.length > 0;
-  const lightTokens = String.raw`
-    color-scheme: light;
-    --bg: #f6f8fa;
-    --bg-elev: #ffffff;
-    --bg-inset: #f6f8fa;
-    --border: #d0d7de;
-    --border-soft: #eaeef2;
-    --text: #1f2328;
-    --text-dim: #59636e;
-    --text-faint: #818b98;
-    --brand: #cf4b36;
-    --accent: #0969da;
-    --pass: #1a7f37;
-    --fail: #cf222e;
-    --fail-deep: #a40e26;
-    --error: #82071e;
-    --skip: #57606a;
-    --warn: #9a6700;
-    --suspect: #bf8700;
-    --info: #1b7c83;
-    --fixed: #0f766e;
-    --violet: #8250df;
-    --pink: #bf3989;
-    --shadow: 0 1px 3px rgba(31,35,40,.1), 0 8px 24px rgba(31,35,40,.07);
-`;
-  const css = String.raw`
-  *, *::before, *::after { box-sizing: border-box; }
-  :root, [data-theme='dark'] {
-    color-scheme: dark;
-    --bg: #0d1117;
-    --bg-elev: #161b22;
-    --bg-inset: #010409;
-    --border: #30363d;
-    --border-soft: #21262d;
-    --text: #e6edf3;
-    --text-dim: #8b949e;
-    --text-faint: #6e7681;
-    --brand: #f78166;
-    --accent: #4493f8;
-    --pass: #3fb950;
-    --fail: #f85149;
-    --fail-deep: #da3633;
-    --error: #b62324;
-    --skip: #8b949e;
-    --warn: #d29922;
-    --suspect: #e3b341;
-    --info: #39c5cf;
-    --fixed: #2dd4bf;
-    --violet: #a371f7;
-    --pink: #db61a2;
-    --mono: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace;
-    --shadow: 0 1px 3px rgba(1,4,9,.45), 0 8px 24px rgba(1,4,9,.35);
-  }
-  [data-theme='light'] {
-${lightTokens}  }
-  /* no explicit choice: follow the OS (dark stays the default otherwise) */
-  @media (prefers-color-scheme: light) {
-    :root:not([data-theme='dark']) {
-${lightTokens}    }
-  }
-  html { -webkit-text-size-adjust: 100%; }
-  body {
-    margin: 0;
-    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif;
-    font-size: 14px;
-    line-height: 1.5;
-    color: var(--text);
-    background: var(--bg);
-    min-height: 100vh;
-    -webkit-font-smoothing: antialiased;
-  }
-  body::before {
-    content: '';
-    position: fixed;
-    inset: 0;
-    z-index: -1;
-    pointer-events: none;
-    background:
-      radial-gradient(1100px 480px at 18% -8%, color-mix(in srgb, var(--brand) 7%, transparent), transparent 62%),
-      radial-gradient(900px 420px at 92% -10%, color-mix(in srgb, var(--accent) 6%, transparent), transparent 58%);
-  }
-  h1, h2, h3, p { margin: 0; }
-  button { font: inherit; }
-  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
-  code, kbd {
-    font-family: var(--mono);
-    font-size: 12px;
-    background: var(--bg-inset);
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    padding: 2px 6px;
-    color: var(--text);
-  }
-  kbd { font-size: 11px; border-bottom-width: 2px; color: var(--text-dim); padding: 0 5px; }
-  .page { max-width: 1280px; margin: 0 auto; padding: 0 28px 56px; }
-
-  /* ---------- header ---------- */
-  .ff-header {
-    position: sticky;
-    top: 0;
-    z-index: 30;
-    display: flex;
-    align-items: center;
-    gap: 14px;
-    flex-wrap: wrap;
-    padding: 14px 0 12px;
-    margin-bottom: 4px;
-    background: color-mix(in srgb, var(--bg) 86%, transparent);
-    backdrop-filter: blur(10px);
-    -webkit-backdrop-filter: blur(10px);
-    border-bottom: 1px solid var(--border-soft);
-  }
-  .brand { display: flex; align-items: center; gap: 10px; }
-  .logo {
-    font-size: 22px;
-    line-height: 1;
-    color: var(--brand);
-    text-shadow: 0 0 20px color-mix(in srgb, var(--brand) 55%, transparent);
-  }
-  .wordmark {
-    font-size: 19px;
-    font-weight: 800;
-    letter-spacing: -0.03em;
-    background: linear-gradient(115deg, var(--text) 30%, var(--brand));
-    -webkit-background-clip: text;
-    background-clip: text;
-    -webkit-text-fill-color: transparent;
-  }
-  .ver {
-    font-size: 11.5px;
-    font-weight: 600;
-    color: var(--text-dim);
-    border: 1px solid var(--border);
-    border-radius: 999px;
-    padding: 1px 9px;
-  }
-  .spacer { flex: 1 1 auto; }
-  .meta { text-align: right; color: var(--text-dim); font-size: 12.5px; }
-  .meta b { color: var(--text); font-weight: 600; }
-
-  /* ---------- buttons ---------- */
-  .btn {
-    font-size: 12.5px;
-    font-weight: 600;
-    color: var(--text);
-    background: var(--bg-elev);
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    padding: 6px 12px;
-    cursor: pointer;
-    white-space: nowrap;
-    transition: border-color .15s, color .15s, background .15s;
-  }
-  .btn:hover { border-color: var(--accent); color: var(--accent); }
-  .btn:active { transform: translateY(1px); }
-  .btn.copied { color: var(--pass); border-color: var(--pass); }
-  .btn.sm { padding: 4px 10px; font-size: 12px; }
-  #ff-toggle { display: inline-flex; align-items: center; gap: 7px; border-radius: 999px; padding: 6px 14px; }
-  .icon-btn {
-    font-size: 15px;
-    line-height: 1;
-    color: var(--text-dim);
-    background: transparent;
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    width: 32px;
-    height: 32px;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    cursor: pointer;
-  }
-  .icon-btn:hover { color: var(--text); border-color: var(--text-dim); }
-
-  /* ---------- cards & sections ---------- */
-  .card {
-    background: var(--bg-elev);
-    border: 1px solid var(--border);
-    border-radius: 12px;
-    box-shadow: var(--shadow);
-  }
-  .section-head { display: flex; align-items: baseline; gap: 12px; margin: 26px 2px 10px; flex-wrap: wrap; }
-  .section-title {
-    font-size: 12.5px;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: .08em;
-    color: var(--text-dim);
-  }
-  .section-sub { color: var(--text-faint); font-size: 12px; }
-  .dim-note { color: var(--text-dim); font-size: 13px; margin: 4px 2px 0; }
-
-  /* ---------- chips ---------- */
-  .chips { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 12px 14px; margin-top: 18px; }
-  .chip {
-    --bc: var(--text-dim);
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    padding: 5px 12px 5px 11px;
-    border-radius: 8px;
-    border: 1px solid var(--border);
-    background: var(--bg);
-    color: var(--text);
-    cursor: pointer;
-    transition: border-color .15s, background .15s;
-  }
-  .chip::before {
-    content: '';
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    background: var(--bc);
-    box-shadow: 0 0 8px color-mix(in srgb, var(--bc) 55%, transparent);
-    flex: none;
-  }
-  .chip:hover { border-color: color-mix(in srgb, var(--bc) 55%, transparent); }
-  .chip .cnt { font-weight: 700; font-size: 14px; font-variant-numeric: tabular-nums; }
-  .chip .lbl { color: var(--text-dim); font-size: 12.5px; }
-  .chip.active { border-color: var(--bc); background: color-mix(in srgb, var(--bc) 13%, transparent); }
-  .chip.active .lbl { color: var(--text); }
-  .chip-sep { width: 1px; height: 22px; background: var(--border); margin: 0 4px; flex: none; }
-  .k-total { --bc: var(--accent); }
-  .k-confirmed { --bc: var(--fail); }
-  .k-retry { --bc: var(--warn); }
-  .k-suspected { --bc: var(--suspect); }
-  .k-failing { --bc: var(--fail-deep); }
-  .k-newfail { --bc: var(--pink); }
-  .k-passing { --bc: var(--pass); }
-  .k-skipped { --bc: var(--skip); }
-  .k-gone { --bc: var(--text-faint); }
-  .k-slow { --bc: var(--info); }
-  .k-fixed { --bc: var(--fixed); }
-  .k-long { --bc: var(--violet); }
-
-  /* ---------- runs strip ---------- */
-  .legend { display: inline-flex; align-items: center; gap: 6px; color: var(--text-dim); font-size: 12px; }
-  .legend .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; margin-left: 6px; }
-  .legend .dot:first-child { margin-left: 0; }
-  .dot.pass { background: var(--pass); }
-  .dot.fail { background: var(--fail); }
-  .strip-card { padding: 18px 18px 12px; }
-  .runs { display: flex; align-items: flex-end; gap: 3px; height: 148px; }
-  .run-col {
-    position: relative;
-    flex: 1 1 0;
-    min-width: 3px;
-    max-width: 26px;
-    height: 100%;
-    display: flex;
-    flex-direction: column;
-    justify-content: flex-end;
-    border-radius: 4px;
-    padding: 0 1px;
-  }
-  .run-col:hover { background: color-mix(in srgb, var(--text) 6%, transparent); }
-  .run-bar {
-    width: 100%;
-    border-radius: 3px 3px 0 0;
-    overflow: hidden;
-    display: flex;
-    flex-direction: column;
-    min-height: 5px;
-    transition: filter .12s;
-  }
-  .run-col:hover .run-bar { filter: brightness(1.3) saturate(1.1); }
-  .seg { width: 100%; }
-  .seg-pass { flex: 1 1 auto; background: var(--pass); }
-  .seg-fail {
-    background: var(--fail);
-    min-height: 3px;
-    box-shadow: 0 0 8px color-mix(in srgb, var(--fail) 55%, transparent);
-  }
-  .axis {
-    display: flex;
-    justify-content: space-between;
-    margin-top: 8px;
-    color: var(--text-faint);
-    font-size: 10.5px;
-    text-transform: uppercase;
-    letter-spacing: .09em;
-  }
-  .tip {
-    position: absolute;
-    bottom: calc(100% + 8px);
-    left: 50%;
-    transform: translateX(-50%);
-    background: var(--bg-inset);
-    color: var(--text);
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    box-shadow: var(--shadow);
-    padding: 8px 10px;
-    font-size: 12px;
-    white-space: nowrap;
-    opacity: 0;
-    visibility: hidden;
-    pointer-events: none;
-    transition: opacity .12s ease .04s;
-    z-index: 40;
-    text-align: left;
-  }
-  .run-col:hover .tip { opacity: 1; visibility: visible; }
-  .run-col:first-child .tip { left: 0; transform: none; }
-  .run-col:last-child .tip { left: auto; right: 0; transform: none; }
-  .tip-ts { font-weight: 600; }
-  .tip-sha { color: var(--text-dim); font-family: var(--mono); font-size: 11.5px; margin: 1px 0 2px; }
-  .tip-counts { display: flex; gap: 8px; }
-  .tc-pass { color: var(--pass); font-weight: 600; }
-  .tc-fail { color: var(--fail); font-weight: 600; }
-  .tc-ok { color: var(--text-dim); }
-
-  /* ---------- table ---------- */
-  .toolbar { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-bottom: 1px solid var(--border); flex-wrap: wrap; }
-  .filter {
-    flex: 1 1 220px;
-    max-width: 380px;
-    background: var(--bg);
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    padding: 7px 12px;
-    color: var(--text);
-    font: inherit;
-    font-size: 13px;
-    transition: border-color .15s, box-shadow .15s;
-  }
-  .filter::placeholder { color: var(--text-faint); }
-  .filter:focus {
-    outline: none;
-    border-color: var(--accent);
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent);
-  }
-  .toolbar-hint { margin-left: auto; color: var(--text-faint); font-size: 12px; }
-  .tbl-wrap { max-height: 620px; overflow: auto; border-radius: 0 0 11px 11px; }
-  table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 13px; min-width: 940px; }
-  thead th {
-    position: sticky;
-    top: 0;
-    z-index: 2;
-    background: var(--bg-elev);
-    color: var(--text-dim);
-    font-size: 11px;
-    font-weight: 600;
-    text-transform: uppercase;
-    letter-spacing: .05em;
-    text-align: left;
-    padding: 10px 12px;
-    border-bottom: 1px solid var(--border);
-    white-space: nowrap;
-    user-select: none;
-  }
-  thead th.sortable { cursor: pointer; }
-  thead th.sortable:hover { color: var(--text); }
-  thead th .arrow { display: inline-block; width: 14px; color: var(--accent); font-size: 11px; }
-  th.num-h { text-align: right; }
-  tbody td { padding: 8px 12px; border-bottom: 1px solid var(--border-soft); vertical-align: middle; }
-  tbody tr:last-child td { border-bottom: none; }
-  tbody tr { cursor: pointer; transition: background .1s; }
-  tbody tr:hover { background: color-mix(in srgb, var(--accent) 7%, transparent); }
-  tbody tr.selected { background: color-mix(in srgb, var(--accent) 14%, transparent); box-shadow: inset 2px 0 0 var(--accent); }
-  td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
-  .score-cell { display: inline-flex; align-items: center; gap: 8px; }
-  .score-num { font-weight: 700; min-width: 22px; }
-  .score-bar, .rate-bar {
-    height: 6px;
-    border-radius: 3px;
-    background: color-mix(in srgb, var(--text) 10%, transparent);
-    overflow: hidden;
-  }
-  .score-bar { width: 52px; }
-  .rate-bar { width: 56px; }
-  .score-bar i, .rate-bar i, .hbar-fill { display: block; height: 100%; border-radius: 3px; }
-  .s-hi { background: var(--fail); }
-  .s-mid { background: var(--warn); }
-  .s-lo { background: var(--pass); }
-  .s-conf { background: var(--accent); }
-  .rate-cell { display: inline-flex; align-items: center; gap: 8px; }
-  .rate-num { color: var(--text-dim); min-width: 34px; }
-  .td-name { max-width: 460px; }
-  .tname { display: flex; align-items: baseline; gap: 6px; white-space: nowrap; overflow: hidden; max-width: 460px; }
-  .tname .suite { color: var(--text-dim); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; }
-  .tname .nm { font-weight: 600; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; }
-  .td-tags { white-space: nowrap; }
-  .tag {
-    display: inline-block;
-    font-size: 11px;
-    line-height: 1.6;
-    padding: 0 8px;
-    margin: 1px 3px 1px 0;
-    border: 1px solid var(--border);
-    border-radius: 999px;
-    color: var(--text-dim);
-    white-space: nowrap;
-  }
-  .tag-slow { color: var(--info); border-color: color-mix(in srgb, var(--info) 40%, transparent); background: color-mix(in srgb, var(--info) 9%, transparent); }
-  .tag-fixed { color: var(--fixed); border-color: color-mix(in srgb, var(--fixed) 40%, transparent); background: color-mix(in srgb, var(--fixed) 9%, transparent); }
-  .tag-long { color: var(--violet); border-color: color-mix(in srgb, var(--violet) 40%, transparent); background: color-mix(in srgb, var(--violet) 9%, transparent); }
-  .tag.none { border-color: transparent; color: var(--text-faint); }
-
-  /* ---------- badges (classification / status lookups) ---------- */
-  .badge {
-    --bc: var(--text-dim);
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 1px 9px 1px 8px;
-    border-radius: 999px;
-    font-size: 11.5px;
-    font-weight: 600;
-    line-height: 1.7;
-    color: var(--bc);
-    background: color-mix(in srgb, var(--bc) 12%, transparent);
-    border: 1px solid color-mix(in srgb, var(--bc) 35%, transparent);
-    white-space: nowrap;
-  }
-  .badge::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--bc); flex: none; }
-  .badge.ghost { background: transparent; border-color: var(--border); --bc: var(--text-dim); }
-  .c-confirmed { --bc: var(--fail); }
-  .c-retry { --bc: var(--warn); }
-  .c-suspected { --bc: var(--suspect); }
-  .c-failing { --bc: var(--fail-deep); }
-  .c-newfail { --bc: var(--pink); }
-  .c-passing { --bc: var(--pass); }
-  .c-skipped { --bc: var(--skip); }
-  .c-gone { --bc: var(--text-faint); }
-  .st-pass { --bc: var(--pass); }
-  .st-fail { --bc: var(--fail); }
-  .st-error { --bc: var(--error); }
-  .st-skip { --bc: var(--skip); }
-
-  /* ---------- drawer ---------- */
-  .backdrop {
-    position: fixed;
-    inset: 0;
-    background: color-mix(in srgb, #010409 55%, transparent);
-    opacity: 0;
-    pointer-events: none;
-    transition: opacity .2s ease;
-    z-index: 60;
-  }
-  .backdrop.open { opacity: 1; pointer-events: auto; }
-  #ff-drawer {
-    position: fixed;
-    top: 0;
-    right: 0;
-    bottom: 0;
-    width: min(460px, 92vw);
-    z-index: 70;
-    display: flex;
-    flex-direction: column;
-    background: var(--bg-elev);
-    border-left: 1px solid var(--border);
-    box-shadow: -16px 0 48px color-mix(in srgb, #010409 55%, transparent);
-    transform: translateX(103%);
-    transition: transform .28s cubic-bezier(.2, .8, .25, 1);
-  }
-  #ff-drawer.open { transform: translateX(0); }
-  .dr-head {
-    --bc: var(--border);
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 10px;
-    padding: 16px 20px 13px;
-    border-bottom: 1px solid var(--border);
-    border-top: 3px solid var(--bc);
-  }
-  .dr-title { font-size: 15px; font-weight: 700; }
-  .dr-hint { color: var(--text-faint); font-size: 11.5px; margin-top: 3px; }
-  .dr-body { flex: 1 1 auto; overflow-y: auto; padding: 18px 20px 24px; }
-  .dr-suite { color: var(--text-dim); font-size: 12px; font-family: var(--mono); word-break: break-all; }
-  .dr-name { margin: 3px 0 12px; font-size: 16.5px; line-height: 1.35; word-break: break-word; }
-  .dr-idrow { display: flex; align-items: center; gap: 8px; margin-bottom: 14px; }
-  #ff-dr-id {
-    flex: 1;
-    font-family: var(--mono);
-    font-size: 11.5px;
-    color: var(--text-dim);
-    background: var(--bg-inset);
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    padding: 6px 10px;
-    word-break: break-all;
-  }
-  .dr-badges { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; align-items: center; }
-  .stats-card {
-    border: 1px solid var(--border);
-    border-radius: 12px;
-    padding: 16px;
-    background: color-mix(in srgb, var(--bg-inset) 55%, var(--bg-elev));
-  }
-  .stats-top { display: flex; align-items: center; gap: 18px; }
-  .donut { flex: none; }
-  .donut-bg { fill: none; stroke: color-mix(in srgb, var(--text) 10%, transparent); stroke-width: 5; }
-  .donut-fg { fill: none; stroke: var(--pass); stroke-width: 5; stroke-linecap: round; transition: stroke-dasharray .4s ease; }
-  .donut-fg.warn { stroke: var(--suspect); }
-  .donut-fg.bad { stroke: var(--fail); }
-  .donut-num { fill: var(--text); font-size: 11px; font-weight: 700; text-anchor: middle; }
-  .donut-lbl { fill: var(--text-faint); font-size: 6.5px; text-anchor: middle; letter-spacing: .08em; text-transform: uppercase; }
-  .bars { flex: 1; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
-  .bar-row { display: grid; grid-template-columns: 84px 1fr 28px; align-items: center; gap: 8px; font-size: 12px; }
-  .bar-lbl { color: var(--text-dim); }
-  .hbar { height: 7px; border-radius: 4px; background: color-mix(in srgb, var(--text) 9%, transparent); overflow: hidden; }
-  .hbar-fill { border-radius: 4px; transition: width .35s ease; }
-  .bar-val { text-align: right; font-variant-numeric: tabular-nums; font-weight: 700; }
-  .tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 16px; }
-  .tile { border: 1px solid var(--border-soft); border-radius: 10px; padding: 9px 10px 7px; background: var(--bg-elev); }
-  .tile span { display: block; color: var(--text-faint); font-size: 10.5px; text-transform: uppercase; letter-spacing: .05em; }
-  .tile b { font-size: 15px; font-weight: 700; font-variant-numeric: tabular-nums; }
-  .tile.hot { border-color: color-mix(in srgb, var(--hot, var(--fail)) 45%, transparent); }
-  .tile.hot b { color: var(--hot, var(--fail)); }
-  .tile.accent-red { --hot: var(--fail); }
-  .tile.accent-orange { --hot: var(--warn); }
-  .tile.accent-yellow { --hot: var(--suspect); }
-  .dr-msg-block h3 { margin: 18px 0 8px; font-size: 11.5px; text-transform: uppercase; letter-spacing: .07em; color: var(--text-dim); }
-  #ff-dr-msg {
-    white-space: pre-wrap;
-    word-break: break-word;
-    max-height: 240px;
-    overflow: auto;
-    background: var(--bg-inset);
-    border: 1px solid var(--border);
-    border-left: 3px solid var(--fail);
-    border-radius: 8px;
-    padding: 12px 14px;
-    font-family: var(--mono);
-    font-size: 12px;
-    line-height: 1.55;
-    color: var(--text-dim);
-  }
-  .dr-foot { border-top: 1px solid var(--border); padding: 14px 20px 16px; }
-  .dr-foot-lbl { font-size: 11px; text-transform: uppercase; letter-spacing: .07em; color: var(--text-faint); margin-bottom: 7px; }
-  .dr-foot-row { display: flex; gap: 8px; align-items: stretch; }
-  #ff-dr-cmd {
-    flex: 1;
-    font-family: var(--mono);
-    font-size: 11.5px;
-    color: var(--text);
-    background: var(--bg-inset);
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    padding: 7px 10px;
-    word-break: break-all;
-    align-self: center;
-  }
-
-  /* ---------- empty state / footer ---------- */
-  .empty-wrap { display: flex; justify-content: center; padding-top: 9vh; }
-  .empty-card { max-width: 560px; text-align: center; padding: 52px 44px; }
-  .empty-logo {
-    font-size: 44px;
-    color: var(--brand);
-    text-shadow: 0 0 30px color-mix(in srgb, var(--brand) 50%, transparent);
-    margin-bottom: 14px;
-  }
-  .empty-card h2 { margin-bottom: 10px; font-size: 21px; letter-spacing: -0.01em; }
-  .empty-card p { color: var(--text-dim); margin-bottom: 10px; }
-  .ff-foot {
-    margin-top: 34px;
-    padding-top: 14px;
-    border-top: 1px solid var(--border-soft);
-    color: var(--text-faint);
-    font-size: 12px;
-    display: flex;
-    justify-content: space-between;
-    gap: 10px;
-    flex-wrap: wrap;
-  }
-  .tbl-wrap, .dr-body, #ff-dr-msg { scrollbar-width: thin; scrollbar-color: var(--border) transparent; }
-
-  @media (max-width: 768px) {
-    .page { padding: 0 14px 48px; }
-    #ff-drawer { width: 100vw; border-left: none; }
-    .stats-top { flex-direction: column; }
-    .tbl-wrap { max-height: 65vh; }
-    .meta { text-align: left; }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    *, *::before, *::after { transition: none !important; }
-  }
-`;
-  const chips = String.raw`
-<nav id="ff-chips" class="chips card" aria-label="Summary filters">
-  <button type="button" class="chip k-total" data-clear="1" aria-pressed="false"><span class="cnt" id="cnt-total">0</span><span class="lbl">Tests tracked</span></button>
-  <button type="button" class="chip k-confirmed" data-cls="flaky-confirmed" aria-pressed="false"><span class="cnt" id="cnt-flaky-confirmed">0</span><span class="lbl">Flaky (confirmed)</span></button>
-  <button type="button" class="chip k-retry" data-cls="flaky-retry" aria-pressed="false"><span class="cnt" id="cnt-flaky-retry">0</span><span class="lbl">Flaky (retry-rescued)</span></button>
-  <button type="button" class="chip k-suspected" data-cls="flaky-suspected" aria-pressed="false"><span class="cnt" id="cnt-flaky-suspected">0</span><span class="lbl">Flaky (suspected)</span></button>
-  <button type="button" class="chip k-failing" data-cls="failing" aria-pressed="false"><span class="cnt" id="cnt-failing">0</span><span class="lbl">Failing</span></button>
-  <button type="button" class="chip k-newfail" data-cls="new-failure" aria-pressed="false"><span class="cnt" id="cnt-new-failure">0</span><span class="lbl">New failure</span></button>
-  <button type="button" class="chip k-passing" data-cls="passing" aria-pressed="false"><span class="cnt" id="cnt-passing">0</span><span class="lbl">Passing</span></button>
-  <button type="button" class="chip k-skipped" data-cls="skipped" aria-pressed="false"><span class="cnt" id="cnt-skipped">0</span><span class="lbl">Skipped</span></button>
-  <button type="button" class="chip k-gone" data-cls="gone" aria-pressed="false"><span class="cnt" id="cnt-gone">0</span><span class="lbl">Gone</span></button>
-  <span class="chip-sep" aria-hidden="true"></span>
-  <button type="button" class="chip k-slow" data-tag="slow" aria-pressed="false"><span class="cnt" id="cnt-slow">0</span><span class="lbl">Slow</span></button>
-  <button type="button" class="chip k-fixed" data-tag="recently-fixed" aria-pressed="false"><span class="cnt" id="cnt-recently-fixed">0</span><span class="lbl">Recently fixed</span></button>
-  <button type="button" class="chip k-long" data-tag="long-unseen" aria-pressed="false"><span class="cnt" id="cnt-long-unseen">0</span><span class="lbl">Long unseen</span></button>
-</nav>
-`;
-  const stripCard = String.raw`
-<div class="card strip-card">
-  <div id="ff-runs" class="runs" role="img" aria-label="Pass and fail counts per run, oldest to newest"></div>
-  <div class="axis"><span>oldest</span><span>latest</span></div>
-</div>
-`;
-  const runsNote = String.raw`
-<p class="dim-note">No runs recorded yet — the run history chart appears once flakefinder has ingested CI runs.</p>
-`;
-  const runsSection = String.raw`
-<section class="ff-section" aria-label="Run history">
-  <div class="section-head">
-    <h2 class="section-title">Run history</h2>
-    <span class="section-sub" id="ff-runs-sub"></span>
-    <span class="legend"><i class="dot pass"></i>pass<i class="dot fail"></i>fail</span>
-  </div>
-  ${hasRuns ? stripCard : runsNote}
-</section>
-`;
-  const tableSection = String.raw`
-<section class="ff-section" aria-label="Tests">
-  <div class="section-head">
-    <h2 class="section-title">Tests</h2>
-    <span class="section-sub" id="ff-showing"></span>
-  </div>
-  <div class="card">
-    <div class="toolbar">
-      <input id="ff-filter" class="filter" type="search" placeholder="Filter by suite or test name&hellip;" aria-label="Filter tests" autocomplete="off" spellcheck="false">
-      <button type="button" id="ff-clear" class="btn sm" hidden>Clear filters</button>
-      <span class="toolbar-hint">Click a row for details</span>
-    </div>
-    <div class="tbl-wrap">
-      <table id="ff-table">
-        <thead>
-          <tr>
-            <th class="sortable num-h" data-key="score" scope="col">Score<span class="arrow" aria-hidden="true"></span></th>
-            <th class="sortable num-h" data-key="conf" scope="col">Conf %<span class="arrow" aria-hidden="true"></span></th>
-            <th class="sortable num-h" data-key="runs" scope="col">Runs<span class="arrow" aria-hidden="true"></span></th>
-            <th class="sortable num-h" data-key="pass" scope="col">Pass rate<span class="arrow" aria-hidden="true"></span></th>
-            <th class="sortable num-h" data-key="median" scope="col">Median<span class="arrow" aria-hidden="true"></span></th>
-            <th class="sortable" data-key="class" scope="col">Class<span class="arrow" aria-hidden="true"></span></th>
-            <th class="sortable" data-key="name" scope="col">Test<span class="arrow" aria-hidden="true"></span></th>
-            <th scope="col">Tags</th>
-          </tr>
-        </thead>
-        <tbody id="ff-tbody"></tbody>
-      </table>
-    </div>
-  </div>
-</section>
-`;
-  const drawerMarkup = String.raw`
-<div id="ff-backdrop" class="backdrop" aria-hidden="true"></div>
-<aside id="ff-drawer" role="dialog" aria-modal="true" aria-label="Test detail" aria-hidden="true">
-  <div class="dr-head">
-    <div>
-      <div class="dr-title">Test detail</div>
-      <div class="dr-hint"><kbd>Esc</kbd> close &middot; <kbd>&larr;</kbd><kbd>&rarr;</kbd> move between tests</div>
-    </div>
-    <button type="button" id="ff-dr-close" class="icon-btn" aria-label="Close details">&#10005;</button>
-  </div>
-  <div class="dr-body">
-    <div class="dr-suite" id="ff-dr-suite"></div>
-    <h2 class="dr-name" id="ff-dr-name"></h2>
-    <div class="dr-idrow">
-      <code id="ff-dr-id" title="test id"></code>
-      <button type="button" class="btn sm" id="ff-dr-copy-id">Copy ID</button>
-    </div>
-    <div class="dr-badges">
-      <span class="badge" id="ff-dr-cls"></span>
-      <span class="badge" id="ff-dr-status"></span>
-      <span class="badge ghost" id="ff-dr-seen"></span>
-    </div>
-    <div class="stats-card">
-      <div class="stats-top">
-        <svg class="donut" viewBox="0 0 48 48" width="84" height="84" aria-hidden="true">
-          <circle class="donut-bg" cx="24" cy="24" r="19"></circle>
-          <circle class="donut-fg" id="ff-dr-donut" cx="24" cy="24" r="19" transform="rotate(-90 24 24)"></circle>
-          <text class="donut-num" id="ff-dr-donut-v" x="24" y="27">&ndash;</text>
-          <text class="donut-lbl" x="24" y="37">pass rate</text>
-        </svg>
-        <div class="bars">
-          <div class="bar-row">
-            <span class="bar-lbl">Flake score</span>
-            <div class="hbar"><i class="hbar-fill s-lo" id="ff-dr-score-bar"></i></div>
-            <b class="bar-val" id="ff-dr-score-v">0</b>
-          </div>
-          <div class="bar-row">
-            <span class="bar-lbl">Confidence</span>
-            <div class="hbar"><i class="hbar-fill s-conf" id="ff-dr-conf-bar"></i></div>
-            <b class="bar-val" id="ff-dr-conf-v">0</b>
-          </div>
-        </div>
-      </div>
-      <div class="tiles">
-        <div class="tile"><span>Runs</span><b id="ff-dr-runs">0</b></div>
-        <div class="tile"><span>Median</span><b id="ff-dr-med">&ndash;</b></div>
-        <div class="tile"><span>P95</span><b id="ff-dr-p95">&ndash;</b></div>
-        <div class="tile accent-red"><span>Same-SHA flips</span><b id="ff-dr-flips">0</b></div>
-        <div class="tile accent-orange"><span>Retry rescues</span><b id="ff-dr-resc">0</b></div>
-        <div class="tile accent-yellow"><span>Direction &Delta;</span><b id="ff-dr-dirs">0</b></div>
-      </div>
-    </div>
-    <div class="dr-msg-block" id="ff-dr-msg-block">
-      <h3>Last failure message</h3>
-      <pre id="ff-dr-msg"></pre>
-    </div>
-  </div>
-  <div class="dr-foot">
-    <div class="dr-foot-lbl">Quarantine this test</div>
-    <div class="dr-foot-row">
-      <code id="ff-dr-cmd"></code>
-      <button type="button" class="btn sm" id="ff-dr-copy-cmd">Copy</button>
-    </div>
-  </div>
-</aside>
-`;
-  const emptyState = String.raw`
-<div class="empty-wrap">
-  <div class="card empty-card">
-    <div class="empty-logo" aria-hidden="true">&#10052;</div>
-    <h2>No test history yet</h2>
-    <p>flakefinder learns your suite's health as runs accumulate — this dashboard fills in automatically.</p>
-    <p class="empty-hint">Run <code>npx flakefinder run -- npm test</code> a few times locally or in CI, then regenerate with <code>npx flakefinder html</code>.</p>
-  </div>
-</div>
-`;
-  const appJs = String.raw`
-(function () {
-  'use strict';
-
-  // ---------- embedded data ----------
-  function readData() {
-    var node = document.getElementById('ff-data');
-    var text = node ? (node.textContent || '') : '{}';
-    return JSON.parse(text);
-  }
-
-  var data = readData();
-  var verdicts = Array.isArray(data.verdicts) ? data.verdicts : [];
-  var runs = Array.isArray(data.runs) ? data.runs : [];
-
-  // ---------- lookup maps ----------
-  var CLS = {
-    'flaky-confirmed': { label: 'Flaky (confirmed)', short: 'Flaky', color: 'confirmed' },
-    'flaky-retry': { label: 'Flaky (retry-rescued)', short: 'Retry-rescued', color: 'retry' },
-    'flaky-suspected': { label: 'Flaky (suspected)', short: 'Suspected', color: 'suspected' },
-    'failing': { label: 'Failing', short: 'Failing', color: 'failing' },
-    'new-failure': { label: 'New failure', short: 'New failure', color: 'newfail' },
-    'passing': { label: 'Passing', short: 'Passing', color: 'passing' },
-    'skipped': { label: 'Skipped', short: 'Skipped', color: 'skipped' },
-    'gone': { label: 'Gone', short: 'Gone', color: 'gone' }
-  };
-  var RANK = { 'flaky-confirmed': 0, 'flaky-retry': 1, 'flaky-suspected': 2, 'failing': 3, 'new-failure': 4, 'passing': 5, 'skipped': 6, 'gone': 7 };
-  var TAG_CLS = { slow: 'tag-slow', 'recently-fixed': 'tag-fixed', 'long-unseen': 'tag-long' };
-  var STATUS_CLS = { pass: 'st-pass', fail: 'st-fail', error: 'st-error', skip: 'st-skip' };
-
-  // ---------- helpers ----------
-  function $(id) { return document.getElementById(id); }
-  // control/bidi characters made visible, as in src/report/text.ts — for
-  // testIds, which stay raw in the data so the copy buttons yield the real id
-  function visible(s) {
-    return String(s).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, function (c) {
-      var code = c.charCodeAt(0);
-      return code < 256 ? '\\x' + ('0' + code.toString(16)).slice(-2) : '\\u' + ('000' + code.toString(16)).slice(-4);
-    });
-  }
-  function el(tag, cls, text) {
-    var n = document.createElement(tag);
-    if (cls) n.className = cls;
-    if (text !== undefined && text !== null) n.textContent = String(text);
-    return n;
-  }
-  function fmtDateTime(iso) {
-    var d = new Date(iso);
-    if (isNaN(d.getTime())) return String(iso);
-    return d.toLocaleString(undefined, { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' });
-  }
-  function fmtDur(ms) {
-    if (ms === null || ms === undefined || !isFinite(ms)) return '\u2014';
-    if (ms < 1000) return Math.round(ms) + ' ms';
-    if (ms < 60000) {
-      var s = ms / 1000;
-      var str = s >= 100 ? s.toFixed(0) : (s >= 10 ? s.toFixed(1) : s.toFixed(2));
-      return str + ' s';
-    }
-    var m = Math.floor(ms / 60000);
-    if (m >= 60) {
-      var h = Math.floor(m / 60);
-      return h + 'h ' + (m % 60) + 'm';
-    }
-    return m + 'm ' + Math.round((ms - m * 60000) / 1000) + 's';
-  }
-  function pct(x) { return Math.round(x * 100) + '%'; }
-  function clamp01(x) { return Math.max(0, Math.min(1, isFinite(x) ? x : 0)); }
-  function clamp100(x) { return Math.max(0, Math.min(100, isFinite(x) ? x : 0)); }
-  function scoreCls(n) { return n >= 70 ? 's-hi' : (n >= 40 ? 's-mid' : 's-lo'); }
-  function rateCls(r) { return r >= 0.9 ? 's-lo' : (r >= 0.5 ? 's-mid' : 's-hi'); }
-  function confCls(n) { return n >= 70 ? 's-conf' : (n >= 40 ? 's-mid' : 's-hi'); }
-  function midTrunc(s, max) {
-    s = String(s);
-    if (s.length <= max) return s;
-    // by code point: slicing UTF-16 units would split surrogate pairs (emoji)
-    var cps = Array.from(s);
-    if (cps.length <= max) return s;
-    var keep = max - 1;
-    var head = Math.ceil(keep / 2);
-    var tail = keep - head;
-    return cps.slice(0, head).join('') + '\u2026' + cps.slice(cps.length - tail).join('');
-  }
-  function shortSha(s) { if (!s) return ''; s = String(s); var d = s.indexOf('-dirty'); return d >= 0 ? s.slice(0, 7) + ' (dirty)' : s.slice(0, 7); }
-
-  // ---------- theme toggle ----------
-  var themeBtn = $('ff-toggle');
-  // an explicit choice (stored) wins; otherwise follow prefers-color-scheme,
-  // dark when the OS has no preference
-  var lightQuery = null;
-  try { lightQuery = window.matchMedia ? window.matchMedia('(prefers-color-scheme: light)') : null; } catch (err) { lightQuery = null; }
-  var stored = null;
-  try {
-    stored = window.localStorage && window.localStorage.getItem('ff-theme');
-  } catch (err) { /* storage unavailable (private mode / file origin) */ }
-  var explicitTheme = stored === 'light' || stored === 'dark';
-  var theme = explicitTheme ? stored : (lightQuery && lightQuery.matches ? 'light' : 'dark');
-  if (lightQuery && lightQuery.addEventListener) {
-    lightQuery.addEventListener('change', function (e) {
-      if (explicitTheme) return;
-      theme = e.matches ? 'light' : 'dark';
-      applyTheme();
-    });
-  }
-  function applyTheme() {
-    document.documentElement.setAttribute('data-theme', theme);
-    if (!themeBtn) return;
-    var ico = $('ff-toggle-ico');
-    var lbl = $('ff-toggle-lbl');
-    if (ico) ico.textContent = theme === 'dark' ? '\u2600' : '\u263E';
-    if (lbl) lbl.textContent = theme === 'dark' ? 'Light' : 'Dark';
-    themeBtn.setAttribute('aria-label', 'Switch to ' + (theme === 'dark' ? 'light' : 'dark') + ' theme');
-  }
-  applyTheme();
-  if (themeBtn) {
-    themeBtn.addEventListener('click', function () {
-      theme = theme === 'dark' ? 'light' : 'dark';
-      explicitTheme = true;
-      try { window.localStorage.setItem('ff-theme', theme); } catch (err) { /* ignore */ }
-      applyTheme();
-    });
-  }
-
-  // ---------- header ----------
-  var gen = $('ff-generated');
-  if (gen) gen.textContent = fmtDateTime(data.generatedAt);
-  var ver = $('ff-version');
-  if (ver) ver.textContent = 'v' + (data.flakefinderVersion || '');
-
-  // ---------- summary chip counts ----------
-  var clsCounts = {};
-  var tagCounts = {};
-  var idx;
-  for (idx = 0; idx < verdicts.length; idx++) {
-    var item = verdicts[idx];
-    clsCounts[item.classification] = (clsCounts[item.classification] || 0) + 1;
-    var itemTags = item.tags || [];
-    var t;
-    for (t = 0; t < itemTags.length; t++) {
-      tagCounts[itemTags[t]] = (tagCounts[itemTags[t]] || 0) + 1;
-    }
-  }
-  function setCount(id, n) {
-    var e = $(id);
-    if (e) e.textContent = String(n);
-  }
-  setCount('cnt-total', verdicts.length);
-  Object.keys(CLS).forEach(function (k) { setCount('cnt-' + k, clsCounts[k] || 0); });
-  setCount('cnt-slow', tagCounts.slow || 0);
-  setCount('cnt-recently-fixed', tagCounts['recently-fixed'] || 0);
-  setCount('cnt-long-unseen', tagCounts['long-unseen'] || 0);
-
-  // ---------- table state ----------
-  var state = { q: '', cls: null, tag: null, sortKey: 'score', sortDir: 'desc' };
-  var GETTERS = {
-    score: function (x) { return x.flakeScore; },
-    conf: function (x) { return x.confidence; },
-    runs: function (x) { return x.runsObserved; },
-    pass: function (x) { return clamp01(x.passRate); },
-    median: function (x) { return x.medianDurationMs == null ? -1 : x.medianDurationMs; },
-    'class': function (x) { return RANK[x.classification] !== undefined ? RANK[x.classification] : 99; },
-    name: function (x) { return (x.suite + ' / ' + x.name).toLowerCase(); }
-  };
-  function currentRows() {
-    var out = [];
-    var j;
-    for (j = 0; j < verdicts.length; j++) {
-      var x = verdicts[j];
-      if (state.cls && x.classification !== state.cls) continue;
-      if (state.tag && (x.tags || []).indexOf(state.tag) === -1) continue;
-      if (state.q) {
-        var hay = (x.suite + ' ' + x.name).toLowerCase();
-        if (hay.indexOf(state.q) === -1) continue;
-      }
-      out.push(x);
-    }
-    var getter = GETTERS[state.sortKey] || GETTERS.score;
-    var dir = state.sortDir === 'asc' ? 1 : -1;
-    out.sort(function (a, b) {
-      var va = getter(a);
-      var vb = getter(b);
-      if (va < vb) return -dir;
-      if (va > vb) return dir;
-      var na = (a.suite + ' / ' + a.name).toLowerCase();
-      var nb = (b.suite + ' / ' + b.name).toLowerCase();
-      if (na < nb) return -1;
-      if (na > nb) return 1;
-      return 0;
-    });
-    return out;
-  }
-
-  // ---------- table rendering ----------
-  var tbody = $('ff-tbody');
-  var showingEl = $('ff-showing');
-  var clearBtn = $('ff-clear');
-
-  function rowEl(rows, v, rowIdx) {
-    var tr = document.createElement('tr');
-    tr.setAttribute('data-idx', String(rowIdx));
-    tr.tabIndex = 0;
-    var td;
-
-    td = el('td', 'num');
-    var scoreCell = el('div', 'score-cell');
-    scoreCell.appendChild(el('span', 'score-num', String(Math.round(v.flakeScore))));
-    var scoreBar = el('div', 'score-bar');
-    var scoreFill = el('i', scoreCls(v.flakeScore));
-    scoreFill.style.width = clamp100(v.flakeScore) + '%';
-    scoreBar.appendChild(scoreFill);
-    scoreCell.appendChild(scoreBar);
-    td.appendChild(scoreCell);
-    tr.appendChild(td);
-
-    tr.appendChild(el('td', 'num', Math.round(v.confidence) + '%'));
-
-    tr.appendChild(el('td', 'num', String(v.runsObserved)));
-
-    td = el('td', 'num');
-    var rate = clamp01(v.passRate);
-    var rateCell = el('div', 'rate-cell');
-    var rateBar = el('div', 'rate-bar');
-    var rateFill = el('i', rateCls(rate));
-    rateFill.style.width = Math.round(rate * 100) + '%';
-    rateBar.appendChild(rateFill);
-    rateCell.appendChild(rateBar);
-    rateCell.appendChild(el('span', 'rate-num', pct(rate)));
-    td.appendChild(rateCell);
-    tr.appendChild(td);
-
-    tr.appendChild(el('td', 'num', fmtDur(v.medianDurationMs)));
-
-    var meta = CLS[v.classification] || CLS.passing;
-    tr.appendChild(el('td', null)).appendChild(el('span', 'badge c-' + meta.color, meta.short));
-
-    td = el('td', 'td-name');
-    var nameDiv = el('div', 'tname');
-    nameDiv.title = v.suite + ' :: ' + v.name + (v.file ? ' (' + v.file + ')' : '') +
-      (v.reportScope ? ' [' + v.reportScope + ']' : '');
-    nameDiv.appendChild(el('span', 'suite', midTrunc(v.suite, 46) + ' ::'));
-    nameDiv.appendChild(el('span', 'nm', midTrunc(v.name, 56)));
-    td.appendChild(nameDiv);
-    tr.appendChild(td);
-
-    td = el('td', 'td-tags');
-    var tags = v.tags || [];
-    var k;
-    for (k = 0; k < tags.length; k++) {
-      td.appendChild(el('span', 'tag ' + (TAG_CLS[tags[k]] || ''), tags[k]));
-    }
-    if (!tags.length) td.appendChild(el('span', 'tag none', '\u2014'));
-    tr.appendChild(td);
-
-    tr.addEventListener('click', function () { openDrawer(rows, rowIdx); });
-    tr.addEventListener('keydown', function (e) {
-      if (e.key === 'Enter' || e.key === ' ') {
-        e.preventDefault();
-        openDrawer(rows, rowIdx);
-      }
-    });
-    return tr;
-  }
-
-  function updateSortHeads() {
-    var heads = document.querySelectorAll('#ff-table thead th[data-key]');
-    Array.prototype.forEach.call(heads, function (th) {
-      var key = th.getAttribute('data-key');
-      var arrow = th.querySelector('.arrow');
-      var active = key === state.sortKey;
-      if (arrow) arrow.textContent = active ? (state.sortDir === 'asc' ? '\u2191' : '\u2193') : '';
-      if (active) th.setAttribute('aria-sort', state.sortDir === 'asc' ? 'ascending' : 'descending');
-      else th.removeAttribute('aria-sort');
-    });
-  }
-
-  var RENDER_CAP = 500;
-  var showAll = false;
-
-  if (showingEl) {
-    showingEl.style.cursor = 'pointer';
-    showingEl.title = 'Click to toggle the render cap';
-    showingEl.addEventListener('click', function () {
-      showAll = !showAll;
-      renderTable();
-    });
-  }
-  if (clearBtn) clearBtn.hidden = true;
-
-  function renderTable() {
-    var rows = currentRows();
-    var frag = document.createDocumentFragment();
-    var limit = showAll ? rows.length : Math.min(rows.length, RENDER_CAP);
-    var j;
-    for (j = 0; j < limit; j++) frag.appendChild(rowEl(rows, rows[j], j));
-    if (tbody) tbody.replaceChildren(frag);
-    var hidden = rows.length - limit;
-    var label = 'Showing ' + limit + ' of ' + verdicts.length + ' tests';
-    if (hidden > 0) label += ' (' + hidden + ' hidden for speed — show all)';
-    if (showingEl) showingEl.textContent = label;
-    if (clearBtn) clearBtn.hidden = !(state.q || state.cls || state.tag);
-    updateSortHeads();
-  }
-
-  function wireSort() {
-    var heads = document.querySelectorAll('#ff-table thead th[data-key]');
-    Array.prototype.forEach.call(heads, function (th) {
-      th.addEventListener('click', function () {
-        var key = th.getAttribute('data-key');
-        if (state.sortKey === key) {
-          state.sortDir = state.sortDir === 'asc' ? 'desc' : 'asc';
-        } else {
-          state.sortKey = key;
-          state.sortDir = (key === 'name' || key === 'class') ? 'asc' : 'desc';
-        }
-        renderTable();
-      });
-    });
-  }
-
-  // ---------- filter input + chips ----------
-  var filterInput = $('ff-filter');
-  var debounceTimer = 0;
-  if (filterInput) {
-    filterInput.addEventListener('input', function () {
-      window.clearTimeout(debounceTimer);
-      var value = filterInput.value;
-      debounceTimer = window.setTimeout(function () {
-        state.q = value.trim().toLowerCase();
-        renderTable();
-      }, 150);
-    });
-  }
-  if (clearBtn) {
-    clearBtn.addEventListener('click', function () {
-      state.q = '';
-      state.cls = null;
-      state.tag = null;
-      if (filterInput) filterInput.value = '';
-      syncChipActive();
-      renderTable();
-    });
-  }
-
-  function chipFilterOf(chip) {
-    if (chip.getAttribute('data-clear') !== null) return { cls: null, tag: null };
-    var c = chip.getAttribute('data-cls');
-    if (c) return { cls: c, tag: null };
-    var t = chip.getAttribute('data-tag');
-    if (t) return { cls: null, tag: t };
-    return null;
-  }
-  function syncChipActive() {
-    var chips = document.querySelectorAll('#ff-chips .chip');
-    Array.prototype.forEach.call(chips, function (chip) {
-      var f = chipFilterOf(chip);
-      var on = false;
-      if (f) {
-        if (f.cls) on = f.cls === state.cls && !state.tag;
-        else if (f.tag) on = f.tag === state.tag && !state.cls;
-        else on = !state.cls && !state.tag;
-      }
-      chip.classList.toggle('active', on);
-      chip.setAttribute('aria-pressed', on ? 'true' : 'false');
-    });
-  }
-  function wireChips() {
-    var chips = document.querySelectorAll('#ff-chips .chip');
-    Array.prototype.forEach.call(chips, function (chip) {
-      chip.addEventListener('click', function () {
-        var f = chipFilterOf(chip);
-        if (!f) return;
-        if (!f.cls && !f.tag) {
-          state.cls = null;
-          state.tag = null;
-        } else if (f.cls && f.cls === state.cls && !state.tag) {
-          state.cls = null;
-        } else if (f.tag && f.tag === state.tag && !state.cls) {
-          state.tag = null;
-        } else {
-          state.cls = f.cls;
-          state.tag = f.tag;
-        }
-        syncChipActive();
-        renderTable();
-      });
-    });
-    syncChipActive();
-  }
-
-  // ---------- runs strip chart ----------
-  function renderRuns() {
-    var wrap = $('ff-runs');
-    if (!wrap) return;
-    var list = runs.slice().sort(function (a, b) {
-      if (a.timestamp < b.timestamp) return -1;
-      if (a.timestamp > b.timestamp) return 1;
-      return 0;
-    }).slice(-50);
-    var sub = $('ff-runs-sub');
-    if (sub) {
-      sub.textContent = list.length + (list.length === 1 ? ' run' : ' runs') + (runs.length > 50 ? ' \u00B7 showing last 50' : '');
-    }
-    var max = 1;
-    var j;
-    for (j = 0; j < list.length; j++) {
-      var total0 = list[j].passCount + list[j].failCount;
-      if (total0 > max) max = total0;
-    }
-    for (j = 0; j < list.length; j++) {
-      var r = list[j];
-      var total = Math.max(1, r.passCount + r.failCount);
-      var col = el('div', 'run-col');
-      var bar = el('div', 'run-bar');
-      bar.style.height = Math.max(6, Math.round((total / max) * 100)) + '%';
-      if (r.failCount > 0) {
-        var segFail = el('div', 'seg seg-fail');
-        segFail.style.height = Math.max(6, Math.round((r.failCount / total) * 100)) + '%';
-        bar.appendChild(segFail);
-      }
-      bar.appendChild(el('div', 'seg seg-pass'));
-      col.appendChild(bar);
-
-      var tip = el('div', 'tip');
-      tip.appendChild(el('div', 'tip-ts', fmtDateTime(r.timestamp)));
-      tip.appendChild(el('div', 'tip-sha', r.commitSha ? shortSha(r.commitSha) : 'no commit sha'));
-      var counts = el('div', 'tip-counts');
-      counts.appendChild(el('span', 'tc-pass', r.passCount + ' pass'));
-      if (r.failCount > 0) counts.appendChild(el('span', 'tc-fail', r.failCount + ' fail'));
-      else counts.appendChild(el('span', 'tc-ok', 'all green'));
-      tip.appendChild(counts);
-      col.appendChild(tip);
-      wrap.appendChild(col);
-    }
-  }
-
-  // ---------- detail drawer ----------
-  var drawer = $('ff-drawer');
-  var backdrop = $('ff-backdrop');
-  var drawerRows = [];
-  var drawerIdx = -1;
-  var current = null;
-  var DONUT_C = 2 * Math.PI * 19;
-
-  function setHBar(barId, valId, n, cls) {
-    var bar = $(barId);
-    var val = $(valId);
-    if (bar) {
-      bar.style.width = clamp100(n) + '%';
-      bar.className = 'hbar-fill ' + cls;
-    }
-    if (val) val.textContent = String(Math.round(n));
-  }
-  function tile(id, text, hot) {
-    var e = $(id);
-    if (e) {
-      e.textContent = text;
-      if (e.parentElement) e.parentElement.classList.toggle('hot', !!hot);
-    }
-  }
-
-  function renderDrawer(v) {
-    current = v;
-    var meta = CLS[v.classification] || CLS.passing;
-
-    var suiteEl = $('ff-dr-suite');
-    if (suiteEl) { suiteEl.textContent = v.suite; suiteEl.title = v.suite; }
-    var nameEl = $('ff-dr-name');
-    if (nameEl) { nameEl.textContent = v.name; nameEl.title = v.name; }
-    var idEl = $('ff-dr-id');
-    if (idEl) idEl.textContent = visible(v.testId);
-
-    var clsEl = $('ff-dr-cls');
-    if (clsEl) { clsEl.textContent = meta.label; clsEl.className = 'badge c-' + meta.color; }
-    var head = drawer ? drawer.querySelector('.dr-head') : null;
-    if (head) head.className = 'dr-head c-' + meta.color;
-
-    var stEl = $('ff-dr-status');
-    if (stEl) {
-      stEl.textContent = 'last: ' + v.lastStatus;
-      stEl.className = 'badge ' + (STATUS_CLS[v.lastStatus] || 'st-pass');
-    }
-    var seenEl = $('ff-dr-seen');
-    if (seenEl) seenEl.textContent = 'last seen ' + fmtDateTime(v.lastSeen);
-
-    var rate = clamp01(v.passRate);
-    var arc = $('ff-dr-donut');
-    if (arc) {
-      arc.setAttribute('stroke-dasharray', (rate * DONUT_C).toFixed(2) + ' ' + DONUT_C.toFixed(2));
-      arc.setAttribute('class', 'donut-fg ' + (rate >= 0.9 ? 'ok' : (rate >= 0.5 ? 'warn' : 'bad')));
-    }
-    var donutVal = $('ff-dr-donut-v');
-    if (donutVal) donutVal.textContent = pct(rate);
-
-    setHBar('ff-dr-score-bar', 'ff-dr-score-v', v.flakeScore, scoreCls(v.flakeScore));
-    setHBar('ff-dr-conf-bar', 'ff-dr-conf-v', v.confidence, confCls(v.confidence));
-
-    tile('ff-dr-runs', String(v.runsObserved), false);
-    tile('ff-dr-med', fmtDur(v.medianDurationMs), false);
-    tile('ff-dr-p95', fmtDur(v.p95DurationMs), false);
-    tile('ff-dr-flips', String(v.sameShaFlips || 0), (v.sameShaFlips || 0) > 0);
-    tile('ff-dr-resc', String(v.retryRescues || 0), (v.retryRescues || 0) > 0);
-    tile('ff-dr-dirs', String(v.directionChanges || 0), (v.directionChanges || 0) > 0);
-
-    var msgBlock = $('ff-dr-msg-block');
-    var msgPre = $('ff-dr-msg');
-    if (msgBlock && msgPre) {
-      if (v.lastMessage) {
-        msgBlock.style.display = '';
-        msgPre.textContent = v.lastMessage;
-      } else {
-        msgBlock.style.display = 'none';
-      }
-    }
-    var cmd = $('ff-dr-cmd');
-    if (cmd) cmd.textContent = 'flakefinder quarantine add ' + visible(v.testId);
-  }
-
-  function highlightDrawerRow() {
-    if (!tbody) return;
-    var prev = tbody.querySelector('tr.selected');
-    if (prev) prev.classList.remove('selected');
-    var cur = tbody.querySelector('tr[data-idx="' + drawerIdx + '"]');
-    if (cur) cur.classList.add('selected');
-  }
-  function openDrawer(rows, rowIdx) {
-    if (!drawer || !rows.length) return;
-    drawerRows = rows;
-    drawerIdx = rowIdx;
-    renderDrawer(rows[rowIdx]);
-    drawer.classList.add('open');
-    drawer.setAttribute('aria-hidden', 'false');
-    if (backdrop) backdrop.classList.add('open');
-    highlightDrawerRow();
-    var closeBtn = $('ff-dr-close');
-    if (closeBtn) closeBtn.focus();
-  }
-  function closeDrawer() {
-    if (drawer) {
-      drawer.classList.remove('open');
-      drawer.setAttribute('aria-hidden', 'true');
-    }
-    if (backdrop) backdrop.classList.remove('open');
-    if (tbody) {
-      var prev = tbody.querySelector('tr.selected');
-      if (prev) prev.classList.remove('selected');
-    }
-  }
-  function stepDrawer(delta) {
-    if (!drawerRows.length) return;
-    drawerIdx = (drawerIdx + delta + drawerRows.length) % drawerRows.length;
-    renderDrawer(drawerRows[drawerIdx]);
-    highlightDrawerRow();
-  }
-  function isTypingTarget(e) {
-    var t = e.target;
-    return !!t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable === true);
-  }
-  document.addEventListener('keydown', function (e) {
-    var open = drawer && drawer.classList.contains('open');
-    if (e.key === 'Escape') {
-      if (open) closeDrawer();
-      return;
-    }
-    if (!open) return;
-    if (e.key === 'ArrowRight' && !isTypingTarget(e)) { e.preventDefault(); stepDrawer(1); }
-    else if (e.key === 'ArrowLeft' && !isTypingTarget(e)) { e.preventDefault(); stepDrawer(-1); }
-  });
-
-  // ---------- clipboard ----------
-  function flashCopyStatus(btn, copied) {
-    if (!btn) return;
-    var original = btn.getAttribute('data-label') || btn.textContent;
-    btn.setAttribute('data-label', original);
-    btn.textContent = copied ? 'Copied!' : 'Copy failed';
-    btn.classList.toggle('copied', copied);
-    window.setTimeout(function () {
-      btn.textContent = original;
-      btn.classList.remove('copied');
-    }, 1400);
-  }
-  function copyText(text, btn) {
-    function fallback() {
-      var ta = document.createElement('textarea');
-      ta.value = text;
-      ta.setAttribute('readonly', '');
-      ta.style.position = 'fixed';
-      ta.style.opacity = '0';
-      document.body.appendChild(ta);
-      ta.select();
-      var copied = false;
-      try { copied = document.execCommand('copy'); } catch (err) { /* copy unavailable */ }
-      document.body.removeChild(ta);
-      flashCopyStatus(btn, copied);
-    }
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).then(function () { flashCopyStatus(btn, true); }, fallback);
-    } else {
-      fallback();
-    }
-  }
-  function wireCopy(btnId, getText) {
-    var btn = $(btnId);
-    if (btn) btn.addEventListener('click', function () { copyText(getText(), btn); });
-  }
-  wireCopy('ff-dr-copy-id', function () { return current ? current.testId : ''; });
-  wireCopy('ff-dr-copy-cmd', function () { return current ? 'flakefinder quarantine add ' + current.testId : ''; });
-  var drClose = $('ff-dr-close');
-  if (drClose) drClose.addEventListener('click', closeDrawer);
-  if (backdrop) backdrop.addEventListener('click', closeDrawer);
-
-  // ---------- init ----------
-  if ($('ff-table')) {
-    wireChips();
-    wireSort();
-    renderRuns();
-    renderTable();
-  }
-})();
-`;
-  return String.raw`<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="color-scheme" content="dark light">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="generator" content="flakefinder">
-<title>flakefinder dashboard</title>
-<style>${css}</style>
-</head>
-<body>
-<div class="page">
-  <header class="ff-header">
-    <div class="brand">
-      <span class="logo" aria-hidden="true">&#10052;</span>
-      <span class="wordmark">flakefinder</span>
-      <span class="ver" id="ff-version"></span>
-    </div>
-    <div class="spacer"></div>
-    <div class="meta">Generated <b id="ff-generated"></b></div>
-    <button type="button" id="ff-toggle" class="btn" aria-label="Toggle color theme"><span id="ff-toggle-ico" aria-hidden="true"></span><span id="ff-toggle-lbl"></span></button>
-  </header>
-  ${hasVerdicts ? chips : ""}
-  ${hasVerdicts ? runsSection : ""}
-  ${hasVerdicts ? tableSection : ""}
-  ${hasVerdicts ? "" : emptyState}
-  <footer class="ff-foot">
-    <span>Self-contained offline dashboard &mdash; data embedded at generation time, no network requests.</span>
-    <span>flakefinder</span>
-  </footer>
-</div>
-${hasVerdicts ? drawerMarkup : ""}
-<script id="ff-data" type="application/json">${json}</script>
-<script>${appJs}</script>
-</body>
-</html>`;
-}
-
-// src/types.ts
-var FLAKEFINDER_VERSION = "1.2.0";
-
-// src/report/json.ts
-var JSON_SCHEMA_VERSION = 1;
-function renderJson(verdicts, cfg) {
-  const payload = {
-    schemaVersion: JSON_SCHEMA_VERSION,
-    generatedAt: (/* @__PURE__ */ new Date()).toISOString(),
-    flakefinderVersion: FLAKEFINDER_VERSION,
-    config: cfg,
-    verdicts: verdicts.map((v) => {
-      const name = redact(v.name);
-      const suite = redact(v.suite);
-      const file = v.file === void 0 ? void 0 : redact(v.file);
-      const reportScope = v.reportScope === void 0 ? void 0 : redact(v.reportScope);
-      const lastMessage = v.lastMessage ? redact(v.lastMessage) : v.lastMessage;
-      if (name === v.name && suite === v.suite && file === v.file && reportScope === v.reportScope && lastMessage === v.lastMessage)
-        return v;
-      return { ...v, name, suite, file, reportScope, lastMessage };
-    })
-  };
-  return JSON.stringify(payload, null, 2);
-}
-
-// src/report/markdown.ts
-var PR_COMMENT_MARKER = "<!-- flakefinder:report -->";
-var FLAKY_CLASSES = ["flaky-confirmed", "flaky-retry", "flaky-suspected"];
-function isFlaky(v) {
-  return FLAKY_CLASSES.includes(v.classification);
-}
-function escapeMarkdownInline(s) {
-  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/[[\]]/g, "\\$&").replace(/@(?=[A-Za-z0-9_-])/g, "@\u200D").replace(/\|/g, "\\|");
-}
-function cell(s, max = 80) {
-  if (!s) return "";
-  const oneLine = escapeControlChars(redact(s).replace(/\r?\n/g, " "));
-  return escapeMarkdownInline(truncateCodePoints(oneLine, max));
-}
-function fenceFor(content) {
-  let longest = 0;
-  for (const m of content.matchAll(/`+/g)) longest = Math.max(longest, m[0].length);
-  return "`".repeat(Math.max(3, longest + 1));
-}
-function classLabel(v) {
-  switch (v.classification) {
-    case "flaky-confirmed":
-      return "flaky \u2705\u274C";
-    case "flaky-retry":
-      return "flaky \u{1F501}";
-    case "flaky-suspected":
-      return "flaky \u2753";
-    case "failing":
-      return "failing";
-    case "new-failure":
-      return "new failure";
-    case "passing":
-      return "passing";
-    case "skipped":
-      return "skipped";
-    case "gone":
-      return "gone";
-  }
-}
-function table(rows) {
-  const lines = [
-    "| Test | Suite | Class | Score | Conf | \u0394 |",
-    "| --- | --- | --- | --- | --- | --- |"
-  ];
-  for (const { v, delta } of rows) {
-    lines.push(
-      `| ${cell(v.name, 60)} | ${cell(v.suite, 40)} | ${classLabel(v)} | ${v.flakeScore} | ${v.confidence}% | ${delta} |`
-    );
-  }
-  return lines.join("\n");
-}
-var PR_COMMENT_MAX_ROWS = 50;
-var PR_COMMENT_MAX_CHARS = 6e4;
-function buildPrComment(verdicts, previous, opts = {}) {
-  const maxRows = opts.maxRows ?? PR_COMMENT_MAX_ROWS;
-  const maxChars = opts.maxChars ?? PR_COMMENT_MAX_CHARS;
-  const prevFlaky = new Set((previous ?? []).filter(isFlaky).map((v) => v.testId));
-  const prevScore = new Map((previous ?? []).map((v) => [v.testId, v.flakeScore]));
-  const flaky = verdicts.filter(isFlaky).sort((a, b) => b.flakeScore - a.flakeScore);
-  const newFlakes = flaky.filter((v) => !prevFlaky.has(v.testId));
-  const failing = verdicts.filter(
-    (v) => v.classification === "failing" || v.classification === "new-failure"
-  );
-  const deltaOf = (v) => {
-    if (!previous) return "\u2014";
-    if (!prevFlaky.has(v.testId)) return "**new**";
-    const d = v.flakeScore - (prevScore.get(v.testId) ?? 0);
-    return d === 0 ? "=" : d > 0 ? `\u2191${d}` : `\u2193${-d}`;
-  };
-  const head = [PR_COMMENT_MARKER, "## \u{1F40D} flakefinder", ""];
-  const noFlakes = failing.length === 0 ? "\u2705" : `**${failing.length} failing** \xB7`;
-  const summary2 = flaky.length === 0 ? `${noFlakes} no flakes detected among ${verdicts.length} tracked tests` : `**${flaky.length} flaky** (${newFlakes.length} new \xB7 ${flaky.length - newFlakes.length} known) \xB7 ${failing.length} failing \xB7 ${verdicts.length} tracked`;
-  head.push(summary2);
-  if (previous === null && flaky.length > 0) head.push("_first run \u2014 building history_");
-  head.push("");
-  const dashboard = opts.dashboardArtifact;
-  const footer = [
-    "---",
-    dashboard ? `_\u{1F4CA} HTML dashboard uploaded as artifact \`${dashboard}\` \xB7 docs: \`docs/github-action.md\`_` : "_docs: `docs/github-action.md`_"
-  ];
-  const seeMore = dashboard ? " \u2014 see the dashboard artifact" : "";
-  const size = (lines) => lines.reduce((n, l) => n + l.length + 1, 0);
-  let budget = maxChars - size(head) - size(footer) - 400;
-  const body3 = [];
-  if (flaky.length > 0) {
-    const tableLines = table([]).split("\n");
-    budget -= size(tableLines);
-    let shown = 0;
-    for (const v of flaky) {
-      if (shown >= maxRows) break;
-      const row = table([{ v, delta: deltaOf(v) }]).split("\n")[2];
-      if (row.length + 1 > budget) break;
-      tableLines.push(row);
-      budget -= row.length + 1;
-      shown++;
-    }
-    body3.push(...tableLines);
-    if (flaky.length > shown) {
-      body3.push(
-        "",
-        `_\u2026and ${flaky.length - shown} more flaky test(s) not shown in this table${seeMore}._`
-      );
-    }
-    body3.push("");
-  }
-  let detailCount = 0;
-  for (const v of newFlakes.slice(0, 5)) {
-    const message = truncateCodePoints(
-      redact(v.lastMessage ?? "(no failure message recorded)"),
-      400
-    );
-    const fence = fenceFor(message);
-    const block = [
-      `<details><summary><code>${cell(v.name, 60)}</code> \u2014 score ${v.flakeScore}</summary>`,
-      "",
-      `${fence}text`,
-      message,
-      fence,
-      "",
-      "Quarantine it:",
-      "",
-      "```bash",
-      `flakefinder quarantine add ${v.testId}`,
-      "```",
-      "",
-      "</details>",
-      ""
-    ];
-    if (size(block) > budget) break;
-    body3.push(...block);
-    budget -= size(block);
-    detailCount++;
-  }
-  if (newFlakes.length > detailCount) {
-    body3.push(
-      `_\u2026and ${newFlakes.length - detailCount} more new flake(s)${seeMore || " without details here"}._`,
-      ""
-    );
-  }
-  return [...head, ...body3, ...footer].join("\n");
-}
-
-// src/store/history-store.ts
-var import_node_crypto5 = require("crypto");
-var import_node_fs5 = require("fs");
-var import_node_os5 = require("os");
-var import_node_path2 = __toESM(require("path"), 1);
-
-// src/util/atomic-rename.ts
+// src/util/glob.ts
 var import_node_fs4 = require("fs");
-var RETRYABLE = /* @__PURE__ */ new Set(["EPERM", "EACCES", "EBUSY"]);
-var RETRY_ATTEMPTS = 30;
-function sleepSync(ms) {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-}
-function renameOverSync(from, to, opts = {}) {
-  const platform2 = opts.platform ?? process.platform;
-  if (platform2 !== "win32") {
-    (0, import_node_fs4.renameSync)(from, to);
-    return;
-  }
-  const attempts = opts.attempts ?? RETRY_ATTEMPTS;
-  for (let attempt = 0; ; attempt++) {
-    try {
-      (0, import_node_fs4.renameSync)(from, to);
-      return;
-    } catch (err) {
-      const code = err.code ?? "";
-      if (attempt + 1 >= attempts || !RETRYABLE.has(code)) throw err;
-      sleepSync(Math.min(5 * (attempt + 1), 100));
+var import_node_path2 = __toESM(require("path"), 1);
+var SKIP_DIRS = /* @__PURE__ */ new Set(["node_modules", ".git", "dist", "coverage"]);
+function globToRegExp(pattern, caseInsensitive) {
+  const parts = pattern.split("/").filter((p) => p.length > 0);
+  let re = "^";
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
+    if (part === "**") {
+      re += "(?:[^/]+/)*";
+      if (i === parts.length - 1) re += "[^/]*";
+      continue;
     }
+    let seg = "";
+    for (const ch of part) {
+      if (ch === "*") seg += "[^/]*";
+      else if (ch === "?") seg += "[^/]";
+      else seg += ch.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+    }
+    re += seg;
+    if (i < parts.length - 1) re += "/";
   }
+  if (!re.endsWith("$")) re += "$";
+  return new RegExp(re, caseInsensitive ? "i" : void 0);
 }
-
-// src/store/history-store.ts
-function snapshotPath(storeDir) {
-  return import_node_path2.default.join(storeDir, "verdicts-snapshot.json");
+function normalizeGlob(pattern) {
+  const posix = pattern.replace(/\\/g, "/").replace(/^\.\//, "");
+  return posix.includes("/") ? posix : `**/${posix}`;
 }
-var STORE_FORMAT_VERSION = 1;
-var StoreBusyError = class extends Error {
-};
-var LOCK_STALE_MS = 3e4;
-var lockWaitState = new Int32Array(new SharedArrayBuffer(4));
-function lockInTransition(code) {
-  return process.platform === "win32" && (code === "EPERM" || code === "EBUSY");
+function matchesReportGlob(relativePath, pattern) {
+  return globToRegExp(normalizeGlob(pattern), process.platform === "win32").test(
+    relativePath.replace(/\\/g, "/")
+  );
 }
-function uniqueSuffix() {
-  return `${process.pid}-${(0, import_node_crypto5.randomBytes)(6).toString("hex")}`;
-}
-function lockAgeMs(lockPath, content) {
-  if (content) {
+function matchGlobs(cwd, patterns) {
+  if (patterns.length === 0) return [];
+  const caseInsensitive = process.platform === "win32";
+  const normalized = patterns.map(normalizeGlob);
+  const regexps = normalized.map((p) => globToRegExp(p, caseInsensitive));
+  const matches = /* @__PURE__ */ new Set();
+  const walk3 = (dir2, rel) => {
+    let entries;
     try {
-      const holder = JSON.parse(content);
-      if (typeof holder.epoch === "number" && Number.isFinite(holder.epoch)) {
-        return Date.now() - holder.epoch;
-      }
+      entries = (0, import_node_fs4.readdirSync)(dir2, { withFileTypes: true });
     } catch {
-    }
-  }
-  try {
-    return Date.now() - (0, import_node_fs5.statSync)(lockPath).mtimeMs;
-  } catch {
-    return null;
-  }
-}
-function ownerMayBeAlive(content) {
-  let owner;
-  try {
-    owner = JSON.parse(content);
-  } catch {
-    return false;
-  }
-  if (!isJsonObject2(owner)) return false;
-  if (typeof owner.host === "string" && owner.host !== (0, import_node_os5.hostname)()) return true;
-  if (typeof owner.pid !== "number" || !Number.isInteger(owner.pid) || owner.pid <= 0 || owner.pid > 2147483647) {
-    return false;
-  }
-  try {
-    process.kill(owner.pid, 0);
-    return true;
-  } catch (err) {
-    return err.code !== "ESRCH";
-  }
-}
-function breakStaleLock(lockPath, observed) {
-  if (ownerMayBeAlive(observed)) return false;
-  const generation = (0, import_node_crypto5.createHash)("sha256").update(observed).digest("hex").slice(0, 24);
-  const claim = `${lockPath}.recover-${generation}`;
-  let fd;
-  try {
-    fd = (0, import_node_fs5.openSync)(claim, "wx");
-  } catch {
-    return false;
-  }
-  try {
-    const current = (0, import_node_fs5.readFileSync)(lockPath, "utf8");
-    const age = lockAgeMs(lockPath, current);
-    if (current !== observed || age === null || age <= LOCK_STALE_MS) return false;
-    (0, import_node_fs5.rmSync)(lockPath);
-    return true;
-  } catch {
-    return false;
-  } finally {
-    (0, import_node_fs5.closeSync)(fd);
-    (0, import_node_fs5.rmSync)(claim, { force: true });
-  }
-}
-var warningListeners = /* @__PURE__ */ new Set();
-function lastRuns(records, maxRuns) {
-  if (records.length <= maxRuns) return records;
-  const kept = /* @__PURE__ */ new Set();
-  for (let i = records.length - 1; i >= 0 && kept.size < maxRuns; i--) {
-    kept.add(records[i].runId);
-  }
-  if (kept.size === new Set(records.map((r) => r.runId)).size) return records;
-  return records.filter((r) => kept.has(r.runId));
-}
-function isJsonObject2(value) {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-function isTestStatus(status) {
-  return status === "pass" || status === "fail" || status === "skip" || status === "error";
-}
-function isOptionalString(value) {
-  return value === void 0 || typeof value === "string";
-}
-function isTestResult(result) {
-  return isJsonObject2(result) && typeof result.testId === "string" && typeof result.suite === "string" && typeof result.name === "string" && isTestStatus(result.status) && (result.durationMs === null || Number.isFinite(result.durationMs)) && isOptionalString(result.message) && isOptionalString(result.stack) && isOptionalString(result.file) && isOptionalString(result.playwrightProject) && isOptionalString(result.reportScope) && (result.reportedOutcome === void 0 || result.reportedOutcome === "expected" || result.reportedOutcome === "unexpected" || result.reportedOutcome === "flaky" || result.reportedOutcome === "skipped") && (result.attempts === void 0 || Array.isArray(result.attempts) && result.attempts.every(isTestStatus));
-}
-function hasValidRunData(record) {
-  return typeof record.runId === "string" && typeof record.timestamp === "string" && // Older or hand-authored history can omit execution metadata.
-  (record.attempt === void 0 || Number.isInteger(record.attempt)) && isOptionalString(record.commitSha) && isOptionalString(record.branch) && isOptionalString(record.ciRunId) && isOptionalString(record.reportFile) && Array.isArray(record.results) && record.results.every(isTestResult);
-}
-var HistoryStore = class _HistoryStore {
-  path;
-  warnings = [];
-  /** Schema version read from the file header; null for legacy header-less stores. */
-  formatVersion = null;
-  /**
-   * Set when `history.jsonl` exists but could not be read at all (EISDIR,
-   * EACCES, …): the store then behaves as empty, but callers that diagnose
-   * setup (doctor) must treat it as a hard failure, not as "0 runs".
-   * Holds `<errno>: <message>`; null when the file was read or is absent.
-   */
-  unreadable = null;
-  loaded = false;
-  records = [];
-  /** Content of the lock file this instance wrote; release only removes a lock that still matches. */
-  lockToken = null;
-  constructor(storeDir) {
-    this.path = import_node_path2.default.join(storeDir, "history.jsonl");
-  }
-  /**
-   * Record a warning on this instance and tell any subscribers. Callers that
-   * never see the instance — `run` goes through runLive, which keeps its
-   * store private — subscribe instead of losing e.g. "prune skipped".
-   */
-  warn(message, first = false) {
-    if (first) this.warnings.unshift(message);
-    else this.warnings.push(message);
-    for (const listener of warningListeners) listener(message);
-  }
-  ensureStoreDir() {
-    (0, import_node_fs5.mkdirSync)(import_node_path2.default.dirname(this.path), { recursive: true });
-  }
-  ensureLoaded() {
-    if (this.loaded) return;
-    this.loaded = true;
-    if (!(0, import_node_fs5.existsSync)(this.path)) return;
-    let raw;
-    try {
-      raw = (0, import_node_fs5.readFileSync)(this.path, "utf8");
-    } catch (err) {
-      const e = err;
-      const code = e.code ?? "error";
-      this.unreadable = e.message.startsWith(code) ? e.message : `${code}: ${e.message}`;
-      this.warn(`history store unreadable (${code}): ${this.path}`);
       return;
     }
-    let start = 0;
-    let lineNo = 0;
-    while (start < raw.length) {
-      let end = raw.indexOf("\n", start);
-      if (end === -1) end = raw.length;
-      const line = raw.slice(start, end).trim();
-      lineNo++;
-      this.processLine(line, lineNo);
-      start = end + 1;
-    }
-    if (this.formatVersion !== null && this.formatVersion > STORE_FORMAT_VERSION) {
-      this.warn(
-        `store format v${this.formatVersion} is newer than this flakefinder (v${STORE_FORMAT_VERSION}) \u2014 some records may be unreadable`,
-        true
-      );
-    }
-  }
-  processLine(line, i) {
-    if (!line) return;
-    let parsed;
-    try {
-      parsed = JSON.parse(line);
-    } catch {
-      if (this.warnings.length < 10) {
-        this.warn(`skipping corrupt line ${i} in ${this.path}`);
+    for (const entry of entries) {
+      const relPath = rel ? `${rel}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) {
+        const name = caseInsensitive ? entry.name.toLowerCase() : entry.name;
+        if (entry.name.startsWith(".") || SKIP_DIRS.has(name)) continue;
+        walk3(import_node_path2.default.join(dir2, entry.name), relPath);
+      } else if (entry.isFile()) {
+        if (regexps.some((re) => re.test(relPath))) matches.add(import_node_path2.default.join(dir2, entry.name));
       }
-      return;
     }
-    if (!isJsonObject2(parsed)) {
-      if (this.warnings.length < 10) {
-        this.warn(`skipping record-shaped garbage at line ${i} in ${this.path}`);
-      }
-      return;
-    }
-    if (parsed.runId === void 0 && parsed.results === void 0) {
-      if (typeof parsed.version === "number") {
-        if (i === 1) this.formatVersion = parsed.version;
-        else if (this.warnings.length < 10) {
-          this.warn(`unexpected schema marker at line ${i} \u2014 skipped`);
-        }
-        return;
-      }
-      if (this.warnings.length < 10) {
-        this.warn(`skipping record-shaped garbage at line ${i} in ${this.path}`);
-      }
-      return;
-    }
-    if (!hasValidRunData(parsed)) {
-      if (this.warnings.length < 10) {
-        this.warn(`skipping invalid record at line ${i} in ${this.path}`);
-      }
-      return;
-    }
-    parsed.attempt ??= 1;
-    this.records.push(parsed);
-  }
-  /** Append one complete line even if a prior write ended before its newline. */
-  appendLine(run) {
-    const line = JSON.stringify(run);
-    const fd = (0, import_node_fs5.openSync)(this.path, "a+");
-    try {
-      const size = (0, import_node_fs5.fstatSync)(fd).size;
-      let prefix3 = "";
-      if (size === 0) {
-        prefix3 = `${JSON.stringify({ version: STORE_FORMAT_VERSION })}
-`;
-      } else {
-        const tail = Buffer.alloc(1);
-        (0, import_node_fs5.readSync)(fd, tail, 0, 1, size - 1);
-        if (tail[0] !== 10) prefix3 = "\n";
-      }
-      (0, import_node_fs5.writeFileSync)(fd, `${prefix3}${line}
-`, "utf8");
-      if (size === 0) this.formatVersion = STORE_FORMAT_VERSION;
-    } finally {
-      (0, import_node_fs5.closeSync)(fd);
-    }
-  }
-  get lockPath() {
-    return `${this.path}.lock`;
-  }
-  /**
-   * Advisory lock around writes (append/prune). Two CI matrix shards writing
-   * multi-KB records can interleave in one append and corrupt a line — the
-   * lock serializes them. Busy-waits in ≤50 ms slices (Atomics.wait) up to 2 s
-   * before giving up with an actionable error; a lock older than 30 s is
-   * reclaimed only when its host/process information permits recovery.
-   *
-   * The lock file is created atomically WITH its content (write a private
-   * temp file, then link() it into place — link fails if the lock exists), so
-   * competitors never see a half-written lock. Empty/unparseable locks (older
-   * flakefinder versions, torn writes) are aged by mtime, and stale locks are
-   * reclaimed one waiter at a time (breakStaleLock).
-   */
-  acquireLock() {
-    const deadline = Date.now() + 2e3;
-    for (; ; ) {
-      if (this.tryCreateLock()) return;
-      if (Date.now() >= deadline) {
-        throw new StoreBusyError(
-          `history store is busy (held by another flakefinder process for >2s): ${this.lockPath}. Run ingest steps serially, or give each CI shard its own storeDir. If the writer stopped on another host or during lock recovery, verify all writers have stopped before removing the abandoned lock and its .recover-* file.`
-        );
-      }
-      let content;
-      try {
-        content = (0, import_node_fs5.readFileSync)(this.lockPath, "utf8");
-      } catch (err) {
-        const code = err.code;
-        if (code === "ENOENT") continue;
-        if (!lockInTransition(code)) {
-          throw this.lockError(code, "exists but cannot be read as a lock file");
-        }
-      }
-      if (content !== void 0) {
-        const ageMs = lockAgeMs(this.lockPath, content);
-        if (ageMs === null) continue;
-        if (ageMs > LOCK_STALE_MS && breakStaleLock(this.lockPath, content)) continue;
-      }
-      Atomics.wait(lockWaitState, 0, 0, 50);
-    }
-  }
-  lockError(code, what) {
-    return new Error(
-      `history store lock ${this.lockPath} ${what} (${code ?? "error"}) \u2014 check that the store directory is writable and that the lock path is not a directory`
-    );
-  }
-  /**
-   * One attempt to take the lock: true on success, false when another process
-   * holds it (EEXIST) or Windows reports it is in transition. Permanent errors
-   * such as a read-only directory (EACCES,
-   * EROFS), missing dir, … — throws: retrying cannot fix it, and treating it
-   * as "held" used to spin forever.
-   */
-  tryCreateLock() {
-    const token = JSON.stringify({
-      pid: process.pid,
-      host: (0, import_node_os5.hostname)(),
-      epoch: Date.now(),
-      nonce: (0, import_node_crypto5.randomBytes)(6).toString("hex")
-    });
-    const tmp = `${this.lockPath}.${uniqueSuffix()}.tmp`;
-    try {
-      (0, import_node_fs5.writeFileSync)(tmp, token, "utf8");
-    } catch (err) {
-      throw this.lockError(err.code, "cannot be created");
-    }
-    try {
-      (0, import_node_fs5.linkSync)(tmp, this.lockPath);
-      this.lockToken = token;
-      return true;
-    } catch (err) {
-      const code = err.code;
-      if (code === "EEXIST") return false;
-      try {
-        (0, import_node_fs5.writeFileSync)(this.lockPath, token, { flag: "wx" });
-        this.lockToken = token;
-        return true;
-      } catch (err2) {
-        const code2 = err2.code;
-        if (code2 === "EEXIST" || lockInTransition(code2)) return false;
-        throw this.lockError(code2, "cannot be created");
-      }
-    } finally {
-      (0, import_node_fs5.rmSync)(tmp, { force: true });
-    }
-  }
-  releaseLock() {
-    const token = this.lockToken;
-    this.lockToken = null;
-    try {
-      if ((0, import_node_fs5.readFileSync)(this.lockPath, "utf8") === token) (0, import_node_fs5.rmSync)(this.lockPath, { force: true });
-    } catch {
-    }
-  }
-  loadAll() {
-    this.ensureLoaded();
-    return [...this.records];
-  }
-  runs() {
-    this.ensureLoaded();
-    return [...this.records];
-  }
-  /**
-   * Write paths must not surface raw EISDIR/EACCES: a directory (or other
-   * non-file) at the store path is a setup error that should name the file.
-   */
-  assertWritableFile() {
-    if ((0, import_node_fs5.existsSync)(this.path) && !(0, import_node_fs5.statSync)(this.path).isFile()) {
-      throw new Error(
-        `history store ${this.path} exists but is not a regular file \u2014 delete or rename it (flakefinder recreates it on the next write)`
-      );
-    }
-  }
-  /**
-   * Appends without reading the store: when this instance has not loaded the
-   * file yet, the record simply becomes part of the next (lazy) read.
-   */
-  append(run) {
-    this.ensureStoreDir();
-    this.assertWritableFile();
-    this.acquireLock();
-    try {
-      try {
-        this.appendLine(run);
-      } catch (err) {
-        const e = err;
-        throw new Error(
-          `cannot write history store ${this.path} (${e.code ?? "error"}) \u2014 check it is a writable regular file`
-        );
-      }
-      if (this.loaded) this.records.push(run);
-    } finally {
-      this.releaseLock();
-    }
-  }
-  /**
-   * Keep only the last `maxRuns` RUNS (distinct runIds — one `run` with
-   * retries writes one record per attempt, all sharing a runId, and they are
-   * kept or dropped together); rewrite the file atomically.
-   * Re-reads the file FRESH inside the lock: a stale in-memory snapshot
-   * would silently delete records another process appended between our load
-   * and this prune (verified 10/10 with two concurrent ingests before the
-   * fix). In-memory records are resynced to the fresh state — including an
-   * empty one: the stale view is only kept when the fresh read FAILED, and
-   * then nothing is rewritten.
-   */
-  prune(maxRuns) {
-    if (this.unreadable) return;
-    if (!(0, import_node_fs5.existsSync)(this.path)) return;
-    this.ensureStoreDir();
-    try {
-      this.acquireLock();
-    } catch (err) {
-      if (!(err instanceof StoreBusyError)) throw err;
-      this.warn(`history store busy \u2014 prune skipped this time: ${this.path}`);
-      return;
-    }
-    try {
-      const fresh = new _HistoryStore(import_node_path2.default.dirname(this.path));
-      const source = fresh.runs();
-      if (fresh.unreadable !== null) {
-        if (this.loaded) {
-          this.warn(`history store unreadable during prune \u2014 not pruned: ${this.path}`);
-        } else {
-          this.adopt(fresh);
-        }
-        return;
-      }
-      if (fresh.formatVersion !== null && fresh.formatVersion > STORE_FORMAT_VERSION) {
-        this.adopt(fresh);
-        this.warn(
-          `history prune skipped for newer store format v${fresh.formatVersion}: ${this.path}`
-        );
-        return;
-      }
-      const keep = lastRuns(source, maxRuns);
-      if (keep.length === source.length) {
-        this.adopt(fresh);
-        return;
-      }
-      const version5 = STORE_FORMAT_VERSION;
-      const tmp = `${this.path}.tmp`;
-      const fd = (0, import_node_fs5.openSync)(tmp, "w");
-      try {
-        (0, import_node_fs5.writeFileSync)(fd, `${JSON.stringify({ version: version5 })}
-`, "utf8");
-        for (const r of keep) (0, import_node_fs5.writeFileSync)(fd, `${JSON.stringify(r)}
-`, "utf8");
-      } finally {
-        (0, import_node_fs5.closeSync)(fd);
-      }
-      renameOverSync(tmp, this.path);
-      this.adopt(fresh);
-      this.records = keep;
-      this.formatVersion = version5;
-    } finally {
-      this.releaseLock();
-    }
-  }
-  /** Resync this instance's view to a fresh read of the same store. */
-  adopt(fresh) {
-    if (!this.loaded) this.warnings.push(...fresh.warnings);
-    this.loaded = true;
-    this.records = fresh.runs();
-    this.formatVersion = fresh.formatVersion;
-    this.unreadable = fresh.unreadable;
-  }
-};
+  };
+  walk3(cwd, "");
+  return [...matches].sort();
+}
 
 // src/util/project-results.ts
 var statusSeverity = { skip: 0, pass: 1, fail: 2, error: 3 };
@@ -131403,624 +129309,24 @@ function reconcileReportResults(records, warn) {
   });
 }
 
-// src/action/baseline.ts
-var import_node_crypto6 = require("crypto");
-var import_node_fs6 = require("fs");
-var import_node_path3 = __toESM(require("path"), 1);
-var CACHE_KEY_PREFIX = "flakefinder-history-";
-function cacheLeg(job, scope) {
-  return (0, import_node_crypto6.createHash)("sha256").update(`${job}\0${scope.workingDirectory}\0${scope.historyKey}`).digest("hex").slice(0, 8);
-}
-function cacheKeys(gh, scope = { workingDirectory: ".", historyKey: "" }) {
-  const leg = cacheLeg(gh.job, scope);
-  const parts = [gh.sha, gh.runId, gh.runAttempt].filter((p) => p !== "");
-  return {
-    leg,
-    saveKey: `${CACHE_KEY_PREFIX}${leg}-${parts.join("-")}`,
-    restoreKeys: [
-      ...gh.runId && Number(gh.runAttempt) > 1 ? [`${CACHE_KEY_PREFIX}${leg}-${gh.sha}-${gh.runId}-`] : [],
-      `${CACHE_KEY_PREFIX}${leg}-`
-    ]
-  };
-}
-function baselinePath(storeDir) {
-  return import_node_path3.default.join(storeDir, "action-baseline.json");
-}
-function readJson(file) {
-  if (!(0, import_node_fs6.existsSync)(file)) return null;
-  try {
-    return { ok: true, value: JSON.parse((0, import_node_fs6.readFileSync)(file, "utf8")) };
-  } catch {
-    return { ok: false };
-  }
-}
-function usableVerdicts(value) {
-  return Array.isArray(value) && value.every(
-    (v) => v !== null && typeof v === "object" && typeof v.testId === "string" && typeof v.classification === "string" && Number.isFinite(v.flakeScore)
-  );
-}
-function resolveBaseline(storeDir, runId, file = baselinePath(storeDir)) {
-  const warnings = [];
-  let previous = null;
-  let source = "none";
-  const recorded = readJson(file);
-  const rec = recorded?.ok ? recorded.value : null;
-  if (recorded && (!rec || typeof rec !== "object" || typeof rec.runId !== "string")) {
-    warnings.push("recorded baseline unreadable; treating this as a first run");
-  } else if (runId !== "" && rec !== null && typeof rec === "object" && rec.runId === runId) {
-    if (rec.previous === null || usableVerdicts(rec.previous)) {
-      previous = rec.previous;
-      source = "earlier-attempt";
-    } else {
-      warnings.push("recorded baseline unreadable; treating this as a first run");
-    }
-  } else {
-    const snap = readJson(snapshotPath(storeDir));
-    if (snap?.ok && usableVerdicts(snap.value)) {
-      previous = snap.value;
-      source = "snapshot";
-    } else if (snap !== null) {
-      warnings.push("previous verdict snapshot unreadable \u2014 treating this as a first run");
-    }
-  }
-  return { previous, source, warnings };
-}
-function recordBaseline(storeDir, runId, previous, file = baselinePath(storeDir)) {
-  if (runId === "") return;
-  (0, import_node_fs6.mkdirSync)(import_node_path3.default.dirname(file), { recursive: true });
-  const record = { runId, previous };
-  (0, import_node_fs6.writeFileSync)(file, JSON.stringify(record), "utf8");
-}
-
-// src/action/diff.ts
-var FLAKY = /* @__PURE__ */ new Set(["flaky-confirmed", "flaky-retry", "flaky-suspected"]);
-function computeNewFlakes(current, previous) {
-  const prevFlaky = new Set(
-    (previous ?? []).filter((v) => FLAKY.has(v.classification)).map((v) => v.testId)
-  );
-  return current.filter((v) => FLAKY.has(v.classification) && !prevFlaky.has(v.testId));
-}
-
-// src/action/github.ts
-var import_node_fs7 = require("fs");
-init_core();
-function githubEnv(env = process.env) {
-  const [owner = "", repo = ""] = (env.GITHUB_REPOSITORY ?? "/").split("/");
-  const sha = env.GITHUB_SHA ?? "";
-  const ref = env.GITHUB_REF ?? "";
-  const runId = env.GITHUB_RUN_ID ?? "";
-  const runAttempt = env.GITHUB_RUN_ATTEMPT ?? "1";
-  const job = env.GITHUB_JOB ?? "";
-  const apiUrl = env.GITHUB_API_URL ?? "https://api.github.com";
-  let isPr = false;
-  let prNumber = null;
-  const eventPath = env.GITHUB_EVENT_PATH;
-  if (eventPath && (0, import_node_fs7.existsSync)(eventPath)) {
-    try {
-      const payload = JSON.parse((0, import_node_fs7.readFileSync)(eventPath, "utf8"));
-      if (payload.pull_request?.number != null) {
-        isPr = true;
-        prNumber = payload.pull_request.number;
-      }
-    } catch {
-    }
-  }
-  return { owner, repo, sha, ref, runId, runAttempt, job, isPr, prNumber, apiUrl };
-}
-var MAX_COMMENT_PAGES = 50;
-var API_TIMEOUT_MS = 15e3;
-function sameOrigin(a, b) {
-  try {
-    return new URL(a).origin === new URL(b).origin;
-  } catch {
-    return false;
-  }
-}
-function ghHeaders(token) {
-  return {
-    Authorization: `Bearer ${token}`,
-    Accept: "application/vnd.github+json",
-    "X-GitHub-Api-Version": "2022-11-28",
-    "Content-Type": "application/json"
-  };
-}
-async function tokenLogin(apiUrl, token, call) {
-  try {
-    const res = await call(`${apiUrl}/user`, { headers: ghHeaders(token) });
-    if (!res.ok) return null;
-    const user = await res.json();
-    return typeof user.login === "string" ? user.login : null;
-  } catch {
-    return null;
-  }
-}
-function isOurComment(c, login, marker3) {
-  if (c.body?.split("\n", 1)[0]?.trimEnd() !== marker3) return false;
-  if (login !== null) return c.user?.login === login;
-  return c.user?.type === "Bot";
-}
-async function upsertPrComment(token, body3, ctx, deps = {}) {
-  const fetchImpl = deps.fetchImpl ?? fetch;
-  const warn = deps.warn ?? ((m) => warning(m));
-  const timeoutMs = deps.timeoutMs ?? API_TIMEOUT_MS;
-  if (!ctx.isPr || ctx.prNumber === null) return "skipped";
-  const call = (url3, init = {}) => fetchImpl(url3, { ...init, redirect: "manual", signal: AbortSignal.timeout(timeoutMs) });
-  try {
-    const marker3 = deps.stream ? `<!-- flakefinder:report:${deps.stream} -->` : PR_COMMENT_MARKER;
-    return await upsert(call, warn, token, body3.replace(PR_COMMENT_MARKER, marker3), ctx, marker3);
-  } catch (err) {
-    const e = err;
-    warn(`PR comment request failed (${e.name}: ${e.message})`);
-    return "failed";
-  }
-}
-async function upsert(call, warn, token, body3, ctx, marker3) {
-  const repoPath = `${ctx.apiUrl}/repos/${ctx.owner}/${ctx.repo}`;
-  const comments = [];
-  let url3 = `${repoPath}/issues/${ctx.prNumber}/comments?per_page=100`;
-  for (let pages = 0; url3; pages++) {
-    if (pages >= MAX_COMMENT_PAGES) {
-      warn(
-        `PR has more than ${MAX_COMMENT_PAGES * 100} comments \u2014 stopped looking for the flakefinder comment`
-      );
-      break;
-    }
-    const res2 = await call(url3, { headers: ghHeaders(token) });
-    if (!res2.ok) {
-      warn(`listing PR comments failed: HTTP ${res2.status}`);
-      return "failed";
-    }
-    const page = await res2.json();
-    if (Array.isArray(page)) comments.push(...page);
-    url3 = res2.headers.get("link")?.match(/<([^>]+)>;\s*rel="next"/)?.[1] ?? null;
-    if (url3 !== null && !sameOrigin(url3, ctx.apiUrl)) {
-      warn(`PR comment pagination points to another origin \u2014 not followed: ${url3}`);
-      return "failed";
-    }
-  }
-  const login = await tokenLogin(ctx.apiUrl, token, call);
-  const existing = comments.find((c) => isOurComment(c, login, marker3));
-  if (existing) {
-    const res2 = await call(`${repoPath}/issues/comments/${existing.id}`, {
-      method: "PATCH",
-      headers: ghHeaders(token),
-      body: JSON.stringify({ body: body3 })
-    });
-    if (res2.ok) return "updated";
-    warn(
-      `updating PR comment ${existing.id} failed: HTTP ${res2.status} \u2014 posting a new comment instead`
-    );
-  }
-  const res = await call(`${repoPath}/issues/${ctx.prNumber}/comments`, {
-    method: "POST",
-    headers: ghHeaders(token),
-    body: JSON.stringify({ body: body3 })
-  });
-  if (res.ok) return "created";
-  warn(
-    `posting PR comment failed: HTTP ${res.status} (needs pull-requests: write; fork PRs get a read-only token)`
-  );
-  return "failed";
-}
-
-// src/action/history-cache.ts
-var import_node_fs8 = require("fs");
-var import_node_path4 = __toESM(require("path"), 1);
-function cacheUsable(api, log3) {
-  let ok2 = false;
-  try {
-    ok2 = api.isFeatureAvailable();
-  } catch {
-    ok2 = false;
-  }
-  if (!ok2) {
-    log3.warning(
-      "Actions cache service not available \u2014 flakefinder history will not persist between runs"
-    );
-  }
-  return ok2;
-}
-function historyFiles(storeDir) {
-  return [import_node_path4.default.join(storeDir, "history.jsonl"), snapshotPath(storeDir), baselinePath(storeDir)];
-}
-function literalPatterns(files) {
-  return files.map((file) => {
-    if (/[\r\n]/.test(file)) throw new Error("cache paths cannot contain line breaks");
-    const pattern = process.platform === "win32" ? file : file.replaceAll("\\", "\\\\");
-    return pattern.replace(/[[?*]/g, (c) => `[${c}]`);
-  });
-}
-async function restoreHistory(api, log3, storeDir, saveKey, restoreKeys) {
-  try {
-    const hit = await api.restoreCache(
-      literalPatterns(historyFiles(storeDir)),
-      saveKey,
-      restoreKeys
-    );
-    if (hit) log3.info(`history cache restored from ${hit}`);
-  } catch (err) {
-    log3.warning(`history cache restore failed (continuing): ${err.message}`);
-  }
-}
-async function saveHistory(api, log3, storeDir, saveKey) {
-  try {
-    const files = historyFiles(storeDir);
-    for (const file of files) {
-      const stat2 = (0, import_node_fs8.lstatSync)(file, { throwIfNoEntry: false });
-      if (stat2 && !stat2.isFile()) throw new Error(`expected a regular history file at ${file}`);
-    }
-    const id = await api.saveCache(literalPatterns(files), saveKey);
-    if (id === -1) {
-      log3.warning(
-        `history cache was not saved under ${saveKey} (key taken \u2014 e.g. matrix legs of one job \u2014 or cache unavailable); this run's history will not carry over`
-      );
-    }
-  } catch (err) {
-    log3.warning(`history cache save failed: ${err.message}`);
-  }
-}
-
-// src/action/ingest.ts
-var import_node_crypto9 = require("crypto");
-
-// src/engine/stats.ts
-function median(values) {
-  if (values.length === 0) return null;
-  const sorted = [...values].sort((a, b) => a - b);
-  const mid = Math.floor(sorted.length / 2);
-  return sorted.length % 2 === 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid];
-}
-function p95(values) {
-  return percentile(values, 95);
-}
-function percentile(values, p) {
-  if (values.length === 0) return null;
-  const sorted = [...values].sort((a, b) => a - b);
-  const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil(p / 100 * sorted.length) - 1));
-  return sorted[idx];
-}
-function durationStats(obs) {
-  const vals = obs.map((o) => o.durationMs).filter((v) => typeof v === "number");
-  return { medianMs: median(vals), p95Ms: p95(vals) };
-}
-
-// src/engine/classify.ts
-var GONE_AFTER_RUNS = 30;
-var RECENT_WINDOW = 5;
-var FAIL_FAMILY = /* @__PURE__ */ new Set(["fail", "error"]);
-function isFail(status) {
-  return FAIL_FAMILY.has(status);
-}
-function sortRuns(runs) {
-  const groups = /* @__PURE__ */ new Map();
-  for (const r of runs) {
-    const parsed = Date.parse(r.timestamp);
-    const time = Number.isFinite(parsed) ? parsed : Number.NEGATIVE_INFINITY;
-    const group = groups.get(r.runId);
-    if (group) {
-      group.earliest = Math.min(group.earliest, time);
-      group.records.push(r);
-    } else {
-      groups.set(r.runId, { earliest: time, records: [r] });
-    }
-  }
-  const ordered = [];
-  for (const group of [...groups.values()].sort((a, b) => a.earliest - b.earliest)) {
-    group.records.sort((a, b) => a.attempt - b.attempt);
-    for (const record of group.records) ordered.push(record);
-  }
-  return ordered;
-}
-var STATUSES = /* @__PURE__ */ new Set(["pass", "fail", "skip", "error"]);
-function executionStatuses(r) {
-  if (!Array.isArray(r.attempts)) return [r.status];
-  const statuses = r.attempts.filter((s) => STATUSES.has(s));
-  if (r.reportedOutcome && statuses.length > 0) return statuses;
-  if (statuses[statuses.length - 1] !== r.status) statuses.push(r.status);
-  return statuses.length < 2 ? [r.status] : statuses;
-}
-function collectHistories(sortedRuns, warn) {
-  const byId = /* @__PURE__ */ new Map();
-  for (const run of reconcileReportResults(sortedRuns, warn)) {
-    for (const r of run.results) {
-      let h = byId.get(r.testId);
-      if (!h) {
-        h = { testId: r.testId, suite: r.suite, name: r.name, observations: [] };
-        if (r.file !== void 0) h.file = r.file;
-        if (r.reportScope !== void 0) h.reportScope = r.reportScope;
-        byId.set(r.testId, h);
-      }
-      h.suite = r.suite;
-      h.name = r.name;
-      const statuses = executionStatuses(r);
-      const aggregateStatus = r.reportedOutcome ? r.status : void 0;
-      const reportedFlaky = r.reportedOutcome === "flaky" && statuses.includes("pass") && statuses.some(isFail);
-      const durationIndex = aggregateStatus === void 0 ? statuses.length - 1 : statuses.lastIndexOf(aggregateStatus);
-      statuses.forEach((status, sub) => {
-        h.observations.push({
-          runId: run.runId,
-          timestamp: run.timestamp,
-          status,
-          attempt: run.attempt,
-          sub,
-          final: sub === statuses.length - 1,
-          ...aggregateStatus === void 0 ? {} : { aggregateStatus, reportedFlaky },
-          commitSha: run.commitSha,
-          message: r.message,
-          durationMs: sub === durationIndex ? r.durationMs ?? void 0 : void 0
-        });
-      });
-    }
-  }
-  return [...byId.values()];
-}
-function collapsePerAttempt(observations) {
-  const perAttempt = /* @__PURE__ */ new Map();
-  let row = [];
-  for (const o of observations) {
-    if (o.sub === 0) row = [];
-    if (o.status !== "skip") row.push(o);
-    if (o.final && row.length > 0) {
-      perAttempt.set(`${o.runId}\0${o.attempt}`, row);
-    }
-  }
-  return [...perAttempt.values()].flat();
-}
-function collapsePerRun(collapsed) {
-  const perRun = /* @__PURE__ */ new Map();
-  for (const o of collapsed) {
-    perRun.set(o.runId, o.aggregateStatus === void 0 ? o : { ...o, status: o.aggregateStatus });
-  }
-  return [...perRun.values()];
-}
-function countSameShaFlips(collapsed) {
-  const perSha = /* @__PURE__ */ new Map();
-  for (const o of collapsed) {
-    if (!o.commitSha) continue;
-    const entry = perSha.get(o.commitSha) ?? { hasPass: false, hasFail: false };
-    if (isFail(o.status)) entry.hasFail = true;
-    else entry.hasPass = true;
-    perSha.set(o.commitSha, entry);
-  }
-  let flips = 0;
-  for (const e of perSha.values()) {
-    if (e.hasPass && e.hasFail) flips++;
-  }
-  return flips;
-}
-function countRetryRescues(collapsed) {
-  let rescues = 0;
-  for (let i = 1; i < collapsed.length; i++) {
-    const prev = collapsed[i - 1];
-    const cur = collapsed[i];
-    const consecutive = cur.attempt === prev.attempt && cur.sub === prev.sub + 1 || prev.final && cur.attempt === prev.attempt + 1 && cur.sub === 0;
-    if (prev.runId === cur.runId && consecutive && isFail(prev.status) && !isFail(cur.status)) {
-      rescues++;
-    }
-  }
-  return rescues;
-}
-function directionChanges(collapsed) {
-  const visits = [];
-  for (const o of collapsed) {
-    const state3 = o.commitSha !== void 0 ? `sha:${o.commitSha}` : `run:${o.runId}`;
-    const fail = isFail(o.status);
-    const last = visits[visits.length - 1];
-    if (!last || last.state !== state3) visits.push({ state: state3, fail, since: o.timestamp });
-    else if (last.fail !== fail) {
-      last.fail = fail;
-      last.since = o.timestamp;
-    }
-  }
-  let changes = 0;
-  let lastChangeAt;
-  for (let i = 1; i < visits.length; i++) {
-    if (visits[i].fail !== visits[i - 1].fail) {
-      changes++;
-      lastChangeAt = visits[i].since;
-    }
-  }
-  return { changes, lastChangeAt };
-}
-function trailingConsecutiveFails(perRun) {
-  let n = 0;
-  for (let i = perRun.length - 1; i >= 0; i--) {
-    if (isFail(perRun[i].status)) n++;
-    else break;
-  }
-  return n;
-}
-function recencyMultiplier(lastChangeAt) {
-  if (lastChangeAt === void 0) return 0.3;
-  const ts = Date.parse(lastChangeAt);
-  if (Number.isNaN(ts)) return 1;
-  const ageDays = (Date.now() - ts) / 864e5;
-  if (ageDays <= 14) return 1;
-  if (ageDays <= 30) return 0.6;
-  return 0.3;
-}
-function flakeScore(opts) {
-  let score = opts.confirmed ? 50 : 0;
-  score += Math.min(40, opts.retryRescues * 40);
-  score += Math.min(24, opts.directionChanges * 8 * recencyMultiplier(opts.lastChangeAt));
-  if (opts.runsObserved >= 10) score += 10;
-  return Math.min(100, Math.round(score));
-}
-function classify(opts) {
-  const { perRun, cfg } = opts;
-  if (!opts.seenRecently) return "gone";
-  if (perRun.length === 0) return "skipped";
-  if (opts.confirmed) return "flaky-confirmed";
-  if (opts.retryRescues > 0) return "flaky-retry";
-  if (opts.directionChanges >= 2 && perRun.length >= cfg.minRuns && opts.bothFamilies)
-    return "flaky-suspected";
-  const lastWindow = perRun.slice(-RECENT_WINDOW);
-  if (lastWindow.every((o) => isFail(o.status)) && perRun.length >= cfg.minRuns) return "failing";
-  const last = perRun[perRun.length - 1];
-  if (isFail(last.status)) return "new-failure";
-  return "passing";
-}
-function confidenceFor(classification, perRun, executions, cfg) {
-  switch (classification) {
-    case "flaky-confirmed":
-    case "flaky-retry":
-      return 100;
-    case "flaky-suspected":
-      return Math.min(70, Math.round(35 * perRun.length / Math.max(1, cfg.minRuns)));
-    case "failing":
-      return Math.min(95, 25 + 5 * trailingConsecutiveFails(perRun));
-    case "new-failure":
-      return Math.min(50, 10 + 5 * executions.filter((o) => isFail(o.status)).length);
-    default:
-      return 100;
-  }
-}
-var SLOW_RELATIVE_FLOOR_MS = 100;
-function classifyAll(runs, cfg, warn) {
-  if (runs.length === 0) return [];
-  const sorted = sortRuns(runs);
-  const runOrder = [];
-  for (const r of sorted) if (runOrder[runOrder.length - 1] !== r.runId) runOrder.push(r.runId);
-  const recentRunIds = new Set(runOrder.slice(-GONE_AFTER_RUNS));
-  const histories = collectHistories(sorted, warn);
-  const verdicts = histories.map((h) => {
-    const collapsed = collapsePerAttempt(h.observations);
-    const perRun = collapsePerRun(collapsed);
-    const lastObs = h.observations[h.observations.length - 1];
-    const sameShaFlips = countSameShaFlips(collapsed);
-    const retryRescues = countRetryRescues(collapsed);
-    const confirmed = sameShaFlips > 0 || retryRescues === 0 && collapsed.some((o) => o.reportedFlaky);
-    const dc = directionChanges(collapsed);
-    const seenRecently = h.observations.some((o) => recentRunIds.has(o.runId));
-    const bothFamilies = collapsed.some((o) => isFail(o.status)) && collapsed.some((o) => !isFail(o.status));
-    const classification = classify({
-      seenRecently,
-      perRun,
-      bothFamilies,
-      confirmed,
-      retryRescues,
-      directionChanges: dc.changes,
-      cfg
-    });
-    const lastFail = [...collapsed].reverse().find((o) => isFail(o.status));
-    const score = bothFamilies ? flakeScore({
-      confirmed,
-      retryRescues,
-      directionChanges: dc.changes,
-      runsObserved: perRun.length,
-      lastChangeAt: dc.lastChangeAt
-    }) : 0;
-    const { medianMs, p95Ms } = durationStats(collapsed);
-    const passes = collapsed.filter((o) => !isFail(o.status)).length;
-    const tags3 = [];
-    if (!seenRecently) tags3.push("long-unseen");
-    const firstHalf = perRun.slice(0, Math.floor(perRun.length / 2));
-    const lastWindow = perRun.slice(-RECENT_WINDOW);
-    if (firstHalf.some((o) => isFail(o.status)) && lastWindow.length > 0 && lastWindow.every((o) => !isFail(o.status))) {
-      tags3.push("recently-fixed");
-    }
-    return {
-      testId: h.testId,
-      suite: h.suite,
-      name: h.name,
-      ...h.file === void 0 ? {} : { file: h.file },
-      ...h.reportScope === void 0 ? {} : { reportScope: h.reportScope },
-      classification,
-      tags: tags3,
-      flakeScore: score,
-      confidence: confidenceFor(classification, perRun, collapsed, cfg),
-      // over executions (retry attempts included), so a rescued run reads 50%
-      passRate: collapsed.length === 0 ? 0 : passes / collapsed.length,
-      runsObserved: perRun.length,
-      lastStatus: lastObs.aggregateStatus ?? lastObs.status,
-      lastSeen: lastObs.timestamp,
-      lastMessage: lastFail?.message,
-      medianDurationMs: medianMs,
-      p95DurationMs: p95Ms,
-      sameShaFlips,
-      retryRescues,
-      directionChanges: dc.changes
-    };
-  });
-  const perSuite = /* @__PURE__ */ new Map();
-  for (const v of verdicts) {
-    if (v.medianDurationMs != null) {
-      const list = perSuite.get(v.suite) ?? [];
-      list.push(v.medianDurationMs);
-      perSuite.set(v.suite, list);
-    }
-  }
-  const suiteMedians = /* @__PURE__ */ new Map();
-  for (const [suite, values] of perSuite) {
-    const m = median(values);
-    if (m != null) suiteMedians.set(suite, m);
-  }
-  for (const v of verdicts) {
-    const suiteMedianMs = suiteMedians.get(v.suite);
-    const slowAbsolute = v.medianDurationMs != null && cfg.slowThresholdMs != null && v.medianDurationMs > cfg.slowThresholdMs;
-    const slowRelative = v.p95DurationMs != null && suiteMedianMs != null && v.p95DurationMs >= SLOW_RELATIVE_FLOOR_MS && v.p95DurationMs > cfg.slowMultiplier * suiteMedianMs;
-    if (slowAbsolute || slowRelative) v.tags.push("slow");
-  }
-  return verdicts;
-}
-
-// src/parsers/index.ts
-var import_node_crypto8 = require("crypto");
-var import_node_path7 = __toESM(require("path"), 1);
-
-// src/util/glob.ts
-var import_node_fs9 = require("fs");
-var import_node_path5 = __toESM(require("path"), 1);
-function globToRegExp(pattern, caseInsensitive) {
-  const parts = pattern.split("/").filter((p) => p.length > 0);
-  let re = "^";
-  for (let i = 0; i < parts.length; i++) {
-    const part = parts[i];
-    if (part === "**") {
-      re += "(?:[^/]+/)*";
-      if (i === parts.length - 1) re += "[^/]*";
-      continue;
-    }
-    let seg = "";
-    for (const ch of part) {
-      if (ch === "*") seg += "[^/]*";
-      else if (ch === "?") seg += "[^/]";
-      else seg += ch.replace(/[.+^${}()|[\]\\]/g, "\\$&");
-    }
-    re += seg;
-    if (i < parts.length - 1) re += "/";
-  }
-  if (!re.endsWith("$")) re += "$";
-  return new RegExp(re, caseInsensitive ? "i" : void 0);
-}
-function normalizeGlob(pattern) {
-  const posix = pattern.replace(/\\/g, "/").replace(/^\.\//, "");
-  return posix.includes("/") ? posix : `**/${posix}`;
-}
-function matchesReportGlob(relativePath, pattern) {
-  return globToRegExp(normalizeGlob(pattern), process.platform === "win32").test(
-    relativePath.replace(/\\/g, "/")
-  );
-}
-
 // src/util/test-id.ts
-var import_node_crypto7 = require("crypto");
-var import_node_fs10 = require("fs");
-var import_node_path6 = __toESM(require("path"), 1);
+var import_node_crypto5 = require("crypto");
+var import_node_fs5 = require("fs");
+var import_node_path3 = __toESM(require("path"), 1);
 function testFileScope(file, cwd) {
   const normalized = file.replace(/\\/g, "/");
   const windows = /^(?:[a-z]:\/|\/\/)/i.test(normalized);
-  const paths = windows ? import_node_path6.default.win32 : import_node_path6.default.posix;
+  const paths = windows ? import_node_path3.default.win32 : import_node_path3.default.posix;
   const root = cwd?.replace(/\\/g, "/");
   const withinWorkspace = (relative3) => relative3 !== "" && relative3 !== ".." && !relative3.startsWith("../") && !paths.isAbsolute(relative3);
   if (root && windows === /^(?:[a-z]:\/|\/\/)/i.test(root) && paths.isAbsolute(normalized)) {
     const relative3 = paths.relative(root, normalized).replace(/\\/g, "/");
     if (withinWorkspace(relative3)) return relative3;
-    if (paths === import_node_path6.default) {
+    if (paths === import_node_path3.default) {
       try {
-        const parent2 = import_node_fs10.realpathSync.native(paths.dirname(normalized));
+        const parent2 = import_node_fs5.realpathSync.native(paths.dirname(normalized));
         const physical = paths.join(parent2, paths.basename(normalized));
-        const scoped = paths.relative(import_node_fs10.realpathSync.native(root), physical).replace(/\\/g, "/");
+        const scoped = paths.relative(import_node_fs5.realpathSync.native(root), physical).replace(/\\/g, "/");
         if (withinWorkspace(scoped)) return scoped;
       } catch {
       }
@@ -132031,7 +129337,7 @@ function testFileScope(file, cwd) {
 function makeTestId(suite, name, file) {
   const norm = (s) => s.trim().replace(/\s+/g, " ");
   const legacy = `${norm(suite)}\0${norm(name)}`;
-  return (0, import_node_crypto7.createHash)("sha256").update(file === void 0 ? legacy : JSON.stringify(["file", file, norm(suite), norm(name)])).digest("hex").slice(0, 16);
+  return (0, import_node_crypto5.createHash)("sha256").update(file === void 0 ? legacy : JSON.stringify(["file", file, norm(suite), norm(name)])).digest("hex").slice(0, 16);
 }
 
 // src/parsers/internal.ts
@@ -133751,19 +131057,26 @@ function detectParser(content) {
   }
   return null;
 }
-function parseReport(parser, content, file, cwd, scopes = {}) {
-  const parsed = parser.parse(content, file, cwd);
-  const relative3 = import_node_path7.default.relative(cwd, file);
+function reportScope(file, cwd, scopes) {
+  const relative3 = import_node_path4.default.relative(cwd, file);
   const matching = new Set(
-    Object.entries(scopes).filter(([glob]) => matchesReportGlob(relative3, glob)).map(([, scope2]) => scope2)
+    Object.entries(scopes).filter(([glob]) => matchesReportGlob(relative3, glob)).map(([, scope]) => scope)
   );
   if (matching.size > 1)
     throw new Error(`reportScopes overlap for ${file}; use one scope per report`);
-  const scope = [...matching][0];
+  return [...matching][0];
+}
+function validateReportScopes(files, cwd, scopes) {
+  if (!scopes) return;
+  for (const file of files) reportScope(file, cwd, scopes);
+}
+function parseReport(parser, content, file, cwd, scopes = {}) {
+  const scope = reportScope(file, cwd, scopes);
+  const parsed = parser.parse(content, file, cwd);
   if (scope !== void 0) {
     for (const result of parsed.results) {
       result.reportScope = scope;
-      result.testId = (0, import_node_crypto8.createHash)("sha256").update(JSON.stringify(["report-scope", scope, result.testId])).digest("hex").slice(0, 16);
+      result.testId = (0, import_node_crypto6.createHash)("sha256").update(JSON.stringify(["report-scope", scope, result.testId])).digest("hex").slice(0, 16);
     }
   }
   if (!["junit", "jest", "mocha"].includes(parser.name)) return parsed;
@@ -133816,6 +131129,2728 @@ function unrecognizedReason(content) {
     return "unrecognized report format (XML without <testsuite>/<testsuites> or <TestRun>)";
   }
   return "unrecognized report format";
+}
+
+// src/util/redact.ts
+var PATTERNS = [
+  // PEM private keys (RSA/EC/OPENSSH/PKCS#8/encrypted…) — the whole block, or
+  // to the end of the text when a truncated message lost the END line.
+  // Certificates and public keys are not secrets and are left alone.
+  {
+    name: "pem-private-key",
+    re: /-----BEGIN ((?:[A-Z0-9]+ )*PRIVATE KEY)-----[\s\S]*?(?:-----END \1-----|$)/g,
+    replacement: "[REDACTED-PRIVATE-KEY]"
+  },
+  // Credentials embedded in URLs: scheme://user:password@host — the password
+  // goes, the user and host stay for debugging.
+  {
+    name: "url-credentials",
+    re: /\b([a-z][a-z0-9+.-]*:\/\/[^\s:@/]+:)[^\s@/]+@/gi,
+    replacement: "$1[REDACTED]@"
+  },
+  // GitHub tokens: ghp_ (classic PAT), gho_ (OAuth), ghu_ (user-to-server),
+  // ghs_ (server-to-server / GITHUB_TOKEN), ghr_ (refresh)
+  { name: "github-token", re: /(gh[pousr])_[A-Za-z0-9]{30,}/g, replacement: "$1_[REDACTED]" },
+  {
+    name: "github-pat-fine",
+    re: /github_pat_[A-Za-z0-9_]{20,}/g,
+    replacement: "github_pat_[REDACTED]"
+  },
+  // AKIA = long-lived access key id, ASIA = temporary (STS) key id. Exactly
+  // 16 trailing chars: a longer all-caps run is a word, not a key id.
+  {
+    name: "aws-access-key",
+    re: /(AKIA|ASIA)[0-9A-Z]{16}(?![0-9A-Z])/g,
+    replacement: "$1[REDACTED]"
+  },
+  {
+    name: "google-api-key",
+    re: /AIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])/g,
+    replacement: "AIza[REDACTED]"
+  },
+  {
+    name: "stripe-key",
+    // live keys only: sk_test_/rk_test_ are sandbox keys, and `…_test_…` is
+    // far too common in test names to match safely
+    re: /\b([sr]k)_live_[0-9A-Za-z]{10,}/g,
+    replacement: "$1_live_[REDACTED]"
+  },
+  // Azure storage / service bus connection strings
+  {
+    name: "azure-account-key",
+    re: /\b(AccountKey|SharedAccessKey)=[^;\s"']+/gi,
+    replacement: "$1=[REDACTED]"
+  },
+  { name: "openai-key", re: /sk-[A-Za-z0-9_-]{20,}/g, replacement: "sk-[REDACTED]" },
+  { name: "slack-token", re: /xox[baprs]-[A-Za-z0-9-]{10,}/g, replacement: "xox[REDACTED]" },
+  { name: "gitlab-pat", re: /glpat-[A-Za-z0-9_-]{20,}/g, replacement: "glpat-[REDACTED]" },
+  {
+    name: "npm-token",
+    re: /npm_[A-Za-z0-9]{30,}/g,
+    replacement: "npm_[REDACTED]"
+  },
+  // JWT-shaped: three base64url segments
+  {
+    name: "jwt",
+    re: /eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}/g,
+    replacement: "[REDACTED-JWT]"
+  },
+  // Authorization header schemes with raw tokens. `token` is deliberately
+  // absent — "Unexpected token 1234567890123456789" is ordinary JSON-error prose.
+  {
+    name: "auth-header",
+    re: /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{18,}/gi,
+    replacement: "$1 [REDACTED]"
+  },
+  // Assignment forms: SECRET_KEY=... / "api_key": "..." (quoted or not). No
+  // leading \b on purpose: compound names like AWS_SECRET_ACCESS_KEY have an
+  // underscore before the matched fragment, which is a word char. Values must
+  // reach 12+ chars so validation-error prose ("password: required") survives.
+  {
+    name: "secret-assignment",
+    re: /((?:api[_-]?key|secret[_-]?key|access[_-]?key|auth[_-]?token|password|passwd|client[_-]?secret)["']?\s*[:=]\s*["']?)([^\s"']{12,})/gi,
+    replacement: "$1[REDACTED]"
+  },
+  // Strict `=` assignments of token/secret/password (env dumps, query
+  // strings, CLI flags) are redacted at ANY length — `password=hunter2` is a
+  // real leak. Only the tight `key=value` form qualifies (no spaces, no
+  // `==`), so prose and code like `token === undefined` survive.
+  {
+    name: "short-assignment",
+    re: /((?:token|secret|password|passwd)["']?=["']?)(?!\[REDACTED\])[^\s"'=&;,()<>[\]][^\s"'&;,()<>]*/gi,
+    replacement: "$1[REDACTED]"
+  }
+];
+function redact(text2) {
+  let out = text2;
+  for (const p of PATTERNS) {
+    out = out.replace(p.re, p.replacement);
+  }
+  return out;
+}
+
+// src/report/text.ts
+var CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g;
+function escapeControlChars(s) {
+  return s.replace(CONTROL, visibleEscape);
+}
+function escapeControlCharsMultiline(s) {
+  return s.replace(/\r\n/g, "\n").replace(CONTROL, (c) => c === "\n" || c === "	" ? c : visibleEscape(c));
+}
+function visibleEscape(c) {
+  const code = c.charCodeAt(0);
+  return code < 256 ? `\\x${code.toString(16).padStart(2, "0")}` : `\\u${code.toString(16).padStart(4, "0")}`;
+}
+function truncateCodePoints(s, max) {
+  if (s.length <= max) return s;
+  const cps = Array.from(s);
+  return cps.length <= max ? s : `${cps.slice(0, max - 1).join("")}\u2026`;
+}
+
+// src/report/html.ts
+function redactData(data) {
+  return {
+    ...data,
+    verdicts: data.verdicts.map((v) => {
+      const name = escapeControlChars(redact(v.name));
+      const suite = escapeControlChars(redact(v.suite));
+      const file = v.file === void 0 ? void 0 : escapeControlChars(redact(v.file));
+      const reportScope2 = v.reportScope === void 0 ? void 0 : escapeControlChars(redact(v.reportScope));
+      const lastMessage = v.lastMessage ? escapeControlCharsMultiline(redact(v.lastMessage)) : v.lastMessage;
+      if (name === v.name && suite === v.suite && file === v.file && reportScope2 === v.reportScope && lastMessage === v.lastMessage)
+        return v;
+      return { ...v, name, suite, file, reportScope: reportScope2, lastMessage };
+    }),
+    runs: data.runs.map(
+      (r) => r.commitSha === void 0 ? r : { ...r, commitSha: escapeControlChars(r.commitSha) }
+    )
+  };
+}
+function embedJson(data) {
+  return JSON.stringify(data).replace(/</g, "\\u003c").replace(
+    /[\u2028\u2029\u202a-\u202e\u2066-\u2069]/g,
+    (c) => `\\u${c.charCodeAt(0).toString(16)}`
+  );
+}
+function renderDashboard(data) {
+  const safeData = redactData(data);
+  const json = embedJson(safeData);
+  const hasVerdicts = safeData.verdicts.length > 0;
+  const hasRuns = safeData.runs.length > 0;
+  const lightTokens = String.raw`
+    color-scheme: light;
+    --bg: #f6f8fa;
+    --bg-elev: #ffffff;
+    --bg-inset: #f6f8fa;
+    --border: #d0d7de;
+    --border-soft: #eaeef2;
+    --text: #1f2328;
+    --text-dim: #59636e;
+    --text-faint: #818b98;
+    --brand: #cf4b36;
+    --accent: #0969da;
+    --pass: #1a7f37;
+    --fail: #cf222e;
+    --fail-deep: #a40e26;
+    --error: #82071e;
+    --skip: #57606a;
+    --warn: #9a6700;
+    --suspect: #bf8700;
+    --info: #1b7c83;
+    --fixed: #0f766e;
+    --violet: #8250df;
+    --pink: #bf3989;
+    --shadow: 0 1px 3px rgba(31,35,40,.1), 0 8px 24px rgba(31,35,40,.07);
+`;
+  const css = String.raw`
+  *, *::before, *::after { box-sizing: border-box; }
+  :root, [data-theme='dark'] {
+    color-scheme: dark;
+    --bg: #0d1117;
+    --bg-elev: #161b22;
+    --bg-inset: #010409;
+    --border: #30363d;
+    --border-soft: #21262d;
+    --text: #e6edf3;
+    --text-dim: #8b949e;
+    --text-faint: #6e7681;
+    --brand: #f78166;
+    --accent: #4493f8;
+    --pass: #3fb950;
+    --fail: #f85149;
+    --fail-deep: #da3633;
+    --error: #b62324;
+    --skip: #8b949e;
+    --warn: #d29922;
+    --suspect: #e3b341;
+    --info: #39c5cf;
+    --fixed: #2dd4bf;
+    --violet: #a371f7;
+    --pink: #db61a2;
+    --mono: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace;
+    --shadow: 0 1px 3px rgba(1,4,9,.45), 0 8px 24px rgba(1,4,9,.35);
+  }
+  [data-theme='light'] {
+${lightTokens}  }
+  /* no explicit choice: follow the OS (dark stays the default otherwise) */
+  @media (prefers-color-scheme: light) {
+    :root:not([data-theme='dark']) {
+${lightTokens}    }
+  }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif;
+    font-size: 14px;
+    line-height: 1.5;
+    color: var(--text);
+    background: var(--bg);
+    min-height: 100vh;
+    -webkit-font-smoothing: antialiased;
+  }
+  body::before {
+    content: '';
+    position: fixed;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    background:
+      radial-gradient(1100px 480px at 18% -8%, color-mix(in srgb, var(--brand) 7%, transparent), transparent 62%),
+      radial-gradient(900px 420px at 92% -10%, color-mix(in srgb, var(--accent) 6%, transparent), transparent 58%);
+  }
+  h1, h2, h3, p { margin: 0; }
+  button { font: inherit; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+  code, kbd {
+    font-family: var(--mono);
+    font-size: 12px;
+    background: var(--bg-inset);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 2px 6px;
+    color: var(--text);
+  }
+  kbd { font-size: 11px; border-bottom-width: 2px; color: var(--text-dim); padding: 0 5px; }
+  .page { max-width: 1280px; margin: 0 auto; padding: 0 28px 56px; }
+
+  /* ---------- header ---------- */
+  .ff-header {
+    position: sticky;
+    top: 0;
+    z-index: 30;
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    flex-wrap: wrap;
+    padding: 14px 0 12px;
+    margin-bottom: 4px;
+    background: color-mix(in srgb, var(--bg) 86%, transparent);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    border-bottom: 1px solid var(--border-soft);
+  }
+  .brand { display: flex; align-items: center; gap: 10px; }
+  .logo {
+    font-size: 22px;
+    line-height: 1;
+    color: var(--brand);
+    text-shadow: 0 0 20px color-mix(in srgb, var(--brand) 55%, transparent);
+  }
+  .wordmark {
+    font-size: 19px;
+    font-weight: 800;
+    letter-spacing: -0.03em;
+    background: linear-gradient(115deg, var(--text) 30%, var(--brand));
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
+  }
+  .ver {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--text-dim);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    padding: 1px 9px;
+  }
+  .spacer { flex: 1 1 auto; }
+  .meta { text-align: right; color: var(--text-dim); font-size: 12.5px; }
+  .meta b { color: var(--text); font-weight: 600; }
+
+  /* ---------- buttons ---------- */
+  .btn {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--text);
+    background: var(--bg-elev);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 6px 12px;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: border-color .15s, color .15s, background .15s;
+  }
+  .btn:hover { border-color: var(--accent); color: var(--accent); }
+  .btn:active { transform: translateY(1px); }
+  .btn.copied { color: var(--pass); border-color: var(--pass); }
+  .btn.sm { padding: 4px 10px; font-size: 12px; }
+  #ff-toggle { display: inline-flex; align-items: center; gap: 7px; border-radius: 999px; padding: 6px 14px; }
+  .icon-btn {
+    font-size: 15px;
+    line-height: 1;
+    color: var(--text-dim);
+    background: transparent;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    width: 32px;
+    height: 32px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+  }
+  .icon-btn:hover { color: var(--text); border-color: var(--text-dim); }
+
+  /* ---------- cards & sections ---------- */
+  .card {
+    background: var(--bg-elev);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    box-shadow: var(--shadow);
+  }
+  .section-head { display: flex; align-items: baseline; gap: 12px; margin: 26px 2px 10px; flex-wrap: wrap; }
+  .section-title {
+    font-size: 12.5px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: .08em;
+    color: var(--text-dim);
+  }
+  .section-sub { color: var(--text-faint); font-size: 12px; }
+  .dim-note { color: var(--text-dim); font-size: 13px; margin: 4px 2px 0; }
+
+  /* ---------- chips ---------- */
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 12px 14px; margin-top: 18px; }
+  .chip {
+    --bc: var(--text-dim);
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 12px 5px 11px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--text);
+    cursor: pointer;
+    transition: border-color .15s, background .15s;
+  }
+  .chip::before {
+    content: '';
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--bc);
+    box-shadow: 0 0 8px color-mix(in srgb, var(--bc) 55%, transparent);
+    flex: none;
+  }
+  .chip:hover { border-color: color-mix(in srgb, var(--bc) 55%, transparent); }
+  .chip .cnt { font-weight: 700; font-size: 14px; font-variant-numeric: tabular-nums; }
+  .chip .lbl { color: var(--text-dim); font-size: 12.5px; }
+  .chip.active { border-color: var(--bc); background: color-mix(in srgb, var(--bc) 13%, transparent); }
+  .chip.active .lbl { color: var(--text); }
+  .chip-sep { width: 1px; height: 22px; background: var(--border); margin: 0 4px; flex: none; }
+  .k-total { --bc: var(--accent); }
+  .k-confirmed { --bc: var(--fail); }
+  .k-retry { --bc: var(--warn); }
+  .k-suspected { --bc: var(--suspect); }
+  .k-failing { --bc: var(--fail-deep); }
+  .k-newfail { --bc: var(--pink); }
+  .k-passing { --bc: var(--pass); }
+  .k-skipped { --bc: var(--skip); }
+  .k-gone { --bc: var(--text-faint); }
+  .k-slow { --bc: var(--info); }
+  .k-fixed { --bc: var(--fixed); }
+  .k-long { --bc: var(--violet); }
+
+  /* ---------- runs strip ---------- */
+  .legend { display: inline-flex; align-items: center; gap: 6px; color: var(--text-dim); font-size: 12px; }
+  .legend .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; margin-left: 6px; }
+  .legend .dot:first-child { margin-left: 0; }
+  .dot.pass { background: var(--pass); }
+  .dot.fail { background: var(--fail); }
+  .strip-card { padding: 18px 18px 12px; }
+  .runs { display: flex; align-items: flex-end; gap: 3px; height: 148px; }
+  .run-col {
+    position: relative;
+    flex: 1 1 0;
+    min-width: 3px;
+    max-width: 26px;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+    border-radius: 4px;
+    padding: 0 1px;
+  }
+  .run-col:hover { background: color-mix(in srgb, var(--text) 6%, transparent); }
+  .run-bar {
+    width: 100%;
+    border-radius: 3px 3px 0 0;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    min-height: 5px;
+    transition: filter .12s;
+  }
+  .run-col:hover .run-bar { filter: brightness(1.3) saturate(1.1); }
+  .seg { width: 100%; }
+  .seg-pass { flex: 1 1 auto; background: var(--pass); }
+  .seg-fail {
+    background: var(--fail);
+    min-height: 3px;
+    box-shadow: 0 0 8px color-mix(in srgb, var(--fail) 55%, transparent);
+  }
+  .axis {
+    display: flex;
+    justify-content: space-between;
+    margin-top: 8px;
+    color: var(--text-faint);
+    font-size: 10.5px;
+    text-transform: uppercase;
+    letter-spacing: .09em;
+  }
+  .tip {
+    position: absolute;
+    bottom: calc(100% + 8px);
+    left: 50%;
+    transform: translateX(-50%);
+    background: var(--bg-inset);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    box-shadow: var(--shadow);
+    padding: 8px 10px;
+    font-size: 12px;
+    white-space: nowrap;
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transition: opacity .12s ease .04s;
+    z-index: 40;
+    text-align: left;
+  }
+  .run-col:hover .tip { opacity: 1; visibility: visible; }
+  .run-col:first-child .tip { left: 0; transform: none; }
+  .run-col:last-child .tip { left: auto; right: 0; transform: none; }
+  .tip-ts { font-weight: 600; }
+  .tip-sha { color: var(--text-dim); font-family: var(--mono); font-size: 11.5px; margin: 1px 0 2px; }
+  .tip-counts { display: flex; gap: 8px; }
+  .tc-pass { color: var(--pass); font-weight: 600; }
+  .tc-fail { color: var(--fail); font-weight: 600; }
+  .tc-ok { color: var(--text-dim); }
+
+  /* ---------- table ---------- */
+  .toolbar { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-bottom: 1px solid var(--border); flex-wrap: wrap; }
+  .filter {
+    flex: 1 1 220px;
+    max-width: 380px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 7px 12px;
+    color: var(--text);
+    font: inherit;
+    font-size: 13px;
+    transition: border-color .15s, box-shadow .15s;
+  }
+  .filter::placeholder { color: var(--text-faint); }
+  .filter:focus {
+    outline: none;
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent);
+  }
+  .toolbar-hint { margin-left: auto; color: var(--text-faint); font-size: 12px; }
+  .tbl-wrap { max-height: 620px; overflow: auto; border-radius: 0 0 11px 11px; }
+  table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 13px; min-width: 940px; }
+  thead th {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    background: var(--bg-elev);
+    color: var(--text-dim);
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: .05em;
+    text-align: left;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--border);
+    white-space: nowrap;
+    user-select: none;
+  }
+  thead th.sortable { cursor: pointer; }
+  thead th.sortable:hover { color: var(--text); }
+  thead th .arrow { display: inline-block; width: 14px; color: var(--accent); font-size: 11px; }
+  th.num-h { text-align: right; }
+  tbody td { padding: 8px 12px; border-bottom: 1px solid var(--border-soft); vertical-align: middle; }
+  tbody tr:last-child td { border-bottom: none; }
+  tbody tr { cursor: pointer; transition: background .1s; }
+  tbody tr:hover { background: color-mix(in srgb, var(--accent) 7%, transparent); }
+  tbody tr.selected { background: color-mix(in srgb, var(--accent) 14%, transparent); box-shadow: inset 2px 0 0 var(--accent); }
+  td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .score-cell { display: inline-flex; align-items: center; gap: 8px; }
+  .score-num { font-weight: 700; min-width: 22px; }
+  .score-bar, .rate-bar {
+    height: 6px;
+    border-radius: 3px;
+    background: color-mix(in srgb, var(--text) 10%, transparent);
+    overflow: hidden;
+  }
+  .score-bar { width: 52px; }
+  .rate-bar { width: 56px; }
+  .score-bar i, .rate-bar i, .hbar-fill { display: block; height: 100%; border-radius: 3px; }
+  .s-hi { background: var(--fail); }
+  .s-mid { background: var(--warn); }
+  .s-lo { background: var(--pass); }
+  .s-conf { background: var(--accent); }
+  .rate-cell { display: inline-flex; align-items: center; gap: 8px; }
+  .rate-num { color: var(--text-dim); min-width: 34px; }
+  .td-name { max-width: 460px; }
+  .tname { display: flex; align-items: baseline; gap: 6px; white-space: nowrap; overflow: hidden; max-width: 460px; }
+  .tname .suite { color: var(--text-dim); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; }
+  .tname .nm { font-weight: 600; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; }
+  .td-tags { white-space: nowrap; }
+  .tag {
+    display: inline-block;
+    font-size: 11px;
+    line-height: 1.6;
+    padding: 0 8px;
+    margin: 1px 3px 1px 0;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    color: var(--text-dim);
+    white-space: nowrap;
+  }
+  .tag-slow { color: var(--info); border-color: color-mix(in srgb, var(--info) 40%, transparent); background: color-mix(in srgb, var(--info) 9%, transparent); }
+  .tag-fixed { color: var(--fixed); border-color: color-mix(in srgb, var(--fixed) 40%, transparent); background: color-mix(in srgb, var(--fixed) 9%, transparent); }
+  .tag-long { color: var(--violet); border-color: color-mix(in srgb, var(--violet) 40%, transparent); background: color-mix(in srgb, var(--violet) 9%, transparent); }
+  .tag.none { border-color: transparent; color: var(--text-faint); }
+
+  /* ---------- badges (classification / status lookups) ---------- */
+  .badge {
+    --bc: var(--text-dim);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 1px 9px 1px 8px;
+    border-radius: 999px;
+    font-size: 11.5px;
+    font-weight: 600;
+    line-height: 1.7;
+    color: var(--bc);
+    background: color-mix(in srgb, var(--bc) 12%, transparent);
+    border: 1px solid color-mix(in srgb, var(--bc) 35%, transparent);
+    white-space: nowrap;
+  }
+  .badge::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--bc); flex: none; }
+  .badge.ghost { background: transparent; border-color: var(--border); --bc: var(--text-dim); }
+  .c-confirmed { --bc: var(--fail); }
+  .c-retry { --bc: var(--warn); }
+  .c-suspected { --bc: var(--suspect); }
+  .c-failing { --bc: var(--fail-deep); }
+  .c-newfail { --bc: var(--pink); }
+  .c-passing { --bc: var(--pass); }
+  .c-skipped { --bc: var(--skip); }
+  .c-gone { --bc: var(--text-faint); }
+  .st-pass { --bc: var(--pass); }
+  .st-fail { --bc: var(--fail); }
+  .st-error { --bc: var(--error); }
+  .st-skip { --bc: var(--skip); }
+
+  /* ---------- drawer ---------- */
+  .backdrop {
+    position: fixed;
+    inset: 0;
+    background: color-mix(in srgb, #010409 55%, transparent);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity .2s ease;
+    z-index: 60;
+  }
+  .backdrop.open { opacity: 1; pointer-events: auto; }
+  #ff-drawer {
+    position: fixed;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: min(460px, 92vw);
+    z-index: 70;
+    display: flex;
+    flex-direction: column;
+    background: var(--bg-elev);
+    border-left: 1px solid var(--border);
+    box-shadow: -16px 0 48px color-mix(in srgb, #010409 55%, transparent);
+    transform: translateX(103%);
+    transition: transform .28s cubic-bezier(.2, .8, .25, 1);
+  }
+  #ff-drawer.open { transform: translateX(0); }
+  .dr-head {
+    --bc: var(--border);
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 16px 20px 13px;
+    border-bottom: 1px solid var(--border);
+    border-top: 3px solid var(--bc);
+  }
+  .dr-title { font-size: 15px; font-weight: 700; }
+  .dr-hint { color: var(--text-faint); font-size: 11.5px; margin-top: 3px; }
+  .dr-body { flex: 1 1 auto; overflow-y: auto; padding: 18px 20px 24px; }
+  .dr-suite { color: var(--text-dim); font-size: 12px; font-family: var(--mono); word-break: break-all; }
+  .dr-name { margin: 3px 0 12px; font-size: 16.5px; line-height: 1.35; word-break: break-word; }
+  .dr-idrow { display: flex; align-items: center; gap: 8px; margin-bottom: 14px; }
+  #ff-dr-id {
+    flex: 1;
+    font-family: var(--mono);
+    font-size: 11.5px;
+    color: var(--text-dim);
+    background: var(--bg-inset);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 6px 10px;
+    word-break: break-all;
+  }
+  .dr-badges { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; align-items: center; }
+  .stats-card {
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 16px;
+    background: color-mix(in srgb, var(--bg-inset) 55%, var(--bg-elev));
+  }
+  .stats-top { display: flex; align-items: center; gap: 18px; }
+  .donut { flex: none; }
+  .donut-bg { fill: none; stroke: color-mix(in srgb, var(--text) 10%, transparent); stroke-width: 5; }
+  .donut-fg { fill: none; stroke: var(--pass); stroke-width: 5; stroke-linecap: round; transition: stroke-dasharray .4s ease; }
+  .donut-fg.warn { stroke: var(--suspect); }
+  .donut-fg.bad { stroke: var(--fail); }
+  .donut-num { fill: var(--text); font-size: 11px; font-weight: 700; text-anchor: middle; }
+  .donut-lbl { fill: var(--text-faint); font-size: 6.5px; text-anchor: middle; letter-spacing: .08em; text-transform: uppercase; }
+  .bars { flex: 1; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+  .bar-row { display: grid; grid-template-columns: 84px 1fr 28px; align-items: center; gap: 8px; font-size: 12px; }
+  .bar-lbl { color: var(--text-dim); }
+  .hbar { height: 7px; border-radius: 4px; background: color-mix(in srgb, var(--text) 9%, transparent); overflow: hidden; }
+  .hbar-fill { border-radius: 4px; transition: width .35s ease; }
+  .bar-val { text-align: right; font-variant-numeric: tabular-nums; font-weight: 700; }
+  .tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 16px; }
+  .tile { border: 1px solid var(--border-soft); border-radius: 10px; padding: 9px 10px 7px; background: var(--bg-elev); }
+  .tile span { display: block; color: var(--text-faint); font-size: 10.5px; text-transform: uppercase; letter-spacing: .05em; }
+  .tile b { font-size: 15px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .tile.hot { border-color: color-mix(in srgb, var(--hot, var(--fail)) 45%, transparent); }
+  .tile.hot b { color: var(--hot, var(--fail)); }
+  .tile.accent-red { --hot: var(--fail); }
+  .tile.accent-orange { --hot: var(--warn); }
+  .tile.accent-yellow { --hot: var(--suspect); }
+  .dr-msg-block h3 { margin: 18px 0 8px; font-size: 11.5px; text-transform: uppercase; letter-spacing: .07em; color: var(--text-dim); }
+  #ff-dr-msg {
+    white-space: pre-wrap;
+    word-break: break-word;
+    max-height: 240px;
+    overflow: auto;
+    background: var(--bg-inset);
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--fail);
+    border-radius: 8px;
+    padding: 12px 14px;
+    font-family: var(--mono);
+    font-size: 12px;
+    line-height: 1.55;
+    color: var(--text-dim);
+  }
+  .dr-foot { border-top: 1px solid var(--border); padding: 14px 20px 16px; }
+  .dr-foot-lbl { font-size: 11px; text-transform: uppercase; letter-spacing: .07em; color: var(--text-faint); margin-bottom: 7px; }
+  .dr-foot-row { display: flex; gap: 8px; align-items: stretch; }
+  #ff-dr-cmd {
+    flex: 1;
+    font-family: var(--mono);
+    font-size: 11.5px;
+    color: var(--text);
+    background: var(--bg-inset);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 7px 10px;
+    word-break: break-all;
+    align-self: center;
+  }
+
+  /* ---------- empty state / footer ---------- */
+  .empty-wrap { display: flex; justify-content: center; padding-top: 9vh; }
+  .empty-card { max-width: 560px; text-align: center; padding: 52px 44px; }
+  .empty-logo {
+    font-size: 44px;
+    color: var(--brand);
+    text-shadow: 0 0 30px color-mix(in srgb, var(--brand) 50%, transparent);
+    margin-bottom: 14px;
+  }
+  .empty-card h2 { margin-bottom: 10px; font-size: 21px; letter-spacing: -0.01em; }
+  .empty-card p { color: var(--text-dim); margin-bottom: 10px; }
+  .ff-foot {
+    margin-top: 34px;
+    padding-top: 14px;
+    border-top: 1px solid var(--border-soft);
+    color: var(--text-faint);
+    font-size: 12px;
+    display: flex;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .tbl-wrap, .dr-body, #ff-dr-msg { scrollbar-width: thin; scrollbar-color: var(--border) transparent; }
+
+  @media (max-width: 768px) {
+    .page { padding: 0 14px 48px; }
+    #ff-drawer { width: 100vw; border-left: none; }
+    .stats-top { flex-direction: column; }
+    .tbl-wrap { max-height: 65vh; }
+    .meta { text-align: left; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { transition: none !important; }
+  }
+`;
+  const chips = String.raw`
+<nav id="ff-chips" class="chips card" aria-label="Summary filters">
+  <button type="button" class="chip k-total" data-clear="1" aria-pressed="false"><span class="cnt" id="cnt-total">0</span><span class="lbl">Tests tracked</span></button>
+  <button type="button" class="chip k-confirmed" data-cls="flaky-confirmed" aria-pressed="false"><span class="cnt" id="cnt-flaky-confirmed">0</span><span class="lbl">Flaky (confirmed)</span></button>
+  <button type="button" class="chip k-retry" data-cls="flaky-retry" aria-pressed="false"><span class="cnt" id="cnt-flaky-retry">0</span><span class="lbl">Flaky (retry-rescued)</span></button>
+  <button type="button" class="chip k-suspected" data-cls="flaky-suspected" aria-pressed="false"><span class="cnt" id="cnt-flaky-suspected">0</span><span class="lbl">Flaky (suspected)</span></button>
+  <button type="button" class="chip k-failing" data-cls="failing" aria-pressed="false"><span class="cnt" id="cnt-failing">0</span><span class="lbl">Failing</span></button>
+  <button type="button" class="chip k-newfail" data-cls="new-failure" aria-pressed="false"><span class="cnt" id="cnt-new-failure">0</span><span class="lbl">New failure</span></button>
+  <button type="button" class="chip k-passing" data-cls="passing" aria-pressed="false"><span class="cnt" id="cnt-passing">0</span><span class="lbl">Passing</span></button>
+  <button type="button" class="chip k-skipped" data-cls="skipped" aria-pressed="false"><span class="cnt" id="cnt-skipped">0</span><span class="lbl">Skipped</span></button>
+  <button type="button" class="chip k-gone" data-cls="gone" aria-pressed="false"><span class="cnt" id="cnt-gone">0</span><span class="lbl">Gone</span></button>
+  <span class="chip-sep" aria-hidden="true"></span>
+  <button type="button" class="chip k-slow" data-tag="slow" aria-pressed="false"><span class="cnt" id="cnt-slow">0</span><span class="lbl">Slow</span></button>
+  <button type="button" class="chip k-fixed" data-tag="recently-fixed" aria-pressed="false"><span class="cnt" id="cnt-recently-fixed">0</span><span class="lbl">Recently fixed</span></button>
+  <button type="button" class="chip k-long" data-tag="long-unseen" aria-pressed="false"><span class="cnt" id="cnt-long-unseen">0</span><span class="lbl">Long unseen</span></button>
+</nav>
+`;
+  const stripCard = String.raw`
+<div class="card strip-card">
+  <div id="ff-runs" class="runs" role="img" aria-label="Pass and fail counts per run, oldest to newest"></div>
+  <div class="axis"><span>oldest</span><span>latest</span></div>
+</div>
+`;
+  const runsNote = String.raw`
+<p class="dim-note">No runs recorded yet — the run history chart appears once flakefinder has ingested CI runs.</p>
+`;
+  const runsSection = String.raw`
+<section class="ff-section" aria-label="Run history">
+  <div class="section-head">
+    <h2 class="section-title">Run history</h2>
+    <span class="section-sub" id="ff-runs-sub"></span>
+    <span class="legend"><i class="dot pass"></i>pass<i class="dot fail"></i>fail</span>
+  </div>
+  ${hasRuns ? stripCard : runsNote}
+</section>
+`;
+  const tableSection = String.raw`
+<section class="ff-section" aria-label="Tests">
+  <div class="section-head">
+    <h2 class="section-title">Tests</h2>
+    <span class="section-sub" id="ff-showing"></span>
+  </div>
+  <div class="card">
+    <div class="toolbar">
+      <input id="ff-filter" class="filter" type="search" placeholder="Filter by suite or test name&hellip;" aria-label="Filter tests" autocomplete="off" spellcheck="false">
+      <button type="button" id="ff-clear" class="btn sm" hidden>Clear filters</button>
+      <span class="toolbar-hint">Click a row for details</span>
+    </div>
+    <div class="tbl-wrap">
+      <table id="ff-table">
+        <thead>
+          <tr>
+            <th class="sortable num-h" data-key="score" scope="col">Score<span class="arrow" aria-hidden="true"></span></th>
+            <th class="sortable num-h" data-key="conf" scope="col">Conf %<span class="arrow" aria-hidden="true"></span></th>
+            <th class="sortable num-h" data-key="runs" scope="col">Runs<span class="arrow" aria-hidden="true"></span></th>
+            <th class="sortable num-h" data-key="pass" scope="col">Pass rate<span class="arrow" aria-hidden="true"></span></th>
+            <th class="sortable num-h" data-key="median" scope="col">Median<span class="arrow" aria-hidden="true"></span></th>
+            <th class="sortable" data-key="class" scope="col">Class<span class="arrow" aria-hidden="true"></span></th>
+            <th class="sortable" data-key="name" scope="col">Test<span class="arrow" aria-hidden="true"></span></th>
+            <th scope="col">Tags</th>
+          </tr>
+        </thead>
+        <tbody id="ff-tbody"></tbody>
+      </table>
+    </div>
+  </div>
+</section>
+`;
+  const drawerMarkup = String.raw`
+<div id="ff-backdrop" class="backdrop" aria-hidden="true"></div>
+<aside id="ff-drawer" role="dialog" aria-modal="true" aria-label="Test detail" aria-hidden="true">
+  <div class="dr-head">
+    <div>
+      <div class="dr-title">Test detail</div>
+      <div class="dr-hint"><kbd>Esc</kbd> close &middot; <kbd>&larr;</kbd><kbd>&rarr;</kbd> move between tests</div>
+    </div>
+    <button type="button" id="ff-dr-close" class="icon-btn" aria-label="Close details">&#10005;</button>
+  </div>
+  <div class="dr-body">
+    <div class="dr-suite" id="ff-dr-suite"></div>
+    <h2 class="dr-name" id="ff-dr-name"></h2>
+    <div class="dr-idrow">
+      <code id="ff-dr-id" title="test id"></code>
+      <button type="button" class="btn sm" id="ff-dr-copy-id">Copy ID</button>
+    </div>
+    <div class="dr-badges">
+      <span class="badge" id="ff-dr-cls"></span>
+      <span class="badge" id="ff-dr-status"></span>
+      <span class="badge ghost" id="ff-dr-seen"></span>
+    </div>
+    <div class="stats-card">
+      <div class="stats-top">
+        <svg class="donut" viewBox="0 0 48 48" width="84" height="84" aria-hidden="true">
+          <circle class="donut-bg" cx="24" cy="24" r="19"></circle>
+          <circle class="donut-fg" id="ff-dr-donut" cx="24" cy="24" r="19" transform="rotate(-90 24 24)"></circle>
+          <text class="donut-num" id="ff-dr-donut-v" x="24" y="27">&ndash;</text>
+          <text class="donut-lbl" x="24" y="37">pass rate</text>
+        </svg>
+        <div class="bars">
+          <div class="bar-row">
+            <span class="bar-lbl">Flake score</span>
+            <div class="hbar"><i class="hbar-fill s-lo" id="ff-dr-score-bar"></i></div>
+            <b class="bar-val" id="ff-dr-score-v">0</b>
+          </div>
+          <div class="bar-row">
+            <span class="bar-lbl">Confidence</span>
+            <div class="hbar"><i class="hbar-fill s-conf" id="ff-dr-conf-bar"></i></div>
+            <b class="bar-val" id="ff-dr-conf-v">0</b>
+          </div>
+        </div>
+      </div>
+      <div class="tiles">
+        <div class="tile"><span>Runs</span><b id="ff-dr-runs">0</b></div>
+        <div class="tile"><span>Median</span><b id="ff-dr-med">&ndash;</b></div>
+        <div class="tile"><span>P95</span><b id="ff-dr-p95">&ndash;</b></div>
+        <div class="tile accent-red"><span>Same-SHA flips</span><b id="ff-dr-flips">0</b></div>
+        <div class="tile accent-orange"><span>Retry rescues</span><b id="ff-dr-resc">0</b></div>
+        <div class="tile accent-yellow"><span>Direction &Delta;</span><b id="ff-dr-dirs">0</b></div>
+      </div>
+    </div>
+    <div class="dr-msg-block" id="ff-dr-msg-block">
+      <h3>Last failure message</h3>
+      <pre id="ff-dr-msg"></pre>
+    </div>
+  </div>
+  <div class="dr-foot">
+    <div class="dr-foot-lbl">Quarantine this test</div>
+    <div class="dr-foot-row">
+      <code id="ff-dr-cmd"></code>
+      <button type="button" class="btn sm" id="ff-dr-copy-cmd">Copy</button>
+    </div>
+  </div>
+</aside>
+`;
+  const emptyState = String.raw`
+<div class="empty-wrap">
+  <div class="card empty-card">
+    <div class="empty-logo" aria-hidden="true">&#10052;</div>
+    <h2>No test history yet</h2>
+    <p>flakefinder learns your suite's health as runs accumulate — this dashboard fills in automatically.</p>
+    <p class="empty-hint">Run <code>npx flakefinder run -- npm test</code> a few times locally or in CI, then regenerate with <code>npx flakefinder html</code>.</p>
+  </div>
+</div>
+`;
+  const appJs = String.raw`
+(function () {
+  'use strict';
+
+  // ---------- embedded data ----------
+  function readData() {
+    var node = document.getElementById('ff-data');
+    var text = node ? (node.textContent || '') : '{}';
+    return JSON.parse(text);
+  }
+
+  var data = readData();
+  var verdicts = Array.isArray(data.verdicts) ? data.verdicts : [];
+  var runs = Array.isArray(data.runs) ? data.runs : [];
+
+  // ---------- lookup maps ----------
+  var CLS = {
+    'flaky-confirmed': { label: 'Flaky (confirmed)', short: 'Flaky', color: 'confirmed' },
+    'flaky-retry': { label: 'Flaky (retry-rescued)', short: 'Retry-rescued', color: 'retry' },
+    'flaky-suspected': { label: 'Flaky (suspected)', short: 'Suspected', color: 'suspected' },
+    'failing': { label: 'Failing', short: 'Failing', color: 'failing' },
+    'new-failure': { label: 'New failure', short: 'New failure', color: 'newfail' },
+    'passing': { label: 'Passing', short: 'Passing', color: 'passing' },
+    'skipped': { label: 'Skipped', short: 'Skipped', color: 'skipped' },
+    'gone': { label: 'Gone', short: 'Gone', color: 'gone' }
+  };
+  var RANK = { 'flaky-confirmed': 0, 'flaky-retry': 1, 'flaky-suspected': 2, 'failing': 3, 'new-failure': 4, 'passing': 5, 'skipped': 6, 'gone': 7 };
+  var TAG_CLS = { slow: 'tag-slow', 'recently-fixed': 'tag-fixed', 'long-unseen': 'tag-long' };
+  var STATUS_CLS = { pass: 'st-pass', fail: 'st-fail', error: 'st-error', skip: 'st-skip' };
+
+  // ---------- helpers ----------
+  function $(id) { return document.getElementById(id); }
+  // control/bidi characters made visible, as in src/report/text.ts — for
+  // testIds, which stay raw in the data so the copy buttons yield the real id
+  function visible(s) {
+    return String(s).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, function (c) {
+      var code = c.charCodeAt(0);
+      return code < 256 ? '\\x' + ('0' + code.toString(16)).slice(-2) : '\\u' + ('000' + code.toString(16)).slice(-4);
+    });
+  }
+  function el(tag, cls, text) {
+    var n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text !== undefined && text !== null) n.textContent = String(text);
+    return n;
+  }
+  function fmtDateTime(iso) {
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return String(iso);
+    return d.toLocaleString(undefined, { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  }
+  function fmtDur(ms) {
+    if (ms === null || ms === undefined || !isFinite(ms)) return '\u2014';
+    if (ms < 1000) return Math.round(ms) + ' ms';
+    if (ms < 60000) {
+      var s = ms / 1000;
+      var str = s >= 100 ? s.toFixed(0) : (s >= 10 ? s.toFixed(1) : s.toFixed(2));
+      return str + ' s';
+    }
+    var m = Math.floor(ms / 60000);
+    if (m >= 60) {
+      var h = Math.floor(m / 60);
+      return h + 'h ' + (m % 60) + 'm';
+    }
+    return m + 'm ' + Math.round((ms - m * 60000) / 1000) + 's';
+  }
+  function pct(x) { return Math.round(x * 100) + '%'; }
+  function clamp01(x) { return Math.max(0, Math.min(1, isFinite(x) ? x : 0)); }
+  function clamp100(x) { return Math.max(0, Math.min(100, isFinite(x) ? x : 0)); }
+  function scoreCls(n) { return n >= 70 ? 's-hi' : (n >= 40 ? 's-mid' : 's-lo'); }
+  function rateCls(r) { return r >= 0.9 ? 's-lo' : (r >= 0.5 ? 's-mid' : 's-hi'); }
+  function confCls(n) { return n >= 70 ? 's-conf' : (n >= 40 ? 's-mid' : 's-hi'); }
+  function midTrunc(s, max) {
+    s = String(s);
+    if (s.length <= max) return s;
+    // by code point: slicing UTF-16 units would split surrogate pairs (emoji)
+    var cps = Array.from(s);
+    if (cps.length <= max) return s;
+    var keep = max - 1;
+    var head = Math.ceil(keep / 2);
+    var tail = keep - head;
+    return cps.slice(0, head).join('') + '\u2026' + cps.slice(cps.length - tail).join('');
+  }
+  function shortSha(s) { if (!s) return ''; s = String(s); var d = s.indexOf('-dirty'); return d >= 0 ? s.slice(0, 7) + ' (dirty)' : s.slice(0, 7); }
+
+  // ---------- theme toggle ----------
+  var themeBtn = $('ff-toggle');
+  // an explicit choice (stored) wins; otherwise follow prefers-color-scheme,
+  // dark when the OS has no preference
+  var lightQuery = null;
+  try { lightQuery = window.matchMedia ? window.matchMedia('(prefers-color-scheme: light)') : null; } catch (err) { lightQuery = null; }
+  var stored = null;
+  try {
+    stored = window.localStorage && window.localStorage.getItem('ff-theme');
+  } catch (err) { /* storage unavailable (private mode / file origin) */ }
+  var explicitTheme = stored === 'light' || stored === 'dark';
+  var theme = explicitTheme ? stored : (lightQuery && lightQuery.matches ? 'light' : 'dark');
+  if (lightQuery && lightQuery.addEventListener) {
+    lightQuery.addEventListener('change', function (e) {
+      if (explicitTheme) return;
+      theme = e.matches ? 'light' : 'dark';
+      applyTheme();
+    });
+  }
+  function applyTheme() {
+    document.documentElement.setAttribute('data-theme', theme);
+    if (!themeBtn) return;
+    var ico = $('ff-toggle-ico');
+    var lbl = $('ff-toggle-lbl');
+    if (ico) ico.textContent = theme === 'dark' ? '\u2600' : '\u263E';
+    if (lbl) lbl.textContent = theme === 'dark' ? 'Light' : 'Dark';
+    themeBtn.setAttribute('aria-label', 'Switch to ' + (theme === 'dark' ? 'light' : 'dark') + ' theme');
+  }
+  applyTheme();
+  if (themeBtn) {
+    themeBtn.addEventListener('click', function () {
+      theme = theme === 'dark' ? 'light' : 'dark';
+      explicitTheme = true;
+      try { window.localStorage.setItem('ff-theme', theme); } catch (err) { /* ignore */ }
+      applyTheme();
+    });
+  }
+
+  // ---------- header ----------
+  var gen = $('ff-generated');
+  if (gen) gen.textContent = fmtDateTime(data.generatedAt);
+  var ver = $('ff-version');
+  if (ver) ver.textContent = 'v' + (data.flakefinderVersion || '');
+
+  // ---------- summary chip counts ----------
+  var clsCounts = {};
+  var tagCounts = {};
+  var idx;
+  for (idx = 0; idx < verdicts.length; idx++) {
+    var item = verdicts[idx];
+    clsCounts[item.classification] = (clsCounts[item.classification] || 0) + 1;
+    var itemTags = item.tags || [];
+    var t;
+    for (t = 0; t < itemTags.length; t++) {
+      tagCounts[itemTags[t]] = (tagCounts[itemTags[t]] || 0) + 1;
+    }
+  }
+  function setCount(id, n) {
+    var e = $(id);
+    if (e) e.textContent = String(n);
+  }
+  setCount('cnt-total', verdicts.length);
+  Object.keys(CLS).forEach(function (k) { setCount('cnt-' + k, clsCounts[k] || 0); });
+  setCount('cnt-slow', tagCounts.slow || 0);
+  setCount('cnt-recently-fixed', tagCounts['recently-fixed'] || 0);
+  setCount('cnt-long-unseen', tagCounts['long-unseen'] || 0);
+
+  // ---------- table state ----------
+  var state = { q: '', cls: null, tag: null, sortKey: 'score', sortDir: 'desc' };
+  var GETTERS = {
+    score: function (x) { return x.flakeScore; },
+    conf: function (x) { return x.confidence; },
+    runs: function (x) { return x.runsObserved; },
+    pass: function (x) { return clamp01(x.passRate); },
+    median: function (x) { return x.medianDurationMs == null ? -1 : x.medianDurationMs; },
+    'class': function (x) { return RANK[x.classification] !== undefined ? RANK[x.classification] : 99; },
+    name: function (x) { return (x.suite + ' / ' + x.name).toLowerCase(); }
+  };
+  function currentRows() {
+    var out = [];
+    var j;
+    for (j = 0; j < verdicts.length; j++) {
+      var x = verdicts[j];
+      if (state.cls && x.classification !== state.cls) continue;
+      if (state.tag && (x.tags || []).indexOf(state.tag) === -1) continue;
+      if (state.q) {
+        var hay = (x.suite + ' ' + x.name).toLowerCase();
+        if (hay.indexOf(state.q) === -1) continue;
+      }
+      out.push(x);
+    }
+    var getter = GETTERS[state.sortKey] || GETTERS.score;
+    var dir = state.sortDir === 'asc' ? 1 : -1;
+    out.sort(function (a, b) {
+      var va = getter(a);
+      var vb = getter(b);
+      if (va < vb) return -dir;
+      if (va > vb) return dir;
+      var na = (a.suite + ' / ' + a.name).toLowerCase();
+      var nb = (b.suite + ' / ' + b.name).toLowerCase();
+      if (na < nb) return -1;
+      if (na > nb) return 1;
+      return 0;
+    });
+    return out;
+  }
+
+  // ---------- table rendering ----------
+  var tbody = $('ff-tbody');
+  var showingEl = $('ff-showing');
+  var clearBtn = $('ff-clear');
+
+  function rowEl(rows, v, rowIdx) {
+    var tr = document.createElement('tr');
+    tr.setAttribute('data-idx', String(rowIdx));
+    tr.tabIndex = 0;
+    var td;
+
+    td = el('td', 'num');
+    var scoreCell = el('div', 'score-cell');
+    scoreCell.appendChild(el('span', 'score-num', String(Math.round(v.flakeScore))));
+    var scoreBar = el('div', 'score-bar');
+    var scoreFill = el('i', scoreCls(v.flakeScore));
+    scoreFill.style.width = clamp100(v.flakeScore) + '%';
+    scoreBar.appendChild(scoreFill);
+    scoreCell.appendChild(scoreBar);
+    td.appendChild(scoreCell);
+    tr.appendChild(td);
+
+    tr.appendChild(el('td', 'num', Math.round(v.confidence) + '%'));
+
+    tr.appendChild(el('td', 'num', String(v.runsObserved)));
+
+    td = el('td', 'num');
+    var rate = clamp01(v.passRate);
+    var rateCell = el('div', 'rate-cell');
+    var rateBar = el('div', 'rate-bar');
+    var rateFill = el('i', rateCls(rate));
+    rateFill.style.width = Math.round(rate * 100) + '%';
+    rateBar.appendChild(rateFill);
+    rateCell.appendChild(rateBar);
+    rateCell.appendChild(el('span', 'rate-num', pct(rate)));
+    td.appendChild(rateCell);
+    tr.appendChild(td);
+
+    tr.appendChild(el('td', 'num', fmtDur(v.medianDurationMs)));
+
+    var meta = CLS[v.classification] || CLS.passing;
+    tr.appendChild(el('td', null)).appendChild(el('span', 'badge c-' + meta.color, meta.short));
+
+    td = el('td', 'td-name');
+    var nameDiv = el('div', 'tname');
+    nameDiv.title = v.suite + ' :: ' + v.name + (v.file ? ' (' + v.file + ')' : '') +
+      (v.reportScope ? ' [' + v.reportScope + ']' : '');
+    nameDiv.appendChild(el('span', 'suite', midTrunc(v.suite, 46) + ' ::'));
+    nameDiv.appendChild(el('span', 'nm', midTrunc(v.name, 56)));
+    td.appendChild(nameDiv);
+    tr.appendChild(td);
+
+    td = el('td', 'td-tags');
+    var tags = v.tags || [];
+    var k;
+    for (k = 0; k < tags.length; k++) {
+      td.appendChild(el('span', 'tag ' + (TAG_CLS[tags[k]] || ''), tags[k]));
+    }
+    if (!tags.length) td.appendChild(el('span', 'tag none', '\u2014'));
+    tr.appendChild(td);
+
+    tr.addEventListener('click', function () { openDrawer(rows, rowIdx); });
+    tr.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        openDrawer(rows, rowIdx);
+      }
+    });
+    return tr;
+  }
+
+  function updateSortHeads() {
+    var heads = document.querySelectorAll('#ff-table thead th[data-key]');
+    Array.prototype.forEach.call(heads, function (th) {
+      var key = th.getAttribute('data-key');
+      var arrow = th.querySelector('.arrow');
+      var active = key === state.sortKey;
+      if (arrow) arrow.textContent = active ? (state.sortDir === 'asc' ? '\u2191' : '\u2193') : '';
+      if (active) th.setAttribute('aria-sort', state.sortDir === 'asc' ? 'ascending' : 'descending');
+      else th.removeAttribute('aria-sort');
+    });
+  }
+
+  var RENDER_CAP = 500;
+  var showAll = false;
+
+  if (showingEl) {
+    showingEl.style.cursor = 'pointer';
+    showingEl.title = 'Click to toggle the render cap';
+    showingEl.addEventListener('click', function () {
+      showAll = !showAll;
+      renderTable();
+    });
+  }
+  if (clearBtn) clearBtn.hidden = true;
+
+  function renderTable() {
+    var rows = currentRows();
+    var frag = document.createDocumentFragment();
+    var limit = showAll ? rows.length : Math.min(rows.length, RENDER_CAP);
+    var j;
+    for (j = 0; j < limit; j++) frag.appendChild(rowEl(rows, rows[j], j));
+    if (tbody) tbody.replaceChildren(frag);
+    var hidden = rows.length - limit;
+    var label = 'Showing ' + limit + ' of ' + verdicts.length + ' tests';
+    if (hidden > 0) label += ' (' + hidden + ' hidden for speed — show all)';
+    if (showingEl) showingEl.textContent = label;
+    if (clearBtn) clearBtn.hidden = !(state.q || state.cls || state.tag);
+    updateSortHeads();
+  }
+
+  function wireSort() {
+    var heads = document.querySelectorAll('#ff-table thead th[data-key]');
+    Array.prototype.forEach.call(heads, function (th) {
+      th.addEventListener('click', function () {
+        var key = th.getAttribute('data-key');
+        if (state.sortKey === key) {
+          state.sortDir = state.sortDir === 'asc' ? 'desc' : 'asc';
+        } else {
+          state.sortKey = key;
+          state.sortDir = (key === 'name' || key === 'class') ? 'asc' : 'desc';
+        }
+        renderTable();
+      });
+    });
+  }
+
+  // ---------- filter input + chips ----------
+  var filterInput = $('ff-filter');
+  var debounceTimer = 0;
+  if (filterInput) {
+    filterInput.addEventListener('input', function () {
+      window.clearTimeout(debounceTimer);
+      var value = filterInput.value;
+      debounceTimer = window.setTimeout(function () {
+        state.q = value.trim().toLowerCase();
+        renderTable();
+      }, 150);
+    });
+  }
+  if (clearBtn) {
+    clearBtn.addEventListener('click', function () {
+      state.q = '';
+      state.cls = null;
+      state.tag = null;
+      if (filterInput) filterInput.value = '';
+      syncChipActive();
+      renderTable();
+    });
+  }
+
+  function chipFilterOf(chip) {
+    if (chip.getAttribute('data-clear') !== null) return { cls: null, tag: null };
+    var c = chip.getAttribute('data-cls');
+    if (c) return { cls: c, tag: null };
+    var t = chip.getAttribute('data-tag');
+    if (t) return { cls: null, tag: t };
+    return null;
+  }
+  function syncChipActive() {
+    var chips = document.querySelectorAll('#ff-chips .chip');
+    Array.prototype.forEach.call(chips, function (chip) {
+      var f = chipFilterOf(chip);
+      var on = false;
+      if (f) {
+        if (f.cls) on = f.cls === state.cls && !state.tag;
+        else if (f.tag) on = f.tag === state.tag && !state.cls;
+        else on = !state.cls && !state.tag;
+      }
+      chip.classList.toggle('active', on);
+      chip.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+  }
+  function wireChips() {
+    var chips = document.querySelectorAll('#ff-chips .chip');
+    Array.prototype.forEach.call(chips, function (chip) {
+      chip.addEventListener('click', function () {
+        var f = chipFilterOf(chip);
+        if (!f) return;
+        if (!f.cls && !f.tag) {
+          state.cls = null;
+          state.tag = null;
+        } else if (f.cls && f.cls === state.cls && !state.tag) {
+          state.cls = null;
+        } else if (f.tag && f.tag === state.tag && !state.cls) {
+          state.tag = null;
+        } else {
+          state.cls = f.cls;
+          state.tag = f.tag;
+        }
+        syncChipActive();
+        renderTable();
+      });
+    });
+    syncChipActive();
+  }
+
+  // ---------- runs strip chart ----------
+  function renderRuns() {
+    var wrap = $('ff-runs');
+    if (!wrap) return;
+    var list = runs.slice().sort(function (a, b) {
+      if (a.timestamp < b.timestamp) return -1;
+      if (a.timestamp > b.timestamp) return 1;
+      return 0;
+    }).slice(-50);
+    var sub = $('ff-runs-sub');
+    if (sub) {
+      sub.textContent = list.length + (list.length === 1 ? ' run' : ' runs') + (runs.length > 50 ? ' \u00B7 showing last 50' : '');
+    }
+    var max = 1;
+    var j;
+    for (j = 0; j < list.length; j++) {
+      var total0 = list[j].passCount + list[j].failCount;
+      if (total0 > max) max = total0;
+    }
+    for (j = 0; j < list.length; j++) {
+      var r = list[j];
+      var total = Math.max(1, r.passCount + r.failCount);
+      var col = el('div', 'run-col');
+      var bar = el('div', 'run-bar');
+      bar.style.height = Math.max(6, Math.round((total / max) * 100)) + '%';
+      if (r.failCount > 0) {
+        var segFail = el('div', 'seg seg-fail');
+        segFail.style.height = Math.max(6, Math.round((r.failCount / total) * 100)) + '%';
+        bar.appendChild(segFail);
+      }
+      bar.appendChild(el('div', 'seg seg-pass'));
+      col.appendChild(bar);
+
+      var tip = el('div', 'tip');
+      tip.appendChild(el('div', 'tip-ts', fmtDateTime(r.timestamp)));
+      tip.appendChild(el('div', 'tip-sha', r.commitSha ? shortSha(r.commitSha) : 'no commit sha'));
+      var counts = el('div', 'tip-counts');
+      counts.appendChild(el('span', 'tc-pass', r.passCount + ' pass'));
+      if (r.failCount > 0) counts.appendChild(el('span', 'tc-fail', r.failCount + ' fail'));
+      else counts.appendChild(el('span', 'tc-ok', 'all green'));
+      tip.appendChild(counts);
+      col.appendChild(tip);
+      wrap.appendChild(col);
+    }
+  }
+
+  // ---------- detail drawer ----------
+  var drawer = $('ff-drawer');
+  var backdrop = $('ff-backdrop');
+  var drawerRows = [];
+  var drawerIdx = -1;
+  var current = null;
+  var DONUT_C = 2 * Math.PI * 19;
+
+  function setHBar(barId, valId, n, cls) {
+    var bar = $(barId);
+    var val = $(valId);
+    if (bar) {
+      bar.style.width = clamp100(n) + '%';
+      bar.className = 'hbar-fill ' + cls;
+    }
+    if (val) val.textContent = String(Math.round(n));
+  }
+  function tile(id, text, hot) {
+    var e = $(id);
+    if (e) {
+      e.textContent = text;
+      if (e.parentElement) e.parentElement.classList.toggle('hot', !!hot);
+    }
+  }
+
+  function renderDrawer(v) {
+    current = v;
+    var meta = CLS[v.classification] || CLS.passing;
+
+    var suiteEl = $('ff-dr-suite');
+    if (suiteEl) { suiteEl.textContent = v.suite; suiteEl.title = v.suite; }
+    var nameEl = $('ff-dr-name');
+    if (nameEl) { nameEl.textContent = v.name; nameEl.title = v.name; }
+    var idEl = $('ff-dr-id');
+    if (idEl) idEl.textContent = visible(v.testId);
+
+    var clsEl = $('ff-dr-cls');
+    if (clsEl) { clsEl.textContent = meta.label; clsEl.className = 'badge c-' + meta.color; }
+    var head = drawer ? drawer.querySelector('.dr-head') : null;
+    if (head) head.className = 'dr-head c-' + meta.color;
+
+    var stEl = $('ff-dr-status');
+    if (stEl) {
+      stEl.textContent = 'last: ' + v.lastStatus;
+      stEl.className = 'badge ' + (STATUS_CLS[v.lastStatus] || 'st-pass');
+    }
+    var seenEl = $('ff-dr-seen');
+    if (seenEl) seenEl.textContent = 'last seen ' + fmtDateTime(v.lastSeen);
+
+    var rate = clamp01(v.passRate);
+    var arc = $('ff-dr-donut');
+    if (arc) {
+      arc.setAttribute('stroke-dasharray', (rate * DONUT_C).toFixed(2) + ' ' + DONUT_C.toFixed(2));
+      arc.setAttribute('class', 'donut-fg ' + (rate >= 0.9 ? 'ok' : (rate >= 0.5 ? 'warn' : 'bad')));
+    }
+    var donutVal = $('ff-dr-donut-v');
+    if (donutVal) donutVal.textContent = pct(rate);
+
+    setHBar('ff-dr-score-bar', 'ff-dr-score-v', v.flakeScore, scoreCls(v.flakeScore));
+    setHBar('ff-dr-conf-bar', 'ff-dr-conf-v', v.confidence, confCls(v.confidence));
+
+    tile('ff-dr-runs', String(v.runsObserved), false);
+    tile('ff-dr-med', fmtDur(v.medianDurationMs), false);
+    tile('ff-dr-p95', fmtDur(v.p95DurationMs), false);
+    tile('ff-dr-flips', String(v.sameShaFlips || 0), (v.sameShaFlips || 0) > 0);
+    tile('ff-dr-resc', String(v.retryRescues || 0), (v.retryRescues || 0) > 0);
+    tile('ff-dr-dirs', String(v.directionChanges || 0), (v.directionChanges || 0) > 0);
+
+    var msgBlock = $('ff-dr-msg-block');
+    var msgPre = $('ff-dr-msg');
+    if (msgBlock && msgPre) {
+      if (v.lastMessage) {
+        msgBlock.style.display = '';
+        msgPre.textContent = v.lastMessage;
+      } else {
+        msgBlock.style.display = 'none';
+      }
+    }
+    var cmd = $('ff-dr-cmd');
+    if (cmd) cmd.textContent = 'flakefinder quarantine add ' + visible(v.testId);
+  }
+
+  function highlightDrawerRow() {
+    if (!tbody) return;
+    var prev = tbody.querySelector('tr.selected');
+    if (prev) prev.classList.remove('selected');
+    var cur = tbody.querySelector('tr[data-idx="' + drawerIdx + '"]');
+    if (cur) cur.classList.add('selected');
+  }
+  function openDrawer(rows, rowIdx) {
+    if (!drawer || !rows.length) return;
+    drawerRows = rows;
+    drawerIdx = rowIdx;
+    renderDrawer(rows[rowIdx]);
+    drawer.classList.add('open');
+    drawer.setAttribute('aria-hidden', 'false');
+    if (backdrop) backdrop.classList.add('open');
+    highlightDrawerRow();
+    var closeBtn = $('ff-dr-close');
+    if (closeBtn) closeBtn.focus();
+  }
+  function closeDrawer() {
+    if (drawer) {
+      drawer.classList.remove('open');
+      drawer.setAttribute('aria-hidden', 'true');
+    }
+    if (backdrop) backdrop.classList.remove('open');
+    if (tbody) {
+      var prev = tbody.querySelector('tr.selected');
+      if (prev) prev.classList.remove('selected');
+    }
+  }
+  function stepDrawer(delta) {
+    if (!drawerRows.length) return;
+    drawerIdx = (drawerIdx + delta + drawerRows.length) % drawerRows.length;
+    renderDrawer(drawerRows[drawerIdx]);
+    highlightDrawerRow();
+  }
+  function isTypingTarget(e) {
+    var t = e.target;
+    return !!t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable === true);
+  }
+  document.addEventListener('keydown', function (e) {
+    var open = drawer && drawer.classList.contains('open');
+    if (e.key === 'Escape') {
+      if (open) closeDrawer();
+      return;
+    }
+    if (!open) return;
+    if (e.key === 'ArrowRight' && !isTypingTarget(e)) { e.preventDefault(); stepDrawer(1); }
+    else if (e.key === 'ArrowLeft' && !isTypingTarget(e)) { e.preventDefault(); stepDrawer(-1); }
+  });
+
+  // ---------- clipboard ----------
+  function flashCopyStatus(btn, copied) {
+    if (!btn) return;
+    var original = btn.getAttribute('data-label') || btn.textContent;
+    btn.setAttribute('data-label', original);
+    btn.textContent = copied ? 'Copied!' : 'Copy failed';
+    btn.classList.toggle('copied', copied);
+    window.setTimeout(function () {
+      btn.textContent = original;
+      btn.classList.remove('copied');
+    }, 1400);
+  }
+  function copyText(text, btn) {
+    function fallback() {
+      var ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      var copied = false;
+      try { copied = document.execCommand('copy'); } catch (err) { /* copy unavailable */ }
+      document.body.removeChild(ta);
+      flashCopyStatus(btn, copied);
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () { flashCopyStatus(btn, true); }, fallback);
+    } else {
+      fallback();
+    }
+  }
+  function wireCopy(btnId, getText) {
+    var btn = $(btnId);
+    if (btn) btn.addEventListener('click', function () { copyText(getText(), btn); });
+  }
+  wireCopy('ff-dr-copy-id', function () { return current ? current.testId : ''; });
+  wireCopy('ff-dr-copy-cmd', function () { return current ? 'flakefinder quarantine add ' + current.testId : ''; });
+  var drClose = $('ff-dr-close');
+  if (drClose) drClose.addEventListener('click', closeDrawer);
+  if (backdrop) backdrop.addEventListener('click', closeDrawer);
+
+  // ---------- init ----------
+  if ($('ff-table')) {
+    wireChips();
+    wireSort();
+    renderRuns();
+    renderTable();
+  }
+})();
+`;
+  return String.raw`<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="color-scheme" content="dark light">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="generator" content="flakefinder">
+<title>flakefinder dashboard</title>
+<style>${css}</style>
+</head>
+<body>
+<div class="page">
+  <header class="ff-header">
+    <div class="brand">
+      <span class="logo" aria-hidden="true">&#10052;</span>
+      <span class="wordmark">flakefinder</span>
+      <span class="ver" id="ff-version"></span>
+    </div>
+    <div class="spacer"></div>
+    <div class="meta">Generated <b id="ff-generated"></b></div>
+    <button type="button" id="ff-toggle" class="btn" aria-label="Toggle color theme"><span id="ff-toggle-ico" aria-hidden="true"></span><span id="ff-toggle-lbl"></span></button>
+  </header>
+  ${hasVerdicts ? chips : ""}
+  ${hasVerdicts ? runsSection : ""}
+  ${hasVerdicts ? tableSection : ""}
+  ${hasVerdicts ? "" : emptyState}
+  <footer class="ff-foot">
+    <span>Self-contained offline dashboard &mdash; data embedded at generation time, no network requests.</span>
+    <span>flakefinder</span>
+  </footer>
+</div>
+${hasVerdicts ? drawerMarkup : ""}
+<script id="ff-data" type="application/json">${json}</script>
+<script>${appJs}</script>
+</body>
+</html>`;
+}
+
+// src/types.ts
+var FLAKEFINDER_VERSION = "1.2.0";
+
+// src/report/json.ts
+var JSON_SCHEMA_VERSION = 1;
+function renderJson(verdicts, cfg) {
+  const payload = {
+    schemaVersion: JSON_SCHEMA_VERSION,
+    generatedAt: (/* @__PURE__ */ new Date()).toISOString(),
+    flakefinderVersion: FLAKEFINDER_VERSION,
+    config: cfg,
+    verdicts: verdicts.map((v) => {
+      const name = redact(v.name);
+      const suite = redact(v.suite);
+      const file = v.file === void 0 ? void 0 : redact(v.file);
+      const reportScope2 = v.reportScope === void 0 ? void 0 : redact(v.reportScope);
+      const lastMessage = v.lastMessage ? redact(v.lastMessage) : v.lastMessage;
+      if (name === v.name && suite === v.suite && file === v.file && reportScope2 === v.reportScope && lastMessage === v.lastMessage)
+        return v;
+      return { ...v, name, suite, file, reportScope: reportScope2, lastMessage };
+    })
+  };
+  return JSON.stringify(payload, null, 2);
+}
+
+// src/report/markdown.ts
+var PR_COMMENT_MARKER = "<!-- flakefinder:report -->";
+var FLAKY_CLASSES = ["flaky-confirmed", "flaky-retry", "flaky-suspected"];
+function isFlaky(v) {
+  return FLAKY_CLASSES.includes(v.classification);
+}
+function escapeMarkdownInline(s) {
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/[[\]]/g, "\\$&").replace(/@(?=[A-Za-z0-9_-])/g, "@\u200D").replace(/\|/g, "\\|");
+}
+function cell(s, max = 80) {
+  if (!s) return "";
+  const oneLine = escapeControlChars(redact(s).replace(/\r?\n/g, " "));
+  return escapeMarkdownInline(truncateCodePoints(oneLine, max));
+}
+function fenceFor(content) {
+  let longest = 0;
+  for (const m of content.matchAll(/`+/g)) longest = Math.max(longest, m[0].length);
+  return "`".repeat(Math.max(3, longest + 1));
+}
+function classLabel(v) {
+  switch (v.classification) {
+    case "flaky-confirmed":
+      return "flaky \u2705\u274C";
+    case "flaky-retry":
+      return "flaky \u{1F501}";
+    case "flaky-suspected":
+      return "flaky \u2753";
+    case "failing":
+      return "failing";
+    case "new-failure":
+      return "new failure";
+    case "passing":
+      return "passing";
+    case "skipped":
+      return "skipped";
+    case "gone":
+      return "gone";
+  }
+}
+function table(rows) {
+  const lines = [
+    "| Test | Suite | Class | Score | Conf | \u0394 |",
+    "| --- | --- | --- | --- | --- | --- |"
+  ];
+  for (const { v, delta } of rows) {
+    lines.push(
+      `| ${cell(v.name, 60)} | ${cell(v.suite, 40)} | ${classLabel(v)} | ${v.flakeScore} | ${v.confidence}% | ${delta} |`
+    );
+  }
+  return lines.join("\n");
+}
+var PR_COMMENT_MAX_ROWS = 50;
+var PR_COMMENT_MAX_CHARS = 6e4;
+function buildPrComment(verdicts, previous, opts = {}) {
+  const maxRows = opts.maxRows ?? PR_COMMENT_MAX_ROWS;
+  const maxChars = opts.maxChars ?? PR_COMMENT_MAX_CHARS;
+  const prevFlaky = new Set((previous ?? []).filter(isFlaky).map((v) => v.testId));
+  const prevScore = new Map((previous ?? []).map((v) => [v.testId, v.flakeScore]));
+  const flaky = verdicts.filter(isFlaky).sort((a, b) => b.flakeScore - a.flakeScore);
+  const newFlakes = flaky.filter((v) => !prevFlaky.has(v.testId));
+  const failing = verdicts.filter(
+    (v) => v.classification === "failing" || v.classification === "new-failure"
+  );
+  const deltaOf = (v) => {
+    if (!previous) return "\u2014";
+    if (!prevFlaky.has(v.testId)) return "**new**";
+    const d = v.flakeScore - (prevScore.get(v.testId) ?? 0);
+    return d === 0 ? "=" : d > 0 ? `\u2191${d}` : `\u2193${-d}`;
+  };
+  const head = [PR_COMMENT_MARKER, "## \u{1F40D} flakefinder", ""];
+  const noFlakes = failing.length === 0 ? "\u2705" : `**${failing.length} failing** \xB7`;
+  const summary2 = flaky.length === 0 ? `${noFlakes} no flakes detected among ${verdicts.length} tracked tests` : `**${flaky.length} flaky** (${newFlakes.length} new \xB7 ${flaky.length - newFlakes.length} known) \xB7 ${failing.length} failing \xB7 ${verdicts.length} tracked`;
+  head.push(summary2);
+  if (previous === null && flaky.length > 0) head.push("_first run \u2014 building history_");
+  head.push("");
+  const dashboard = opts.dashboardArtifact;
+  const footer = [
+    "---",
+    dashboard ? `_\u{1F4CA} HTML dashboard uploaded as artifact \`${dashboard}\` \xB7 docs: \`docs/github-action.md\`_` : "_docs: `docs/github-action.md`_"
+  ];
+  const seeMore = dashboard ? " \u2014 see the dashboard artifact" : "";
+  const size = (lines) => lines.reduce((n, l) => n + l.length + 1, 0);
+  let budget = maxChars - size(head) - size(footer) - 400;
+  const body3 = [];
+  if (flaky.length > 0) {
+    const tableLines = table([]).split("\n");
+    budget -= size(tableLines);
+    let shown = 0;
+    for (const v of flaky) {
+      if (shown >= maxRows) break;
+      const row = table([{ v, delta: deltaOf(v) }]).split("\n")[2];
+      if (row.length + 1 > budget) break;
+      tableLines.push(row);
+      budget -= row.length + 1;
+      shown++;
+    }
+    body3.push(...tableLines);
+    if (flaky.length > shown) {
+      body3.push(
+        "",
+        `_\u2026and ${flaky.length - shown} more flaky test(s) not shown in this table${seeMore}._`
+      );
+    }
+    body3.push("");
+  }
+  let detailCount = 0;
+  for (const v of newFlakes.slice(0, 5)) {
+    const message = truncateCodePoints(
+      redact(v.lastMessage ?? "(no failure message recorded)"),
+      400
+    );
+    const fence = fenceFor(message);
+    const block = [
+      `<details><summary><code>${cell(v.name, 60)}</code> \u2014 score ${v.flakeScore}</summary>`,
+      "",
+      `${fence}text`,
+      message,
+      fence,
+      "",
+      "Quarantine it:",
+      "",
+      "```bash",
+      `flakefinder quarantine add ${v.testId}`,
+      "```",
+      "",
+      "</details>",
+      ""
+    ];
+    if (size(block) > budget) break;
+    body3.push(...block);
+    budget -= size(block);
+    detailCount++;
+  }
+  if (newFlakes.length > detailCount) {
+    body3.push(
+      `_\u2026and ${newFlakes.length - detailCount} more new flake(s)${seeMore || " without details here"}._`,
+      ""
+    );
+  }
+  return [...head, ...body3, ...footer].join("\n");
+}
+
+// src/store/history-store.ts
+var import_node_crypto7 = require("crypto");
+var import_node_fs7 = require("fs");
+var import_node_os5 = require("os");
+var import_node_path5 = __toESM(require("path"), 1);
+
+// src/util/atomic-rename.ts
+var import_node_fs6 = require("fs");
+var RETRYABLE = /* @__PURE__ */ new Set(["EPERM", "EACCES", "EBUSY"]);
+var RETRY_ATTEMPTS = 30;
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+function renameOverSync(from, to, opts = {}) {
+  const platform2 = opts.platform ?? process.platform;
+  if (platform2 !== "win32") {
+    (0, import_node_fs6.renameSync)(from, to);
+    return;
+  }
+  const attempts = opts.attempts ?? RETRY_ATTEMPTS;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      (0, import_node_fs6.renameSync)(from, to);
+      return;
+    } catch (err) {
+      const code = err.code ?? "";
+      if (attempt + 1 >= attempts || !RETRYABLE.has(code)) throw err;
+      sleepSync(Math.min(5 * (attempt + 1), 100));
+    }
+  }
+}
+
+// src/store/history-store.ts
+function snapshotPath(storeDir) {
+  return import_node_path5.default.join(storeDir, "verdicts-snapshot.json");
+}
+var STORE_FORMAT_VERSION = 1;
+var StoreBusyError = class extends Error {
+};
+var LOCK_STALE_MS = 3e4;
+var lockWaitState = new Int32Array(new SharedArrayBuffer(4));
+function lockInTransition(code) {
+  return process.platform === "win32" && (code === "EPERM" || code === "EBUSY");
+}
+function uniqueSuffix() {
+  return `${process.pid}-${(0, import_node_crypto7.randomBytes)(6).toString("hex")}`;
+}
+function lockAgeMs(lockPath, content) {
+  if (content) {
+    try {
+      const holder = JSON.parse(content);
+      if (typeof holder.epoch === "number" && Number.isFinite(holder.epoch)) {
+        return Date.now() - holder.epoch;
+      }
+    } catch {
+    }
+  }
+  try {
+    return Date.now() - (0, import_node_fs7.statSync)(lockPath).mtimeMs;
+  } catch {
+    return null;
+  }
+}
+function ownerMayBeAlive(content) {
+  let owner;
+  try {
+    owner = JSON.parse(content);
+  } catch {
+    return false;
+  }
+  if (!isJsonObject2(owner)) return false;
+  if (typeof owner.host === "string" && owner.host !== (0, import_node_os5.hostname)()) return true;
+  if (typeof owner.pid !== "number" || !Number.isInteger(owner.pid) || owner.pid <= 0 || owner.pid > 2147483647) {
+    return false;
+  }
+  try {
+    process.kill(owner.pid, 0);
+    return true;
+  } catch (err) {
+    return err.code !== "ESRCH";
+  }
+}
+function breakStaleLock(lockPath, observed) {
+  if (ownerMayBeAlive(observed)) return false;
+  const generation = (0, import_node_crypto7.createHash)("sha256").update(observed).digest("hex").slice(0, 24);
+  const claim = `${lockPath}.recover-${generation}`;
+  let fd;
+  try {
+    fd = (0, import_node_fs7.openSync)(claim, "wx");
+  } catch {
+    return false;
+  }
+  try {
+    const current = (0, import_node_fs7.readFileSync)(lockPath, "utf8");
+    const age = lockAgeMs(lockPath, current);
+    if (current !== observed || age === null || age <= LOCK_STALE_MS) return false;
+    (0, import_node_fs7.rmSync)(lockPath);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    (0, import_node_fs7.closeSync)(fd);
+    (0, import_node_fs7.rmSync)(claim, { force: true });
+  }
+}
+var warningListeners = /* @__PURE__ */ new Set();
+function lastRuns(records, maxRuns) {
+  if (records.length <= maxRuns) return records;
+  const kept = /* @__PURE__ */ new Set();
+  for (let i = records.length - 1; i >= 0 && kept.size < maxRuns; i--) {
+    kept.add(records[i].runId);
+  }
+  if (kept.size === new Set(records.map((r) => r.runId)).size) return records;
+  return records.filter((r) => kept.has(r.runId));
+}
+function isJsonObject2(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function isTestStatus(status) {
+  return status === "pass" || status === "fail" || status === "skip" || status === "error";
+}
+function isOptionalString(value) {
+  return value === void 0 || typeof value === "string";
+}
+function isTestResult(result) {
+  return isJsonObject2(result) && typeof result.testId === "string" && typeof result.suite === "string" && typeof result.name === "string" && isTestStatus(result.status) && (result.durationMs === null || Number.isFinite(result.durationMs)) && isOptionalString(result.message) && isOptionalString(result.stack) && isOptionalString(result.file) && isOptionalString(result.playwrightProject) && isOptionalString(result.reportScope) && (result.reportedOutcome === void 0 || result.reportedOutcome === "expected" || result.reportedOutcome === "unexpected" || result.reportedOutcome === "flaky" || result.reportedOutcome === "skipped") && (result.attempts === void 0 || Array.isArray(result.attempts) && result.attempts.every(isTestStatus));
+}
+function hasValidRunData(record) {
+  return typeof record.runId === "string" && typeof record.timestamp === "string" && // Older or hand-authored history can omit execution metadata.
+  (record.attempt === void 0 || Number.isInteger(record.attempt)) && isOptionalString(record.commitSha) && isOptionalString(record.branch) && isOptionalString(record.ciRunId) && isOptionalString(record.reportFile) && Array.isArray(record.results) && record.results.every(isTestResult);
+}
+var HistoryStore = class _HistoryStore {
+  path;
+  warnings = [];
+  /** Schema version read from the file header; null for legacy header-less stores. */
+  formatVersion = null;
+  /**
+   * Set when `history.jsonl` exists but could not be read at all (EISDIR,
+   * EACCES, …): the store then behaves as empty, but callers that diagnose
+   * setup (doctor) must treat it as a hard failure, not as "0 runs".
+   * Holds `<errno>: <message>`; null when the file was read or is absent.
+   */
+  unreadable = null;
+  loaded = false;
+  records = [];
+  /** Content of the lock file this instance wrote; release only removes a lock that still matches. */
+  lockToken = null;
+  constructor(storeDir) {
+    this.path = import_node_path5.default.join(storeDir, "history.jsonl");
+  }
+  /**
+   * Record a warning on this instance and tell any subscribers. Callers that
+   * never see the instance — `run` goes through runLive, which keeps its
+   * store private — subscribe instead of losing e.g. "prune skipped".
+   */
+  warn(message, first = false) {
+    if (first) this.warnings.unshift(message);
+    else this.warnings.push(message);
+    for (const listener of warningListeners) listener(message);
+  }
+  ensureStoreDir() {
+    (0, import_node_fs7.mkdirSync)(import_node_path5.default.dirname(this.path), { recursive: true });
+  }
+  ensureLoaded() {
+    if (this.loaded) return;
+    this.loaded = true;
+    if (!(0, import_node_fs7.existsSync)(this.path)) return;
+    let raw;
+    try {
+      raw = (0, import_node_fs7.readFileSync)(this.path, "utf8");
+    } catch (err) {
+      const e = err;
+      const code = e.code ?? "error";
+      this.unreadable = e.message.startsWith(code) ? e.message : `${code}: ${e.message}`;
+      this.warn(`history store unreadable (${code}): ${this.path}`);
+      return;
+    }
+    let start = 0;
+    let lineNo = 0;
+    while (start < raw.length) {
+      let end = raw.indexOf("\n", start);
+      if (end === -1) end = raw.length;
+      const line = raw.slice(start, end).trim();
+      lineNo++;
+      this.processLine(line, lineNo);
+      start = end + 1;
+    }
+    if (this.formatVersion !== null && this.formatVersion > STORE_FORMAT_VERSION) {
+      this.warn(
+        `store format v${this.formatVersion} is newer than this flakefinder (v${STORE_FORMAT_VERSION}) \u2014 some records may be unreadable`,
+        true
+      );
+    }
+  }
+  processLine(line, i) {
+    if (!line) return;
+    let parsed;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      if (this.warnings.length < 10) {
+        this.warn(`skipping corrupt line ${i} in ${this.path}`);
+      }
+      return;
+    }
+    if (!isJsonObject2(parsed)) {
+      if (this.warnings.length < 10) {
+        this.warn(`skipping record-shaped garbage at line ${i} in ${this.path}`);
+      }
+      return;
+    }
+    if (parsed.runId === void 0 && parsed.results === void 0) {
+      if (typeof parsed.version === "number") {
+        if (i === 1) this.formatVersion = parsed.version;
+        else if (this.warnings.length < 10) {
+          this.warn(`unexpected schema marker at line ${i} \u2014 skipped`);
+        }
+        return;
+      }
+      if (this.warnings.length < 10) {
+        this.warn(`skipping record-shaped garbage at line ${i} in ${this.path}`);
+      }
+      return;
+    }
+    if (!hasValidRunData(parsed)) {
+      if (this.warnings.length < 10) {
+        this.warn(`skipping invalid record at line ${i} in ${this.path}`);
+      }
+      return;
+    }
+    parsed.attempt ??= 1;
+    this.records.push(parsed);
+  }
+  /** Append one complete line even if a prior write ended before its newline. */
+  appendLine(run) {
+    const line = JSON.stringify(run);
+    const fd = (0, import_node_fs7.openSync)(this.path, "a+");
+    try {
+      const size = (0, import_node_fs7.fstatSync)(fd).size;
+      let prefix3 = "";
+      if (size === 0) {
+        prefix3 = `${JSON.stringify({ version: STORE_FORMAT_VERSION })}
+`;
+      } else {
+        const tail = Buffer.alloc(1);
+        (0, import_node_fs7.readSync)(fd, tail, 0, 1, size - 1);
+        if (tail[0] !== 10) prefix3 = "\n";
+      }
+      (0, import_node_fs7.writeFileSync)(fd, `${prefix3}${line}
+`, "utf8");
+      if (size === 0) this.formatVersion = STORE_FORMAT_VERSION;
+    } finally {
+      (0, import_node_fs7.closeSync)(fd);
+    }
+  }
+  get lockPath() {
+    return `${this.path}.lock`;
+  }
+  /**
+   * Advisory lock around writes (append/prune). Two CI matrix shards writing
+   * multi-KB records can interleave in one append and corrupt a line — the
+   * lock serializes them. Busy-waits in ≤50 ms slices (Atomics.wait) up to 2 s
+   * before giving up with an actionable error; a lock older than 30 s is
+   * reclaimed only when its host/process information permits recovery.
+   *
+   * The lock file is created atomically WITH its content (write a private
+   * temp file, then link() it into place — link fails if the lock exists), so
+   * competitors never see a half-written lock. Empty/unparseable locks (older
+   * flakefinder versions, torn writes) are aged by mtime, and stale locks are
+   * reclaimed one waiter at a time (breakStaleLock).
+   */
+  acquireLock() {
+    const deadline = Date.now() + 2e3;
+    for (; ; ) {
+      if (this.tryCreateLock()) return;
+      if (Date.now() >= deadline) {
+        throw new StoreBusyError(
+          `history store is busy (held by another flakefinder process for >2s): ${this.lockPath}. Run ingest steps serially, or give each CI shard its own storeDir. If the writer stopped on another host or during lock recovery, verify all writers have stopped before removing the abandoned lock and its .recover-* file.`
+        );
+      }
+      let content;
+      try {
+        content = (0, import_node_fs7.readFileSync)(this.lockPath, "utf8");
+      } catch (err) {
+        const code = err.code;
+        if (code === "ENOENT") continue;
+        if (!lockInTransition(code)) {
+          throw this.lockError(code, "exists but cannot be read as a lock file");
+        }
+      }
+      if (content !== void 0) {
+        const ageMs = lockAgeMs(this.lockPath, content);
+        if (ageMs === null) continue;
+        if (ageMs > LOCK_STALE_MS && breakStaleLock(this.lockPath, content)) continue;
+      }
+      Atomics.wait(lockWaitState, 0, 0, 50);
+    }
+  }
+  lockError(code, what) {
+    return new Error(
+      `history store lock ${this.lockPath} ${what} (${code ?? "error"}) \u2014 check that the store directory is writable and that the lock path is not a directory`
+    );
+  }
+  /**
+   * One attempt to take the lock: true on success, false when another process
+   * holds it (EEXIST) or Windows reports it is in transition. Permanent errors
+   * such as a read-only directory (EACCES,
+   * EROFS), missing dir, … — throws: retrying cannot fix it, and treating it
+   * as "held" used to spin forever.
+   */
+  tryCreateLock() {
+    const token = JSON.stringify({
+      pid: process.pid,
+      host: (0, import_node_os5.hostname)(),
+      epoch: Date.now(),
+      nonce: (0, import_node_crypto7.randomBytes)(6).toString("hex")
+    });
+    const tmp = `${this.lockPath}.${uniqueSuffix()}.tmp`;
+    try {
+      (0, import_node_fs7.writeFileSync)(tmp, token, "utf8");
+    } catch (err) {
+      throw this.lockError(err.code, "cannot be created");
+    }
+    try {
+      (0, import_node_fs7.linkSync)(tmp, this.lockPath);
+      this.lockToken = token;
+      return true;
+    } catch (err) {
+      const code = err.code;
+      if (code === "EEXIST") return false;
+      try {
+        (0, import_node_fs7.writeFileSync)(this.lockPath, token, { flag: "wx" });
+        this.lockToken = token;
+        return true;
+      } catch (err2) {
+        const code2 = err2.code;
+        if (code2 === "EEXIST" || lockInTransition(code2)) return false;
+        throw this.lockError(code2, "cannot be created");
+      }
+    } finally {
+      (0, import_node_fs7.rmSync)(tmp, { force: true });
+    }
+  }
+  releaseLock() {
+    const token = this.lockToken;
+    this.lockToken = null;
+    try {
+      if ((0, import_node_fs7.readFileSync)(this.lockPath, "utf8") === token) (0, import_node_fs7.rmSync)(this.lockPath, { force: true });
+    } catch {
+    }
+  }
+  loadAll() {
+    this.ensureLoaded();
+    return [...this.records];
+  }
+  runs() {
+    this.ensureLoaded();
+    return [...this.records];
+  }
+  /**
+   * Write paths must not surface raw EISDIR/EACCES: a directory (or other
+   * non-file) at the store path is a setup error that should name the file.
+   */
+  assertWritableFile() {
+    if ((0, import_node_fs7.existsSync)(this.path) && !(0, import_node_fs7.statSync)(this.path).isFile()) {
+      throw new Error(
+        `history store ${this.path} exists but is not a regular file \u2014 delete or rename it (flakefinder recreates it on the next write)`
+      );
+    }
+  }
+  /**
+   * Appends without reading the store: when this instance has not loaded the
+   * file yet, the record simply becomes part of the next (lazy) read.
+   */
+  append(run) {
+    this.ensureStoreDir();
+    this.assertWritableFile();
+    this.acquireLock();
+    try {
+      try {
+        this.appendLine(run);
+      } catch (err) {
+        const e = err;
+        throw new Error(
+          `cannot write history store ${this.path} (${e.code ?? "error"}) \u2014 check it is a writable regular file`
+        );
+      }
+      if (this.loaded) this.records.push(run);
+    } finally {
+      this.releaseLock();
+    }
+  }
+  /**
+   * Keep only the last `maxRuns` RUNS (distinct runIds — one `run` with
+   * retries writes one record per attempt, all sharing a runId, and they are
+   * kept or dropped together); rewrite the file atomically.
+   * Re-reads the file FRESH inside the lock: a stale in-memory snapshot
+   * would silently delete records another process appended between our load
+   * and this prune (verified 10/10 with two concurrent ingests before the
+   * fix). In-memory records are resynced to the fresh state — including an
+   * empty one: the stale view is only kept when the fresh read FAILED, and
+   * then nothing is rewritten.
+   */
+  prune(maxRuns) {
+    if (this.unreadable) return;
+    if (!(0, import_node_fs7.existsSync)(this.path)) return;
+    this.ensureStoreDir();
+    try {
+      this.acquireLock();
+    } catch (err) {
+      if (!(err instanceof StoreBusyError)) throw err;
+      this.warn(`history store busy \u2014 prune skipped this time: ${this.path}`);
+      return;
+    }
+    try {
+      const fresh = new _HistoryStore(import_node_path5.default.dirname(this.path));
+      const source = fresh.runs();
+      if (fresh.unreadable !== null) {
+        if (this.loaded) {
+          this.warn(`history store unreadable during prune \u2014 not pruned: ${this.path}`);
+        } else {
+          this.adopt(fresh);
+        }
+        return;
+      }
+      if (fresh.formatVersion !== null && fresh.formatVersion > STORE_FORMAT_VERSION) {
+        this.adopt(fresh);
+        this.warn(
+          `history prune skipped for newer store format v${fresh.formatVersion}: ${this.path}`
+        );
+        return;
+      }
+      const keep = lastRuns(source, maxRuns);
+      if (keep.length === source.length) {
+        this.adopt(fresh);
+        return;
+      }
+      const version5 = STORE_FORMAT_VERSION;
+      const tmp = `${this.path}.tmp`;
+      const fd = (0, import_node_fs7.openSync)(tmp, "w");
+      try {
+        (0, import_node_fs7.writeFileSync)(fd, `${JSON.stringify({ version: version5 })}
+`, "utf8");
+        for (const r of keep) (0, import_node_fs7.writeFileSync)(fd, `${JSON.stringify(r)}
+`, "utf8");
+      } finally {
+        (0, import_node_fs7.closeSync)(fd);
+      }
+      renameOverSync(tmp, this.path);
+      this.adopt(fresh);
+      this.records = keep;
+      this.formatVersion = version5;
+    } finally {
+      this.releaseLock();
+    }
+  }
+  /** Resync this instance's view to a fresh read of the same store. */
+  adopt(fresh) {
+    if (!this.loaded) this.warnings.push(...fresh.warnings);
+    this.loaded = true;
+    this.records = fresh.runs();
+    this.formatVersion = fresh.formatVersion;
+    this.unreadable = fresh.unreadable;
+  }
+};
+
+// src/action/baseline.ts
+var import_node_crypto8 = require("crypto");
+var import_node_fs8 = require("fs");
+var import_node_path6 = __toESM(require("path"), 1);
+var CACHE_KEY_PREFIX = "flakefinder-history-";
+function cacheLeg(job, scope) {
+  return (0, import_node_crypto8.createHash)("sha256").update(`${job}\0${scope.workingDirectory}\0${scope.historyKey}`).digest("hex").slice(0, 8);
+}
+function cacheKeys(gh, scope = { workingDirectory: ".", historyKey: "" }) {
+  const leg = cacheLeg(gh.job, scope);
+  const parts = [gh.sha, gh.runId, gh.runAttempt].filter((p) => p !== "");
+  return {
+    leg,
+    saveKey: `${CACHE_KEY_PREFIX}${leg}-${parts.join("-")}`,
+    restoreKeys: [
+      ...gh.runId && Number(gh.runAttempt) > 1 ? [`${CACHE_KEY_PREFIX}${leg}-${gh.sha}-${gh.runId}-`] : [],
+      `${CACHE_KEY_PREFIX}${leg}-`
+    ]
+  };
+}
+function baselinePath(storeDir) {
+  return import_node_path6.default.join(storeDir, "action-baseline.json");
+}
+function readJson(file) {
+  if (!(0, import_node_fs8.existsSync)(file)) return null;
+  try {
+    return { ok: true, value: JSON.parse((0, import_node_fs8.readFileSync)(file, "utf8")) };
+  } catch {
+    return { ok: false };
+  }
+}
+function usableVerdicts(value) {
+  return Array.isArray(value) && value.every(
+    (v) => v !== null && typeof v === "object" && typeof v.testId === "string" && typeof v.classification === "string" && Number.isFinite(v.flakeScore)
+  );
+}
+function resolveBaseline(storeDir, runId, file = baselinePath(storeDir)) {
+  const warnings = [];
+  let previous = null;
+  let source = "none";
+  const recorded = readJson(file);
+  const rec = recorded?.ok ? recorded.value : null;
+  if (recorded && (!rec || typeof rec !== "object" || typeof rec.runId !== "string")) {
+    warnings.push("recorded baseline unreadable; treating this as a first run");
+  } else if (runId !== "" && rec !== null && typeof rec === "object" && rec.runId === runId) {
+    if (rec.previous === null || usableVerdicts(rec.previous)) {
+      previous = rec.previous;
+      source = "earlier-attempt";
+    } else {
+      warnings.push("recorded baseline unreadable; treating this as a first run");
+    }
+  } else {
+    const snap = readJson(snapshotPath(storeDir));
+    if (snap?.ok && usableVerdicts(snap.value)) {
+      previous = snap.value;
+      source = "snapshot";
+    } else if (snap !== null) {
+      warnings.push("previous verdict snapshot unreadable \u2014 treating this as a first run");
+    }
+  }
+  return { previous, source, warnings };
+}
+function recordBaseline(storeDir, runId, previous, file = baselinePath(storeDir)) {
+  if (runId === "") return;
+  (0, import_node_fs8.mkdirSync)(import_node_path6.default.dirname(file), { recursive: true });
+  const record = { runId, previous };
+  (0, import_node_fs8.writeFileSync)(file, JSON.stringify(record), "utf8");
+}
+
+// src/action/diff.ts
+var FLAKY = /* @__PURE__ */ new Set(["flaky-confirmed", "flaky-retry", "flaky-suspected"]);
+function computeNewFlakes(current, previous) {
+  const prevFlaky = new Set(
+    (previous ?? []).filter((v) => FLAKY.has(v.classification)).map((v) => v.testId)
+  );
+  return current.filter((v) => FLAKY.has(v.classification) && !prevFlaky.has(v.testId));
+}
+
+// src/action/github.ts
+var import_node_fs9 = require("fs");
+init_core();
+function githubEnv(env = process.env) {
+  const [owner = "", repo = ""] = (env.GITHUB_REPOSITORY ?? "/").split("/");
+  const sha = env.GITHUB_SHA ?? "";
+  const ref = env.GITHUB_REF ?? "";
+  const runId = env.GITHUB_RUN_ID ?? "";
+  const runAttempt = env.GITHUB_RUN_ATTEMPT ?? "1";
+  const job = env.GITHUB_JOB ?? "";
+  const apiUrl = env.GITHUB_API_URL ?? "https://api.github.com";
+  let isPr = false;
+  let prNumber = null;
+  const eventPath = env.GITHUB_EVENT_PATH;
+  if (eventPath && (0, import_node_fs9.existsSync)(eventPath)) {
+    try {
+      const payload = JSON.parse((0, import_node_fs9.readFileSync)(eventPath, "utf8"));
+      if (payload.pull_request?.number != null) {
+        isPr = true;
+        prNumber = payload.pull_request.number;
+      }
+    } catch {
+    }
+  }
+  return { owner, repo, sha, ref, runId, runAttempt, job, isPr, prNumber, apiUrl };
+}
+var MAX_COMMENT_PAGES = 50;
+var API_TIMEOUT_MS = 15e3;
+function sameOrigin(a, b) {
+  try {
+    return new URL(a).origin === new URL(b).origin;
+  } catch {
+    return false;
+  }
+}
+function ghHeaders(token) {
+  return {
+    Authorization: `Bearer ${token}`,
+    Accept: "application/vnd.github+json",
+    "X-GitHub-Api-Version": "2022-11-28",
+    "Content-Type": "application/json"
+  };
+}
+async function tokenLogin(apiUrl, token, call) {
+  try {
+    const res = await call(`${apiUrl}/user`, { headers: ghHeaders(token) });
+    if (!res.ok) return null;
+    const user = await res.json();
+    return typeof user.login === "string" ? user.login : null;
+  } catch {
+    return null;
+  }
+}
+function isOurComment(c, login, marker3) {
+  if (c.body?.split("\n", 1)[0]?.trimEnd() !== marker3) return false;
+  if (login !== null) return c.user?.login === login;
+  return c.user?.type === "Bot";
+}
+async function upsertPrComment(token, body3, ctx, deps = {}) {
+  const fetchImpl = deps.fetchImpl ?? fetch;
+  const warn = deps.warn ?? ((m) => warning(m));
+  const timeoutMs = deps.timeoutMs ?? API_TIMEOUT_MS;
+  if (!ctx.isPr || ctx.prNumber === null) return "skipped";
+  const call = (url3, init = {}) => fetchImpl(url3, { ...init, redirect: "manual", signal: AbortSignal.timeout(timeoutMs) });
+  try {
+    const marker3 = deps.stream ? `<!-- flakefinder:report:${deps.stream} -->` : PR_COMMENT_MARKER;
+    return await upsert(call, warn, token, body3.replace(PR_COMMENT_MARKER, marker3), ctx, marker3);
+  } catch (err) {
+    const e = err;
+    warn(`PR comment request failed (${e.name}: ${e.message})`);
+    return "failed";
+  }
+}
+async function upsert(call, warn, token, body3, ctx, marker3) {
+  const repoPath = `${ctx.apiUrl}/repos/${ctx.owner}/${ctx.repo}`;
+  const comments = [];
+  let url3 = `${repoPath}/issues/${ctx.prNumber}/comments?per_page=100`;
+  for (let pages = 0; url3; pages++) {
+    if (pages >= MAX_COMMENT_PAGES) {
+      warn(
+        `PR has more than ${MAX_COMMENT_PAGES * 100} comments \u2014 stopped looking for the flakefinder comment`
+      );
+      break;
+    }
+    const res2 = await call(url3, { headers: ghHeaders(token) });
+    if (!res2.ok) {
+      warn(`listing PR comments failed: HTTP ${res2.status}`);
+      return "failed";
+    }
+    const page = await res2.json();
+    if (Array.isArray(page)) comments.push(...page);
+    url3 = res2.headers.get("link")?.match(/<([^>]+)>;\s*rel="next"/)?.[1] ?? null;
+    if (url3 !== null && !sameOrigin(url3, ctx.apiUrl)) {
+      warn(`PR comment pagination points to another origin \u2014 not followed: ${url3}`);
+      return "failed";
+    }
+  }
+  const login = await tokenLogin(ctx.apiUrl, token, call);
+  const existing = comments.find((c) => isOurComment(c, login, marker3));
+  if (existing) {
+    const res2 = await call(`${repoPath}/issues/comments/${existing.id}`, {
+      method: "PATCH",
+      headers: ghHeaders(token),
+      body: JSON.stringify({ body: body3 })
+    });
+    if (res2.ok) return "updated";
+    warn(
+      `updating PR comment ${existing.id} failed: HTTP ${res2.status} \u2014 posting a new comment instead`
+    );
+  }
+  const res = await call(`${repoPath}/issues/${ctx.prNumber}/comments`, {
+    method: "POST",
+    headers: ghHeaders(token),
+    body: JSON.stringify({ body: body3 })
+  });
+  if (res.ok) return "created";
+  warn(
+    `posting PR comment failed: HTTP ${res.status} (needs pull-requests: write; fork PRs get a read-only token)`
+  );
+  return "failed";
+}
+
+// src/action/history-cache.ts
+var import_node_fs10 = require("fs");
+var import_node_path7 = __toESM(require("path"), 1);
+function cacheUsable(api, log3) {
+  let ok2 = false;
+  try {
+    ok2 = api.isFeatureAvailable();
+  } catch {
+    ok2 = false;
+  }
+  if (!ok2) {
+    log3.warning(
+      "Actions cache service not available \u2014 flakefinder history will not persist between runs"
+    );
+  }
+  return ok2;
+}
+function historyFiles(storeDir) {
+  return [import_node_path7.default.join(storeDir, "history.jsonl"), snapshotPath(storeDir), baselinePath(storeDir)];
+}
+function literalPatterns(files) {
+  return files.map((file) => {
+    if (/[\r\n]/.test(file)) throw new Error("cache paths cannot contain line breaks");
+    const pattern = process.platform === "win32" ? file : file.replaceAll("\\", "\\\\");
+    return pattern.replace(/[[?*]/g, (c) => `[${c}]`);
+  });
+}
+async function restoreHistory(api, log3, storeDir, saveKey, restoreKeys) {
+  try {
+    const hit = await api.restoreCache(
+      literalPatterns(historyFiles(storeDir)),
+      saveKey,
+      restoreKeys
+    );
+    if (hit) log3.info(`history cache restored from ${hit}`);
+  } catch (err) {
+    log3.warning(`history cache restore failed (continuing): ${err.message}`);
+  }
+}
+async function saveHistory(api, log3, storeDir, saveKey) {
+  try {
+    const files = historyFiles(storeDir);
+    for (const file of files) {
+      const stat2 = (0, import_node_fs10.lstatSync)(file, { throwIfNoEntry: false });
+      if (stat2 && !stat2.isFile()) throw new Error(`expected a regular history file at ${file}`);
+    }
+    const id = await api.saveCache(literalPatterns(files), saveKey);
+    if (id === -1) {
+      log3.warning(
+        `history cache was not saved under ${saveKey} (key taken \u2014 e.g. matrix legs of one job \u2014 or cache unavailable); this run's history will not carry over`
+      );
+    }
+  } catch (err) {
+    log3.warning(`history cache save failed: ${err.message}`);
+  }
+}
+
+// src/action/ingest.ts
+var import_node_crypto9 = require("crypto");
+
+// src/engine/stats.ts
+function median(values) {
+  if (values.length === 0) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid];
+}
+function p95(values) {
+  return percentile(values, 95);
+}
+function percentile(values, p) {
+  if (values.length === 0) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil(p / 100 * sorted.length) - 1));
+  return sorted[idx];
+}
+function durationStats(obs) {
+  const vals = obs.map((o) => o.durationMs).filter((v) => typeof v === "number");
+  return { medianMs: median(vals), p95Ms: p95(vals) };
+}
+
+// src/engine/classify.ts
+var GONE_AFTER_RUNS = 30;
+var RECENT_WINDOW = 5;
+var FAIL_FAMILY = /* @__PURE__ */ new Set(["fail", "error"]);
+function isFail(status) {
+  return FAIL_FAMILY.has(status);
+}
+function sortRuns(runs) {
+  const groups = /* @__PURE__ */ new Map();
+  for (const r of runs) {
+    const parsed = Date.parse(r.timestamp);
+    const time = Number.isFinite(parsed) ? parsed : Number.NEGATIVE_INFINITY;
+    const group = groups.get(r.runId);
+    if (group) {
+      group.earliest = Math.min(group.earliest, time);
+      group.records.push(r);
+    } else {
+      groups.set(r.runId, { earliest: time, records: [r] });
+    }
+  }
+  const ordered = [];
+  for (const group of [...groups.values()].sort((a, b) => a.earliest - b.earliest)) {
+    group.records.sort((a, b) => a.attempt - b.attempt);
+    for (const record of group.records) ordered.push(record);
+  }
+  return ordered;
+}
+var STATUSES = /* @__PURE__ */ new Set(["pass", "fail", "skip", "error"]);
+function executionStatuses(r) {
+  if (!Array.isArray(r.attempts)) return [r.status];
+  const statuses = r.attempts.filter((s) => STATUSES.has(s));
+  if (r.reportedOutcome && statuses.length > 0) return statuses;
+  if (statuses[statuses.length - 1] !== r.status) statuses.push(r.status);
+  return statuses.length < 2 ? [r.status] : statuses;
+}
+function collectHistories(sortedRuns, warn) {
+  const byId = /* @__PURE__ */ new Map();
+  for (const run of reconcileReportResults(sortedRuns, warn)) {
+    for (const r of run.results) {
+      let h = byId.get(r.testId);
+      if (!h) {
+        h = { testId: r.testId, suite: r.suite, name: r.name, observations: [] };
+        if (r.file !== void 0) h.file = r.file;
+        if (r.reportScope !== void 0) h.reportScope = r.reportScope;
+        byId.set(r.testId, h);
+      }
+      h.suite = r.suite;
+      h.name = r.name;
+      const statuses = executionStatuses(r);
+      const aggregateStatus = r.reportedOutcome ? r.status : void 0;
+      const reportedFlaky = r.reportedOutcome === "flaky" && statuses.includes("pass") && statuses.some(isFail);
+      const durationIndex = aggregateStatus === void 0 ? statuses.length - 1 : statuses.lastIndexOf(aggregateStatus);
+      statuses.forEach((status, sub) => {
+        h.observations.push({
+          runId: run.runId,
+          timestamp: run.timestamp,
+          status,
+          attempt: run.attempt,
+          sub,
+          final: sub === statuses.length - 1,
+          ...aggregateStatus === void 0 ? {} : { aggregateStatus, reportedFlaky },
+          commitSha: run.commitSha,
+          message: r.message,
+          durationMs: sub === durationIndex ? r.durationMs ?? void 0 : void 0
+        });
+      });
+    }
+  }
+  return [...byId.values()];
+}
+function collapsePerAttempt(observations) {
+  const perAttempt = /* @__PURE__ */ new Map();
+  let row = [];
+  for (const o of observations) {
+    if (o.sub === 0) row = [];
+    if (o.status !== "skip") row.push(o);
+    if (o.final && row.length > 0) {
+      perAttempt.set(`${o.runId}\0${o.attempt}`, row);
+    }
+  }
+  return [...perAttempt.values()].flat();
+}
+function collapsePerRun(collapsed) {
+  const perRun = /* @__PURE__ */ new Map();
+  for (const o of collapsed) {
+    perRun.set(o.runId, o.aggregateStatus === void 0 ? o : { ...o, status: o.aggregateStatus });
+  }
+  return [...perRun.values()];
+}
+function countSameShaFlips(collapsed) {
+  const perSha = /* @__PURE__ */ new Map();
+  for (const o of collapsed) {
+    if (!o.commitSha) continue;
+    const entry = perSha.get(o.commitSha) ?? { hasPass: false, hasFail: false };
+    if (isFail(o.status)) entry.hasFail = true;
+    else entry.hasPass = true;
+    perSha.set(o.commitSha, entry);
+  }
+  let flips = 0;
+  for (const e of perSha.values()) {
+    if (e.hasPass && e.hasFail) flips++;
+  }
+  return flips;
+}
+function countRetryRescues(collapsed) {
+  let rescues = 0;
+  for (let i = 1; i < collapsed.length; i++) {
+    const prev = collapsed[i - 1];
+    const cur = collapsed[i];
+    const consecutive = cur.attempt === prev.attempt && cur.sub === prev.sub + 1 || prev.final && cur.attempt === prev.attempt + 1 && cur.sub === 0;
+    if (prev.runId === cur.runId && consecutive && isFail(prev.status) && !isFail(cur.status)) {
+      rescues++;
+    }
+  }
+  return rescues;
+}
+function directionChanges(collapsed) {
+  const visits = [];
+  for (const o of collapsed) {
+    const state3 = o.commitSha !== void 0 ? `sha:${o.commitSha}` : `run:${o.runId}`;
+    const fail = isFail(o.status);
+    const last = visits[visits.length - 1];
+    if (!last || last.state !== state3) visits.push({ state: state3, fail, since: o.timestamp });
+    else if (last.fail !== fail) {
+      last.fail = fail;
+      last.since = o.timestamp;
+    }
+  }
+  let changes = 0;
+  let lastChangeAt;
+  for (let i = 1; i < visits.length; i++) {
+    if (visits[i].fail !== visits[i - 1].fail) {
+      changes++;
+      lastChangeAt = visits[i].since;
+    }
+  }
+  return { changes, lastChangeAt };
+}
+function trailingConsecutiveFails(perRun) {
+  let n = 0;
+  for (let i = perRun.length - 1; i >= 0; i--) {
+    if (isFail(perRun[i].status)) n++;
+    else break;
+  }
+  return n;
+}
+function recencyMultiplier(lastChangeAt) {
+  if (lastChangeAt === void 0) return 0.3;
+  const ts = Date.parse(lastChangeAt);
+  if (Number.isNaN(ts)) return 1;
+  const ageDays = (Date.now() - ts) / 864e5;
+  if (ageDays <= 14) return 1;
+  if (ageDays <= 30) return 0.6;
+  return 0.3;
+}
+function flakeScore(opts) {
+  let score = opts.confirmed ? 50 : 0;
+  score += Math.min(40, opts.retryRescues * 40);
+  score += Math.min(24, opts.directionChanges * 8 * recencyMultiplier(opts.lastChangeAt));
+  if (opts.runsObserved >= 10) score += 10;
+  return Math.min(100, Math.round(score));
+}
+function classify(opts) {
+  const { perRun, cfg } = opts;
+  if (!opts.seenRecently) return "gone";
+  if (perRun.length === 0) return "skipped";
+  if (opts.confirmed) return "flaky-confirmed";
+  if (opts.retryRescues > 0) return "flaky-retry";
+  if (opts.directionChanges >= 2 && perRun.length >= cfg.minRuns && opts.bothFamilies)
+    return "flaky-suspected";
+  const lastWindow = perRun.slice(-RECENT_WINDOW);
+  if (lastWindow.every((o) => isFail(o.status)) && perRun.length >= cfg.minRuns) return "failing";
+  const last = perRun[perRun.length - 1];
+  if (isFail(last.status)) return "new-failure";
+  return "passing";
+}
+function confidenceFor(classification, perRun, executions, cfg) {
+  switch (classification) {
+    case "flaky-confirmed":
+    case "flaky-retry":
+      return 100;
+    case "flaky-suspected":
+      return Math.min(70, Math.round(35 * perRun.length / Math.max(1, cfg.minRuns)));
+    case "failing":
+      return Math.min(95, 25 + 5 * trailingConsecutiveFails(perRun));
+    case "new-failure":
+      return Math.min(50, 10 + 5 * executions.filter((o) => isFail(o.status)).length);
+    default:
+      return 100;
+  }
+}
+var SLOW_RELATIVE_FLOOR_MS = 100;
+function classifyAll(runs, cfg, warn) {
+  if (runs.length === 0) return [];
+  const sorted = sortRuns(runs);
+  const runOrder = [];
+  for (const r of sorted) if (runOrder[runOrder.length - 1] !== r.runId) runOrder.push(r.runId);
+  const recentRunIds = new Set(runOrder.slice(-GONE_AFTER_RUNS));
+  const histories = collectHistories(sorted, warn);
+  const verdicts = histories.map((h) => {
+    const collapsed = collapsePerAttempt(h.observations);
+    const perRun = collapsePerRun(collapsed);
+    const lastObs = h.observations[h.observations.length - 1];
+    const sameShaFlips = countSameShaFlips(collapsed);
+    const retryRescues = countRetryRescues(collapsed);
+    const confirmed = sameShaFlips > 0 || retryRescues === 0 && collapsed.some((o) => o.reportedFlaky);
+    const dc = directionChanges(collapsed);
+    const seenRecently = h.observations.some((o) => recentRunIds.has(o.runId));
+    const bothFamilies = collapsed.some((o) => isFail(o.status)) && collapsed.some((o) => !isFail(o.status));
+    const classification = classify({
+      seenRecently,
+      perRun,
+      bothFamilies,
+      confirmed,
+      retryRescues,
+      directionChanges: dc.changes,
+      cfg
+    });
+    const lastFail = [...collapsed].reverse().find((o) => isFail(o.status));
+    const score = bothFamilies ? flakeScore({
+      confirmed,
+      retryRescues,
+      directionChanges: dc.changes,
+      runsObserved: perRun.length,
+      lastChangeAt: dc.lastChangeAt
+    }) : 0;
+    const { medianMs, p95Ms } = durationStats(collapsed);
+    const passes = collapsed.filter((o) => !isFail(o.status)).length;
+    const tags3 = [];
+    if (!seenRecently) tags3.push("long-unseen");
+    const firstHalf = perRun.slice(0, Math.floor(perRun.length / 2));
+    const lastWindow = perRun.slice(-RECENT_WINDOW);
+    if (firstHalf.some((o) => isFail(o.status)) && lastWindow.length > 0 && lastWindow.every((o) => !isFail(o.status))) {
+      tags3.push("recently-fixed");
+    }
+    return {
+      testId: h.testId,
+      suite: h.suite,
+      name: h.name,
+      ...h.file === void 0 ? {} : { file: h.file },
+      ...h.reportScope === void 0 ? {} : { reportScope: h.reportScope },
+      classification,
+      tags: tags3,
+      flakeScore: score,
+      confidence: confidenceFor(classification, perRun, collapsed, cfg),
+      // over executions (retry attempts included), so a rescued run reads 50%
+      passRate: collapsed.length === 0 ? 0 : passes / collapsed.length,
+      runsObserved: perRun.length,
+      lastStatus: lastObs.aggregateStatus ?? lastObs.status,
+      lastSeen: lastObs.timestamp,
+      lastMessage: lastFail?.message,
+      medianDurationMs: medianMs,
+      p95DurationMs: p95Ms,
+      sameShaFlips,
+      retryRescues,
+      directionChanges: dc.changes
+    };
+  });
+  const perSuite = /* @__PURE__ */ new Map();
+  for (const v of verdicts) {
+    if (v.medianDurationMs != null) {
+      const list = perSuite.get(v.suite) ?? [];
+      list.push(v.medianDurationMs);
+      perSuite.set(v.suite, list);
+    }
+  }
+  const suiteMedians = /* @__PURE__ */ new Map();
+  for (const [suite, values] of perSuite) {
+    const m = median(values);
+    if (m != null) suiteMedians.set(suite, m);
+  }
+  for (const v of verdicts) {
+    const suiteMedianMs = suiteMedians.get(v.suite);
+    const slowAbsolute = v.medianDurationMs != null && cfg.slowThresholdMs != null && v.medianDurationMs > cfg.slowThresholdMs;
+    const slowRelative = v.p95DurationMs != null && suiteMedianMs != null && v.p95DurationMs >= SLOW_RELATIVE_FLOOR_MS && v.p95DurationMs > cfg.slowMultiplier * suiteMedianMs;
+    if (slowAbsolute || slowRelative) v.tags.push("slow");
+  }
+  return verdicts;
 }
 
 // src/util/read-text.ts
@@ -134053,6 +134088,20 @@ async function runAction(deps) {
     config,
     inputs.reports ? { reports: inputs.reports, maxRuns: inputs.historyMaxRuns } : { maxRuns: inputs.historyMaxRuns }
   );
+  const patterns = cfg.reports;
+  if (patterns.length === 0) {
+    core.setFailed(
+      'flakefinder: no report globs configured. Add "reports" to flakefinder.config.json or set the `reports` input. See flakefinder init.'
+    );
+    return;
+  }
+  const files = inputs.reports ? await deps.glob(patterns, cwd) : matchGlobs(cwd, patterns);
+  try {
+    validateReportScopes(files, cwd, cfg.reportScopes);
+  } catch (err) {
+    core.setFailed(`flakefinder: ${err.message}`);
+    return;
+  }
   const { leg, saveKey, restoreKeys } = cacheKeys(gh, {
     workingDirectory: inputs.workingDirectoryRel,
     historyKey: inputs.historyKey
@@ -134069,14 +134118,6 @@ async function runAction(deps) {
     core.info("re-run detected: comparing against the baseline of this run\u2019s first attempt");
   }
   const previous = baseline.previous;
-  const patterns = cfg.reports;
-  if (patterns.length === 0) {
-    core.setFailed(
-      'flakefinder: no report globs configured. Add "reports" to flakefinder.config.json or set the `reports` input. See flakefinder init.'
-    );
-    return;
-  }
-  const files = await deps.glob(patterns, cwd);
   const outcome = ingestReports(files, cfg, storeDir, {
     cwd,
     commitSha: gh.sha,
@@ -134099,8 +134140,8 @@ async function runAction(deps) {
   const verdicts = outcome.verdicts;
   const newFlakes = computeNewFlakes(verdicts, previous);
   (0, import_node_fs13.mkdirSync)(storeDir, { recursive: true });
+  if (baseline.source !== "earlier-attempt") recordBaseline(storeDir, gh.runId, previous);
   (0, import_node_fs13.writeFileSync)(snapshotPath(storeDir), JSON.stringify(verdicts), "utf8");
-  recordBaseline(storeDir, gh.runId, previous);
   if (useCache) await saveHistory(deps.cache, core, storeDir, saveKey);
   const flakyCount = verdicts.filter((v) => v.classification.startsWith("flaky-")).length;
   const failingCount = verdicts.filter(

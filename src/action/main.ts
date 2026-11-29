@@ -1,11 +1,13 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { loadConfig, resolveConfig } from '../config.js';
+import { validateReportScopes } from '../parsers/index.js';
 import { renderDashboard } from '../report/html.js';
 import { renderJson } from '../report/json.js';
 import { buildPrComment } from '../report/markdown.js';
 import { snapshotPath } from '../store/history-store.js';
 import { FLAKEFINDER_VERSION } from '../types.js';
+import { matchGlobs } from '../util/glob.js';
 import { reconcileReportResults } from '../util/project-results.js';
 import { cacheKeys, recordBaseline, resolveBaseline } from './baseline.js';
 import { computeNewFlakes } from './diff.js';
@@ -73,6 +75,21 @@ export async function runAction(deps: ActionDeps): Promise<void> {
       ? { reports: inputs.reports, maxRuns: inputs.historyMaxRuns }
       : { maxRuns: inputs.historyMaxRuns },
   );
+  const patterns = cfg.reports;
+  if (patterns.length === 0) {
+    core.setFailed(
+      'flakefinder: no report globs configured. Add "reports" to flakefinder.config.json or set the `reports` input. See flakefinder init.',
+    );
+    return;
+  }
+  const files = inputs.reports ? await deps.glob(patterns, cwd) : matchGlobs(cwd, patterns);
+  try {
+    validateReportScopes(files, cwd, cfg.reportScopes);
+  } catch (err) {
+    core.setFailed(`flakefinder: ${(err as Error).message}`);
+    return;
+  }
+
   // 1. restore history cache (best-effort — miss on first run is normal).
   // Saved per run attempt + job, restored by prefix: see baseline.ts.
   const { leg, saveKey, restoreKeys } = cacheKeys(gh, {
@@ -98,14 +115,6 @@ export async function runAction(deps: ActionDeps): Promise<void> {
   const previous = baseline.previous;
 
   // 3. ingest report files
-  const patterns = cfg.reports;
-  if (patterns.length === 0) {
-    core.setFailed(
-      'flakefinder: no report globs configured. Add "reports" to flakefinder.config.json or set the `reports` input. See flakefinder init.',
-    );
-    return;
-  }
-  const files = await deps.glob(patterns, cwd);
   const outcome = ingestReports(files, cfg, storeDir, {
     cwd,
     commitSha: gh.sha,
@@ -132,8 +141,9 @@ export async function runAction(deps: ActionDeps): Promise<void> {
   // the store dir only exists once something was appended — a first run whose
   // matched reports all failed to parse must not die with ENOENT here
   mkdirSync(storeDir, { recursive: true });
+  // Save the original comparison before advancing the snapshot a retry might read.
+  if (baseline.source !== 'earlier-attempt') recordBaseline(storeDir, gh.runId, previous);
   writeFileSync(snapshotPath(storeDir), JSON.stringify(verdicts), 'utf8');
-  recordBaseline(storeDir, gh.runId, previous);
 
   // 5. save history cache under this attempt's own key
   if (useCache) await saveHistory(deps.cache, core, storeDir, saveKey);

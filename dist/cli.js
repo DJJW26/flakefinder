@@ -3642,15 +3642,22 @@ function detectParser(content) {
   }
   return null;
 }
-function parseReport(parser, content, file, cwd, scopes = {}) {
-  const parsed = parser.parse(content, file, cwd);
+function reportScope(file, cwd, scopes) {
   const relative = path8.relative(cwd, file);
   const matching = new Set(
-    Object.entries(scopes).filter(([glob]) => matchesReportGlob(relative, glob)).map(([, scope2]) => scope2)
+    Object.entries(scopes).filter(([glob]) => matchesReportGlob(relative, glob)).map(([, scope]) => scope)
   );
   if (matching.size > 1)
     throw new Error(`reportScopes overlap for ${file}; use one scope per report`);
-  const scope = [...matching][0];
+  return [...matching][0];
+}
+function validateReportScopes(files, cwd, scopes) {
+  if (!scopes) return;
+  for (const file of files) reportScope(file, cwd, scopes);
+}
+function parseReport(parser, content, file, cwd, scopes = {}) {
+  const scope = reportScope(file, cwd, scopes);
+  const parsed = parser.parse(content, file, cwd);
   if (scope !== void 0) {
     for (const result of parsed.results) {
       result.reportScope = scope;
@@ -4096,11 +4103,11 @@ function redactData(data) {
       const name = escapeControlChars(redact(v.name));
       const suite = escapeControlChars(redact(v.suite));
       const file = v.file === void 0 ? void 0 : escapeControlChars(redact(v.file));
-      const reportScope = v.reportScope === void 0 ? void 0 : escapeControlChars(redact(v.reportScope));
+      const reportScope2 = v.reportScope === void 0 ? void 0 : escapeControlChars(redact(v.reportScope));
       const lastMessage = v.lastMessage ? escapeControlCharsMultiline(redact(v.lastMessage)) : v.lastMessage;
-      if (name === v.name && suite === v.suite && file === v.file && reportScope === v.reportScope && lastMessage === v.lastMessage)
+      if (name === v.name && suite === v.suite && file === v.file && reportScope2 === v.reportScope && lastMessage === v.lastMessage)
         return v;
-      return { ...v, name, suite, file, reportScope, lastMessage };
+      return { ...v, name, suite, file, reportScope: reportScope2, lastMessage };
     }),
     runs: data.runs.map(
       (r) => r.commitSha === void 0 ? r : { ...r, commitSha: escapeControlChars(r.commitSha) }
@@ -5515,11 +5522,11 @@ function renderJson(verdicts, cfg) {
       const name = redact(v.name);
       const suite = redact(v.suite);
       const file = v.file === void 0 ? void 0 : redact(v.file);
-      const reportScope = v.reportScope === void 0 ? void 0 : redact(v.reportScope);
+      const reportScope2 = v.reportScope === void 0 ? void 0 : redact(v.reportScope);
       const lastMessage = v.lastMessage ? redact(v.lastMessage) : v.lastMessage;
-      if (name === v.name && suite === v.suite && file === v.file && reportScope === v.reportScope && lastMessage === v.lastMessage)
+      if (name === v.name && suite === v.suite && file === v.file && reportScope2 === v.reportScope && lastMessage === v.lastMessage)
         return v;
-      return { ...v, name, suite, file, reportScope, lastMessage };
+      return { ...v, name, suite, file, reportScope: reportScope2, lastMessage };
     })
   };
   return JSON.stringify(payload, null, 2);
@@ -6848,6 +6855,7 @@ async function main(argv) {
       exitCode = 2;
       return;
     }
+    validateReportScopes(targets, g.cwd, cfg.reportScopes);
     let runId = randomUUID2();
     if (opts.runId != null) {
       if (!RUN_ID_RE.test(opts.runId)) {
@@ -7123,6 +7131,7 @@ async function main(argv) {
     }
     const store = storeFor(g, cfg);
     const runId = randomUUID2();
+    validateReportScopes(targets, g.cwd, cfg.reportScopes);
     const commitSha = ciCommitSha(g.cwd);
     let ingestedFiles = 0;
     for (const file of targets) {
