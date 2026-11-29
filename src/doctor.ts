@@ -6,11 +6,11 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, statSync } from 'node:fs';
 import path from 'node:path';
+import { discoverReportFiles } from './application/report-discovery.js';
 import { detectRunner, loadConfig, readConfigFile, resolveConfig } from './config.js';
 import { QuarantineManager } from './quarantine/manager.js';
 import { HistoryStore } from './store/history-store.js';
 import type { QuarantineEntry, ResolvedConfig } from './types.js';
-import { matchGlobs } from './util/glob.js';
 
 export interface DoctorLine {
   status: 'ok' | 'warn' | 'fail' | 'info';
@@ -73,7 +73,7 @@ export function runDoctor(cwd: string, opts: DoctorOptions = {}): DoctorResult {
   });
 
   // 3. reports
-  const reportFiles = matchGlobs(cwd, config.reports);
+  const reportFiles = discoverReportFiles(cwd, config.reports);
   if (reportFiles.length === 0) {
     lines.push({
       status: 'warn',

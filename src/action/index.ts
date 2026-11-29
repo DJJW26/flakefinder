@@ -2,18 +2,11 @@
  * GitHub Action entry point: wires the real @actions/* services into
  * runAction (main.ts), which holds the whole — tested — flow.
  */
-import path from 'node:path';
 import * as artifact from '@actions/artifact';
 import * as cache from '@actions/cache';
 import * as core from '@actions/core';
 import { runAction } from './main.js';
-
-async function expandGlobs(patterns: string[], cwd: string): Promise<string[]> {
-  const globModule = await import('@actions/glob');
-  const globber = await globModule.create(patterns.join('\n'), { matchDirectories: false });
-  const paths: string[] = await globber.glob();
-  return paths.map((p: string) => path.resolve(cwd, p));
-}
+import { expandActionGlobs } from './report-discovery.js';
 
 runAction({
   env: process.env,
@@ -30,7 +23,7 @@ runAction({
   cache,
   uploadArtifact: (name, files, root) =>
     new artifact.DefaultArtifactClient().uploadArtifact(name, files, root, { retentionDays: 30 }),
-  glob: expandGlobs,
+  glob: expandActionGlobs,
   fetchImpl: fetch,
   // @actions/glob resolves relative patterns against process.cwd()
   chdir: (dir) => process.chdir(dir),

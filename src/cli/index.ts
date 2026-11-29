@@ -5,7 +5,6 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
-  realpathSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -15,6 +14,7 @@ import { Command } from 'commander';
 import { recordBaseline, resolveBaseline } from '../action/baseline.js';
 import { computeNewFlakes } from '../action/diff.js';
 import { ingestReports, reportDiagnosticMessage } from '../application/ingest-reports.js';
+import { discoverReportFiles } from '../application/report-discovery.js';
 import {
   CONFIG_FILE_NAME,
   detectRunner,
@@ -48,7 +48,6 @@ import type {
   TestVerdict,
 } from '../types.js';
 import { FLAKEFINDER_VERSION } from '../types.js';
-import { matchGlobs } from '../util/glob.js';
 import { reconcileReportResults } from '../util/project-results.js';
 import { redact } from '../util/redact.js';
 import { parseStrictInt } from '../util/strict-int.js';
@@ -441,20 +440,7 @@ export async function main(argv: string[]): Promise<number> {
         exitCode = 2;
         return;
       }
-      const targets = files.length > 0 ? [] : matchGlobs(g.cwd, cfg.reports);
-      const seen = new Set<string>();
-      for (const file of files) {
-        const resolved = path.resolve(g.cwd, file);
-        let identity = resolved;
-        try {
-          identity = realpathSync.native(resolved);
-        } catch {
-          // Keep inaccessible paths so the reader can report the error.
-        }
-        if (seen.has(identity)) continue;
-        seen.add(identity);
-        targets.push(resolved);
-      }
+      const targets = discoverReportFiles(g.cwd, cfg.reports, files);
       if (targets.length === 0) {
         console.error(
           'flakefinder: no report files matched — pass files explicitly or set "reports" globs (see flakefinder init)',
@@ -740,7 +726,7 @@ export async function main(argv: string[]): Promise<number> {
     .action(async (opts: { failOnNewFlakes?: boolean }) => {
       const g = globals();
       const cfg = resolveCfg(g);
-      const targets = matchGlobs(g.cwd, cfg.reports);
+      const targets = discoverReportFiles(g.cwd, cfg.reports);
       if (targets.length === 0) {
         console.error(
           'flakefinder ci: no report files matched — configure "reports" globs (flakefinder init)',

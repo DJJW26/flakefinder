@@ -31,9 +31,12 @@ function globToRegExp(pattern: string, caseInsensitive: boolean): RegExp {
   return new RegExp(re, caseInsensitive ? 'i' : undefined);
 }
 
+export function expandBareReportPattern(pattern: string): string {
+  return pattern.includes('/') ? pattern : `**/${pattern}`;
+}
+
 function normalizeGlob(pattern: string): string {
-  const posix = pattern.replace(/\\/g, '/').replace(/^\.\//, '');
-  return posix.includes('/') ? posix : `**/${posix}`;
+  return expandBareReportPattern(pattern.replace(/\\/g, '/').replace(/^\.\//, ''));
 }
 
 export function matchesReportGlob(relativePath: string, pattern: string): boolean {

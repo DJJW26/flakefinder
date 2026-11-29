@@ -16,6 +16,7 @@ import { type CacheApi, cacheUsable, restoreHistory, saveHistory } from './histo
 import { ingestReports } from './ingest.js';
 import { type ActionInputs, readInputs } from './inputs.js';
 import { jobSummaryHtml, newFlakesFailure } from './output.js';
+import { configReportPatterns } from './report-discovery.js';
 
 /** The slice of @actions/core the action uses. */
 export interface ActionCore {
@@ -49,17 +50,6 @@ export interface ActionDeps {
 /** Same lookup as @actions/core getInput: `INPUT_<NAME>`, trimmed. */
 export function inputFromEnv(env: NodeJS.ProcessEnv, name: string): string {
   return (env[`INPUT_${name.replace(/ /g, '_').toUpperCase()}`] ?? '').trim();
-}
-
-/** Search nested directories for bare config includes while preserving Toolkit pattern order. */
-function configReportPatterns(patterns: string[]): string[] {
-  return patterns.map((pattern) => {
-    const bare = pattern.trim();
-    if (!bare || /^[!#~]/.test(bare) || /[\\/:\r\n]/.test(bare) || bare === '.' || bare === '..') {
-      return pattern;
-    }
-    return `**/${bare}`;
-  });
 }
 
 /** The action's whole flow. Failures go through `core.setFailed`; never throws on bad input. */

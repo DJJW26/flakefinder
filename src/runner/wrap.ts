@@ -12,6 +12,7 @@ import {
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { ingestReports, reportDiagnosticMessage } from '../application/ingest-reports.js';
+import { discoverReportFiles } from '../application/report-discovery.js';
 import { detectRunner } from '../config.js';
 import { isFlakyVerdict } from '../engine/classification.js';
 import { classifyAll } from '../engine/classify.js';
@@ -32,7 +33,6 @@ import type {
   TestStatus,
   TestVerdict,
 } from '../types.js';
-import { matchGlobs } from '../util/glob.js';
 import { reconcileReportResults } from '../util/project-results.js';
 import { readTextFile } from '../util/read-text.js';
 import { failedNamesOf, failedOnlyArgs } from './adapters.js';
@@ -80,7 +80,7 @@ function shaOf(file: string): string | null {
  */
 function snapshotReports(cwd: string, cfg: ResolvedConfig): Map<string, FileStamp> {
   const snapshot = new Map<string, FileStamp>();
-  for (const file of matchGlobs(cwd, cfg.reports)) {
+  for (const file of discoverReportFiles(cwd, cfg.reports)) {
     const stat = statOf(file);
     if (!stat) continue; // vanished between walk and stat
     snapshot.set(file, { ...stat, sha: shaOf(file) });
@@ -533,7 +533,7 @@ export async function runLive(
     ].map((name) => path.join(storeDir, name)),
     cfg.quarantineFile,
     'flakefinder.config.json',
-    ...matchGlobs(cwd, cfg.reports),
+    ...discoverReportFiles(cwd, cfg.reports),
   ]);
   if (uncertain)
     console.warn(

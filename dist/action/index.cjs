@@ -60153,9 +60153,6 @@ var require_package_version2 = __commonJS({
   }
 });
 
-// src/action/index.ts
-var import_node_path10 = __toESM(require("path"), 1);
-
 // node_modules/@actions/artifact/lib/internal/client.js
 init_core();
 
@@ -128912,7 +128909,7 @@ init_core();
 
 // src/action/main.ts
 var import_node_fs13 = require("fs");
-var import_node_path9 = __toESM(require("path"), 1);
+var import_node_path10 = __toESM(require("path"), 1);
 
 // src/config.ts
 var import_node_fs3 = require("fs");
@@ -129334,9 +129331,11 @@ function globToRegExp(pattern, caseInsensitive) {
   if (!re.endsWith("$")) re += "$";
   return new RegExp(re, caseInsensitive ? "i" : void 0);
 }
+function expandBareReportPattern(pattern) {
+  return pattern.includes("/") ? pattern : `**/${pattern}`;
+}
 function normalizeGlob(pattern) {
-  const posix = pattern.replace(/\\/g, "/").replace(/^\.\//, "");
-  return posix.includes("/") ? posix : `**/${posix}`;
+  return expandBareReportPattern(pattern.replace(/\\/g, "/").replace(/^\.\//, ""));
 }
 function matchesReportGlob(relativePath, pattern) {
   return globToRegExp(normalizeGlob(pattern), process.platform === "win32").test(
@@ -134118,18 +134117,26 @@ function newFlakesFailure(newFlakes) {
 ${names}${more}`;
 }
 
-// src/action/main.ts
-function inputFromEnv(env, name) {
-  return (env[`INPUT_${name.replace(/ /g, "_").toUpperCase()}`] ?? "").trim();
-}
+// src/action/report-discovery.ts
+var import_node_path9 = __toESM(require("path"), 1);
 function configReportPatterns(patterns) {
   return patterns.map((pattern) => {
     const bare = pattern.trim();
     if (!bare || /^[!#~]/.test(bare) || /[\\/:\r\n]/.test(bare) || bare === "." || bare === "..") {
       return pattern;
     }
-    return `**/${bare}`;
+    return expandBareReportPattern(bare);
   });
+}
+async function expandActionGlobs(patterns, cwd) {
+  const globModule = await Promise.resolve().then(() => (init_glob(), glob_exports));
+  const globber = await globModule.create(patterns.join("\n"), { matchDirectories: false });
+  return (await globber.glob()).map((file) => import_node_path9.default.resolve(cwd, file));
+}
+
+// src/action/main.ts
+function inputFromEnv(env, name) {
+  return (env[`INPUT_${name.replace(/ /g, "_").toUpperCase()}`] ?? "").trim();
 }
 async function runAction(deps) {
   const { core, env } = deps;
@@ -134169,8 +134176,8 @@ async function runAction(deps) {
   });
   const hasHistoryKey = inputs.historyKey !== "";
   const scoped = hasHistoryKey || inputs.workingDirectoryRel !== ".";
-  const storeRoot = import_node_path9.default.resolve(cwd, cfg.storeDir);
-  const storeDir = scoped ? import_node_path9.default.join(storeRoot, "action-streams", leg) : storeRoot;
+  const storeRoot = import_node_path10.default.resolve(cwd, cfg.storeDir);
+  const storeDir = scoped ? import_node_path10.default.join(storeRoot, "action-streams", leg) : storeRoot;
   const useCache = cacheUsable(deps.cache, core);
   if (useCache) await restoreHistory(deps.cache, core, storeDir, saveKey, restoreKeys);
   const baseline = resolveBaseline(storeDir, gh.runId);
@@ -134212,7 +134219,7 @@ async function runAction(deps) {
   core.setOutput("new-flaky-count", newFlakes.length);
   core.setOutput("failing-count", failingCount);
   const reportSuffix = hasHistoryKey ? `-${leg}` : "";
-  const reportJsonPath = import_node_path9.default.resolve(cwd, `flakefinder-report${reportSuffix}.json`);
+  const reportJsonPath = import_node_path10.default.resolve(cwd, `flakefinder-report${reportSuffix}.json`);
   (0, import_node_fs13.writeFileSync)(reportJsonPath, renderJson(verdicts, cfg), "utf8");
   core.setOutput("report-json", reportJsonPath);
   await core.writeSummary(jobSummaryHtml(verdicts, newFlakes.length, failingCount));
@@ -134226,7 +134233,7 @@ async function runAction(deps) {
         verdicts,
         runs
       });
-      const htmlPath = import_node_path9.default.resolve(cwd, `flakefinder-dashboard${reportSuffix}.html`);
+      const htmlPath = import_node_path10.default.resolve(cwd, `flakefinder-dashboard${reportSuffix}.html`);
       (0, import_node_fs13.writeFileSync)(htmlPath, html, "utf8");
       const artifactName = `flakefinder-dashboard-${leg}-${gh.runAttempt}`;
       await deps.uploadArtifact(artifactName, [htmlPath], cwd);
@@ -134258,12 +134265,6 @@ async function runAction(deps) {
 }
 
 // src/action/index.ts
-async function expandGlobs(patterns, cwd) {
-  const globModule = await Promise.resolve().then(() => (init_glob(), glob_exports));
-  const globber = await globModule.create(patterns.join("\n"), { matchDirectories: false });
-  const paths = await globber.glob();
-  return paths.map((p) => import_node_path10.default.resolve(cwd, p));
-}
 runAction({
   env: process.env,
   baseDir: process.cwd(),
@@ -134278,7 +134279,7 @@ runAction({
   },
   cache: cache_exports,
   uploadArtifact: (name, files, root) => new DefaultArtifactClient().uploadArtifact(name, files, root, { retentionDays: 30 }),
-  glob: expandGlobs,
+  glob: expandActionGlobs,
   fetchImpl: fetch,
   // @actions/glob resolves relative patterns against process.cwd()
   chdir: (dir2) => process.chdir(dir2)
