@@ -317,7 +317,7 @@ files actually matching the globs, history size/freshness/corruption, git
 metadata availability, quarantine health. It checks exactly what the other
 commands would use: the `--config` file when one is given (a missing or
 invalid one is a FAIL), and the configured `storeDir` and `quarantineFile`.
-History counts use distinct run IDs.
+History counts use distinct run IDs with at least one test result.
 Each line is `[ok]`/`[warn]`/`[FAIL]`/`[info]` with an actionable hint where
 relevant. Exit `1` when any check FAILed — safe to gate CI or a setup script
 on it.

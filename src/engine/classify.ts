@@ -322,12 +322,11 @@ export function classifyAll(
 ): TestVerdict[] {
   if (runs.length === 0) return [];
 
-  const sorted = groupRuns(runs).flatMap((group) => group.records);
-  // "last 30 RUNS", not records: one run can carry many records (one per
-  // report file, one per retry attempt). sortRuns keeps each runId's records
-  // contiguous, so collapsing adjacent duplicates yields runs in order.
-  const runOrder: string[] = [];
-  for (const r of sorted) if (runOrder[runOrder.length - 1] !== r.runId) runOrder.push(r.runId);
+  const groups = groupRuns(runs);
+  const sorted = groups.flatMap((group) => group.records);
+  const runOrder = groups
+    .filter((group) => group.records.some((record) => record.results.length > 0))
+    .map((group) => group.start.runId);
   const recentRunIds = new Set(runOrder.slice(-GONE_AFTER_RUNS));
   const histories = collectHistories(sorted, warn);
 

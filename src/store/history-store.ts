@@ -128,13 +128,13 @@ export function breakStaleLock(lockPath: string, observed: string): boolean {
  * attempt 2 kept), turning a retry rescue into a plain pass.
  */
 export function lastRuns(records: RunRecord[], maxRuns: number): RunRecord[] {
-  if (records.length <= maxRuns) return records;
   const kept = new Set<string>();
   for (let i = records.length - 1; i >= 0 && kept.size < maxRuns; i--) {
-    kept.add(records[i]!.runId);
+    const record = records[i]!;
+    if (record.results.length > 0) kept.add(record.runId);
   }
-  if (kept.size === new Set(records.map((r) => r.runId)).size) return records;
-  return records.filter((r) => kept.has(r.runId));
+  const retained = records.filter((r) => kept.has(r.runId));
+  return retained.length === records.length ? records : retained;
 }
 
 function isJsonObject(value: unknown): value is Record<string, unknown> {

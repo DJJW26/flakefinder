@@ -41,6 +41,17 @@ it('can replay recency scoring at a supplied evaluation time', () => {
   ).toBe(10);
 });
 
+it('does not mark a test gone after runs that produced no observations', () => {
+  const first = run('pass', { runId: 'first', timestamp: '2026-10-01T00:00:00.000Z' });
+  const empty = Array.from({ length: 30 }, (_, i) => ({
+    ...first,
+    runId: `empty-${i}`,
+    timestamp: '2026-10-02T00:00:00.000Z',
+    results: [],
+  }));
+  expect(classifyAll([first, ...empty], cfg)[0]?.classification).toBe('passing');
+});
+
 let clock = 0;
 function run(
   status: TestStatus,

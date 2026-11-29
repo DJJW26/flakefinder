@@ -685,6 +685,15 @@ describe('maxRuns counts runs, not records (QA CLI-15)', () => {
   });
 });
 
+it('retains evidence instead of empty runs when pruning', () => {
+  const old = record('old', 'pass');
+  const newest = record('newest', 'fail');
+  const emptyRetry = { ...old, attempt: 2, results: [] };
+  const empty = { ...record('empty', 'pass'), results: [] };
+  expect(lastRuns([old, newest, emptyRetry, empty], 1)).toEqual([newest]);
+  expect(lastRuns([old, newest, emptyRetry, empty], 2)).toEqual([old, newest, emptyRetry]);
+});
+
 describe('store warning callbacks', () => {
   it('delivers prune warnings once and keeps other stores isolated', () => {
     const a = tmpStore();

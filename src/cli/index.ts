@@ -482,12 +482,14 @@ export async function main(argv: string[]): Promise<number> {
         source: opts.source as RunRecord['source'],
         commitSha: gitSha(g.cwd),
       });
-      const diagnostics = batch.diagnostics.filter((diagnostic) => diagnostic.kind !== 'empty');
+      const diagnostics = batch.diagnostics;
       let warnings = diagnostics.length;
       for (const diagnostic of diagnostics) {
         console.warn(`flakefinder: ${reportDiagnosticMessage(diagnostic)}`);
       }
-      for (const { record } of batch.reports) store.append(record);
+      for (const { record } of batch.reports) {
+        if (record.results.length > 0) store.append(record);
+      }
       const used = batch.reports.length;
       if (used === 0) {
         // nothing was recorded: every file was missing, empty or unparseable —
@@ -498,7 +500,7 @@ export async function main(argv: string[]): Promise<number> {
         exitCode = 2;
         return;
       }
-      store.prune(cfg.maxRuns);
+      if (batch.observations > 0) store.prune(cfg.maxRuns);
       printStoreWarnings(store);
       reconcileReportResults(
         store.runs().filter((r) => r.runId === runId && r.attempt === attempt),

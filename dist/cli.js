@@ -139,13 +139,13 @@ function breakStaleLock(lockPath, observed) {
   }
 }
 function lastRuns(records, maxRuns) {
-  if (records.length <= maxRuns) return records;
   const kept = /* @__PURE__ */ new Set();
   for (let i = records.length - 1; i >= 0 && kept.size < maxRuns; i--) {
-    kept.add(records[i].runId);
+    const record = records[i];
+    if (record.results.length > 0) kept.add(record.runId);
   }
-  if (kept.size === new Set(records.map((r) => r.runId)).size) return records;
-  return records.filter((r) => kept.has(r.runId));
+  const retained = records.filter((r) => kept.has(r.runId));
+  return retained.length === records.length ? records : retained;
 }
 function isJsonObject(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -3441,7 +3441,7 @@ function runDoctor(cwd, opts = {}) {
   const store = new HistoryStore(path8.resolve(cwd, config.storeDir));
   if (existsSync5(store.path)) {
     try {
-      const runs = store.runs();
+      const runs = store.runs().filter((record) => record.results.length > 0);
       if (store.unreadable !== null) {
         ok = false;
         lines.push({
@@ -3778,9 +3778,9 @@ function confidenceFor(classification, perRun, executions, cfg) {
 var SLOW_RELATIVE_FLOOR_MS = 100;
 function classifyAll(runs, cfg, warn, now = Date.now()) {
   if (runs.length === 0) return [];
-  const sorted = groupRuns(runs).flatMap((group) => group.records);
-  const runOrder = [];
-  for (const r of sorted) if (runOrder[runOrder.length - 1] !== r.runId) runOrder.push(r.runId);
+  const groups = groupRuns(runs);
+  const sorted = groups.flatMap((group) => group.records);
+  const runOrder = groups.filter((group) => group.records.some((record) => record.results.length > 0)).map((group) => group.start.runId);
   const recentRunIds = new Set(runOrder.slice(-GONE_AFTER_RUNS));
   const histories = collectHistories(sorted, warn);
   const verdicts = histories.map((h) => {
@@ -6398,8 +6398,9 @@ Runner.prototype.grep = function (pattern, invert) {
     process.off("SIGTERM", onInterrupt);
   }
   const store = new HistoryStore(storeDir, opts.onStoreWarning);
-  for (const record of attempts) store.append(record);
-  store.prune(cfg.maxRuns);
+  const observed = attempts.filter((record) => record.results.length > 0);
+  for (const record of observed) store.append(record);
+  if (observed.length > 0) store.prune(cfg.maxRuns);
   const all = classifyAll(store.runs(), cfg, (message) => console.warn(`flakefinder: ${message}`));
   const invocationIds = new Set(attempts.flatMap((r) => r.results.map((t) => t.testId)));
   const verdicts = all.filter((v) => invocationIds.has(v.testId));
@@ -6991,12 +6992,14 @@ async function main(argv) {
       source: opts.source,
       commitSha: gitSha(g.cwd)
     });
-    const diagnostics = batch.diagnostics.filter((diagnostic) => diagnostic.kind !== "empty");
+    const diagnostics = batch.diagnostics;
     let warnings = diagnostics.length;
     for (const diagnostic of diagnostics) {
       console.warn(`flakefinder: ${reportDiagnosticMessage(diagnostic)}`);
     }
-    for (const { record } of batch.reports) store.append(record);
+    for (const { record } of batch.reports) {
+      if (record.results.length > 0) store.append(record);
+    }
     const used = batch.reports.length;
     if (used === 0) {
       console.error(
@@ -7005,7 +7008,7 @@ async function main(argv) {
       exitCode = 2;
       return;
     }
-    store.prune(cfg.maxRuns);
+    if (batch.observations > 0) store.prune(cfg.maxRuns);
     printStoreWarnings(store);
     reconcileReportResults(
       store.runs().filter((r) => r.runId === runId && r.attempt === attempt),

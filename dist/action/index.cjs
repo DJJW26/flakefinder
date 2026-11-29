@@ -132967,13 +132967,13 @@ function breakStaleLock(lockPath, observed) {
   }
 }
 function lastRuns(records, maxRuns) {
-  if (records.length <= maxRuns) return records;
   const kept = /* @__PURE__ */ new Set();
   for (let i = records.length - 1; i >= 0 && kept.size < maxRuns; i--) {
-    kept.add(records[i].runId);
+    const record = records[i];
+    if (record.results.length > 0) kept.add(record.runId);
   }
-  if (kept.size === new Set(records.map((r) => r.runId)).size) return records;
-  return records.filter((r) => kept.has(r.runId));
+  const retained = records.filter((r) => kept.has(r.runId));
+  return retained.length === records.length ? records : retained;
 }
 function isJsonObject2(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -133888,9 +133888,9 @@ function confidenceFor(classification, perRun, executions, cfg) {
 var SLOW_RELATIVE_FLOOR_MS = 100;
 function classifyAll(runs, cfg, warn, now = Date.now()) {
   if (runs.length === 0) return [];
-  const sorted = groupRuns(runs).flatMap((group) => group.records);
-  const runOrder = [];
-  for (const r of sorted) if (runOrder[runOrder.length - 1] !== r.runId) runOrder.push(r.runId);
+  const groups = groupRuns(runs);
+  const sorted = groups.flatMap((group) => group.records);
+  const runOrder = groups.filter((group) => group.records.some((record) => record.results.length > 0)).map((group) => group.start.runId);
   const recentRunIds = new Set(runOrder.slice(-GONE_AFTER_RUNS));
   const histories = collectHistories(sorted, warn);
   const verdicts = histories.map((h) => {

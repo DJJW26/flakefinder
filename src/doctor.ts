@@ -94,7 +94,7 @@ export function runDoctor(cwd: string, opts: DoctorOptions = {}): DoctorResult {
   const store = new HistoryStore(path.resolve(cwd, config.storeDir));
   if (existsSync(store.path)) {
     try {
-      const runs = store.runs(); // never throws on read: unreadable → store.unreadable
+      const runs = store.runs().filter((record) => record.results.length > 0);
       if (store.unreadable !== null) {
         // EISDIR / EACCES: every command would see an empty history (and
         // writes would fail) — that is a broken setup, not "0 runs".
