@@ -1,5 +1,5 @@
 /**
- * Black-box CLI tests: the CURRENT source of src/cli/index.ts is bundled
+ * Black-box CLI tests: the current source of src/cli/entry.ts is bundled
  * into a temporary ESM bundle using the installed runtime dependencies,
  * just like the published CLI. These tests use the current source.
  */
@@ -30,7 +30,10 @@ beforeAll(async () => {
   const dependencyDir = fileURLToPath(new URL('../../node_modules/', import.meta.url));
   buildDir = mkdtempSync(path.join(dependencyDir, '.ff-cli-build-'));
   await build({
-    entry: { cli: fileURLToPath(new URL('./index.ts', import.meta.url)) },
+    entry: {
+      cli: fileURLToPath(new URL('./entry.ts', import.meta.url)),
+      commands: fileURLToPath(new URL('./index.ts', import.meta.url)),
+    },
     format: ['esm'],
     platform: 'node',
     target: 'node18',
@@ -121,6 +124,15 @@ describe('ingest dedupes explicitly-passed files (QA A6)', () => {
     expect(result.status).toBe(0);
     expect(result.stdout).toContain('ingested 2 test result(s) from 1/1 file(s)');
   });
+});
+
+it('can load the command module without running the CLI', () => {
+  const result = spawnSync(process.execPath, [path.join(buildDir, 'commands.js'), '--help'], {
+    encoding: 'utf8',
+  });
+  expect(result.status).toBe(0);
+  expect(result.stdout).toBe('');
+  expect(result.stderr).toBe('');
 });
 
 it.each(['ingest', 'ci', 'run'])(
