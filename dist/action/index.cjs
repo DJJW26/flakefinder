@@ -129165,7 +129165,6 @@ var import_node_path4 = __toESM(require("path"), 1);
 // src/util/glob.ts
 var import_node_fs4 = require("fs");
 var import_node_path2 = __toESM(require("path"), 1);
-var SKIP_DIRS = /* @__PURE__ */ new Set(["node_modules", ".git", "dist", "coverage"]);
 function globToRegExp(pattern, caseInsensitive) {
   const parts = pattern.split("/").filter((p) => p.length > 0);
   let re = "^";
@@ -129196,33 +129195,6 @@ function matchesReportGlob(relativePath, pattern) {
   return globToRegExp(normalizeGlob(pattern), process.platform === "win32").test(
     relativePath.replace(/\\/g, "/")
   );
-}
-function matchGlobs(cwd, patterns) {
-  if (patterns.length === 0) return [];
-  const caseInsensitive = process.platform === "win32";
-  const normalized = patterns.map(normalizeGlob);
-  const regexps = normalized.map((p) => globToRegExp(p, caseInsensitive));
-  const matches = /* @__PURE__ */ new Set();
-  const walk3 = (dir2, rel) => {
-    let entries;
-    try {
-      entries = (0, import_node_fs4.readdirSync)(dir2, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    for (const entry of entries) {
-      const relPath = rel ? `${rel}/${entry.name}` : entry.name;
-      if (entry.isDirectory()) {
-        const name = caseInsensitive ? entry.name.toLowerCase() : entry.name;
-        if (entry.name.startsWith(".") || SKIP_DIRS.has(name)) continue;
-        walk3(import_node_path2.default.join(dir2, entry.name), relPath);
-      } else if (entry.isFile()) {
-        if (regexps.some((re) => re.test(relPath))) matches.add(import_node_path2.default.join(dir2, entry.name));
-      }
-    }
-  };
-  walk3(cwd, "");
-  return [...matches].sort();
 }
 
 // src/util/project-results.ts
@@ -134070,6 +134042,15 @@ ${names}${more}`;
 function inputFromEnv(env, name) {
   return (env[`INPUT_${name.replace(/ /g, "_").toUpperCase()}`] ?? "").trim();
 }
+function configReportPatterns(patterns) {
+  return patterns.map((pattern) => {
+    const bare = pattern.trim();
+    if (!bare || /^[!#~]/.test(bare) || /[\\/:\r\n]/.test(bare) || bare === "." || bare === "..") {
+      return pattern;
+    }
+    return `**/${bare}`;
+  });
+}
 async function runAction(deps) {
   const { core, env } = deps;
   const now = deps.now ?? (() => /* @__PURE__ */ new Date());
@@ -134095,7 +134076,7 @@ async function runAction(deps) {
     );
     return;
   }
-  const files = inputs.reports ? await deps.glob(patterns, cwd) : matchGlobs(cwd, patterns);
+  const files = await deps.glob(inputs.reports ? patterns : configReportPatterns(patterns), cwd);
   try {
     validateReportScopes(files, cwd, cfg.reportScopes);
   } catch (err) {

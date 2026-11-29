@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { create } from '@actions/glob';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PR_COMMENT_MARKER } from '../report/markdown.js';
 import { snapshotPath } from '../store/history-store.js';
@@ -96,9 +97,15 @@ function deps(
         rec.artifactNames.push(name);
         rec.uploads.push(files);
       },
-      // literal file names only — enough for these tests
-      glob: async (patterns, cwd) =>
-        patterns.map((p) => path.resolve(cwd, p)).filter((f) => existsSync(f)),
+      glob: async (patterns, cwd) => {
+        // The production entry point sets cwd before expanding patterns. Use
+        // absolute patterns here because Vitest workers cannot change cwd.
+        const absolute = patterns.map((pattern) => {
+          const prefix = /^!*/.exec(pattern)![0];
+          return prefix + path.resolve(cwd, pattern.slice(prefix.length));
+        });
+        return (await create(absolute.join('\n'), { matchDirectories: false })).glob();
+      },
       fetchImpl: fakeFetch(rec, opts.comments),
       chdir: () => {},
       now: () => new Date('2026-01-01T00:00:00Z'),
@@ -120,16 +127,21 @@ describe('inputFromEnv', () => {
 });
 
 describe('runAction (QA ACT-14)', () => {
-  it('finds nested reports using the same config glob rules as the CLI', async () => {
+  it('finds nested reports from bare config includes and honors Toolkit exclusions', async () => {
     const ws = workspace();
     mkdirSync(path.join(ws, 'nested'));
-    writeFileSync(path.join(ws, 'nested', 'junit.xml'), junit('pass'));
-    writeFileSync(path.join(ws, 'flakefinder.config.json'), '{"reports":["junit.xml"]}');
+    writeFileSync(path.join(ws, 'nested', 'junit-results.xml'), junit('pass'));
+    writeFileSync(path.join(ws, 'nested', 'junit-excluded.xml'), junit('fail'));
+    writeFileSync(
+      path.join(ws, 'flakefinder.config.json'),
+      JSON.stringify({ reports: ['junit-*.xml', '!nested/junit-excluded.xml'] }),
+    );
     const { deps: d, rec } = deps(ws, {});
 
     await runAction(d);
 
     expect(rec.failed).toEqual([]);
+    expect(rec.outputs['failing-count']).toBe(0);
     expect(
       JSON.parse(readFileSync(String(rec.outputs['report-json']), 'utf8')).verdicts,
     ).toHaveLength(2);

@@ -7,7 +7,6 @@ import { renderJson } from '../report/json.js';
 import { buildPrComment } from '../report/markdown.js';
 import { snapshotPath } from '../store/history-store.js';
 import { FLAKEFINDER_VERSION } from '../types.js';
-import { matchGlobs } from '../util/glob.js';
 import { reconcileReportResults } from '../util/project-results.js';
 import { cacheKeys, recordBaseline, resolveBaseline } from './baseline.js';
 import { computeNewFlakes } from './diff.js';
@@ -51,6 +50,17 @@ export function inputFromEnv(env: NodeJS.ProcessEnv, name: string): string {
   return (env[`INPUT_${name.replace(/ /g, '_').toUpperCase()}`] ?? '').trim();
 }
 
+/** Search nested directories for bare config includes while preserving Toolkit pattern order. */
+function configReportPatterns(patterns: string[]): string[] {
+  return patterns.map((pattern) => {
+    const bare = pattern.trim();
+    if (!bare || /^[!#~]/.test(bare) || /[\\/:\r\n]/.test(bare) || bare === '.' || bare === '..') {
+      return pattern;
+    }
+    return `**/${bare}`;
+  });
+}
+
 /** The action's whole flow. Failures go through `core.setFailed`; never throws on bad input. */
 export async function runAction(deps: ActionDeps): Promise<void> {
   const { core, env } = deps;
@@ -82,7 +92,7 @@ export async function runAction(deps: ActionDeps): Promise<void> {
     );
     return;
   }
-  const files = inputs.reports ? await deps.glob(patterns, cwd) : matchGlobs(cwd, patterns);
+  const files = await deps.glob(inputs.reports ? patterns : configReportPatterns(patterns), cwd);
   try {
     validateReportScopes(files, cwd, cfg.reportScopes);
   } catch (err) {

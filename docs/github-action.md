@@ -48,9 +48,10 @@ files your test runner writes, e.g.:
 { "reports": ["junit.xml"], "runner": "jest" }
 ```
 
-In the development checkout, config-file `reports` follow the CLI glob rules.
-A bare filename such as `junit.xml` also matches nested files. The Action's
-explicit `reports` input uses GitHub Actions glob rules.
+In the development checkout, bare include patterns in the config file, such
+as `junit.xml`, also match nested files. The Action continues to support
+GitHub Actions glob syntax, including `!` exclusions. The explicit `reports`
+input keeps its existing matching rules.
 
 ## How the history cache works
 
