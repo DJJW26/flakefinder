@@ -783,6 +783,34 @@ describe('--run-id validation (QA CLI-27)', () => {
   );
 });
 
+it('shows one run in the dashboard and doctor for two reports and a retry', () => {
+  const d = tmp();
+  writeFileSync(
+    path.join(d, 'a.xml'),
+    '<testsuite name="suite"><testcase name="recovers"><failure/></testcase></testsuite>',
+  );
+  writeFileSync(
+    path.join(d, 'b.xml'),
+    '<testsuite name="suite"><testcase name="still failing"><failure/></testcase></testsuite>',
+  );
+  expect(cli(['ingest', '--run-id', 'one-run', 'a.xml', 'b.xml'], d).status).toBe(0);
+  writeFileSync(
+    path.join(d, 'a.xml'),
+    '<testsuite name="suite"><testcase name="recovers"/></testsuite>',
+  );
+  expect(cli(['ingest', '--run-id', 'one-run', '--attempt', '2', 'a.xml'], d).status).toBe(0);
+
+  const dashboard = cli(['html'], d);
+  expect(dashboard.status).toBe(0);
+  expect(dashboard.stdout).toContain('2 tests, 1 run)');
+  const html = readFileSync(path.join(d, 'flakefinder-report.html'), 'utf8');
+  const payload = html.match(/<script id="ff-data" type="application\/json">(.*?)<\/script>/s);
+  expect(JSON.parse(payload![1]!).runs).toEqual([
+    expect.objectContaining({ runId: 'one-run', passCount: 1, failCount: 1 }),
+  ]);
+  expect(cli(['doctor'], d).stdout).toContain('history: 1 run(s)');
+});
+
 describe('html output path and --open (QA CLI-10/CLI-31)', () => {
   it('-o "" is a clear exit-2 error, not a raw EISDIR', () => {
     const d = tmp();

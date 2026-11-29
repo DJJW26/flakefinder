@@ -10,6 +10,7 @@ import type {
   TestVerdict,
 } from '../types.js';
 import { reconcileReportResults } from '../util/project-results.js';
+import { groupRuns } from './runs.js';
 import { durationStats, median } from './stats.js';
 
 /** A test not seen for this many runs is classified `gone`. */
@@ -21,36 +22,6 @@ const FAIL_FAMILY: ReadonlySet<TestStatus> = new Set(['fail', 'error'] as const)
 
 function isFail(status: TestStatus): boolean {
   return FAIL_FAMILY.has(status);
-}
-
-/**
- * Order runs chronologically with retry groups kept CONTIGUOUS: all records
- * of one runId stay together, attempts ascending, groups ordered by their
- * earliest timestamp. The naive (timestamp, attempt) sort is wrong — with
- * same-second timestamps across different runIds it interleaves another
- * run's attempt-1 records between a retry pair, silently destroying
- * retryRescue detection.
- */
-function sortRuns(runs: RunRecord[]): RunRecord[] {
-  const groups = new Map<string, { earliest: number; records: RunRecord[] }>();
-  for (const r of runs) {
-    const parsed = Date.parse(r.timestamp);
-    // Keep undated legacy groups in file order, before dated history.
-    const time = Number.isFinite(parsed) ? parsed : Number.NEGATIVE_INFINITY;
-    const group = groups.get(r.runId);
-    if (group) {
-      group.earliest = Math.min(group.earliest, time);
-      group.records.push(r);
-    } else {
-      groups.set(r.runId, { earliest: time, records: [r] });
-    }
-  }
-  const ordered: RunRecord[] = [];
-  for (const group of [...groups.values()].sort((a, b) => a.earliest - b.earliest)) {
-    group.records.sort((a, b) => a.attempt - b.attempt);
-    for (const record of group.records) ordered.push(record);
-  }
-  return ordered;
 }
 
 /**
@@ -138,7 +109,7 @@ function collectHistories(
  * (same runId and attempt, oldest first).
  */
 export function buildHistories(runs: RunRecord[]): TestHistory[] {
-  return collectHistories(sortRuns(runs)).map((h) => ({
+  return collectHistories(groupRuns(runs).flatMap((group) => group.records)).map((h) => ({
     ...h,
     observations: h.observations.map(
       ({ sub: _sub, final: _final, aggregateStatus: _status, reportedFlaky: _flaky, ...o }) => o,
@@ -349,7 +320,7 @@ export function classifyAll(
 ): TestVerdict[] {
   if (runs.length === 0) return [];
 
-  const sorted = sortRuns(runs);
+  const sorted = groupRuns(runs).flatMap((group) => group.records);
   // "last 30 RUNS", not records: one run can carry many records (one per
   // report file, one per retry attempt). sortRuns keeps each runId's records
   // contiguous, so collapsing adjacent duplicates yields runs in order.

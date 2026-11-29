@@ -1,0 +1,57 @@
+import type { DashboardRun, RunRecord, TestStatus } from '../types.js';
+import { reconcileReportResults } from '../util/project-results.js';
+
+type RunGroup = { start: RunRecord; time: number; records: RunRecord[] };
+
+/**
+ * Order runs by their earliest timestamp, retaining file order for ties and
+ * undated legacy groups. Keep retry attempts together and in attempt order.
+ */
+export function groupRuns(records: RunRecord[]): RunGroup[] {
+  const groups = new Map<string, RunGroup>();
+  for (const record of records) {
+    const parsed = Date.parse(record.timestamp);
+    const time = Number.isFinite(parsed) ? parsed : Number.NEGATIVE_INFINITY;
+    const group = groups.get(record.runId);
+    if (group) {
+      if (time < group.time) {
+        group.time = time;
+        group.start = record;
+      }
+      group.records.push(record);
+    } else {
+      groups.set(record.runId, { start: record, time, records: [record] });
+    }
+  }
+  const ordered = [...groups.values()].sort((a, b) => a.time - b.time);
+  for (const group of ordered) group.records.sort((a, b) => a.attempt - b.attempt);
+  return ordered;
+}
+
+/** One column per run, using each test's latest executed outcome. */
+export function summarizeRuns(records: RunRecord[], limit: number): DashboardRun[] {
+  const groups = groupRuns(records).filter((group) =>
+    group.records.some((record) => record.results.length > 0),
+  );
+  return groups.slice(Math.max(0, groups.length - limit)).map((group) => {
+    const outcomes = new Map<string, TestStatus>();
+    for (const record of reconcileReportResults(group.records)) {
+      for (const result of record.results) {
+        if (result.status !== 'skip') outcomes.set(result.testId, result.status);
+      }
+    }
+    let passCount = 0;
+    let failCount = 0;
+    for (const status of outcomes.values()) {
+      if (status === 'pass') passCount++;
+      else failCount++;
+    }
+    return {
+      runId: group.start.runId,
+      timestamp: group.start.timestamp,
+      commitSha: group.start.commitSha,
+      passCount,
+      failCount,
+    };
+  });
+}
