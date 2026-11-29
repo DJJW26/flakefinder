@@ -93,7 +93,7 @@ The source defines the current interfaces and exported signatures.
 | Input | [Config discovery and validation](../src/config.ts), [parser registry](../src/parsers/index.ts), and [test identity](../src/util/test-id.ts) |
 | History and scoring | [JSONL history store](../src/store/history-store.ts), [classification](../src/engine/classify.ts), and [statistics](../src/engine/stats.ts) |
 | Live execution and quarantine | [Runner](../src/runner/wrap.ts), [runner adapters](../src/runner/adapters.ts), and [quarantine manager](../src/quarantine/manager.ts) |
-| Output | [Report renderers](../src/report), [CLI entry point](../src/cli/index.ts), and [Action inputs and outputs](../action.yml) |
+| Output | [Report renderers](../src/report), [CLI entry point](../src/cli/entry.ts), and [Action inputs and outputs](../action.yml) |
 
 ## 5. Detection algorithm
 

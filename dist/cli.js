@@ -7323,12 +7323,11 @@ async function main(argv) {
   }
   return exitCode;
 }
+
+// src/cli/entry.ts
 main(process.argv.slice(2)).then((code) => {
   if (code !== 0) process.exitCode = code;
 }).catch((err) => {
   console.error(`flakefinder: ${err.message}`);
   process.exitCode = 2;
 });
-export {
-  main
-};
