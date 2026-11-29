@@ -564,737 +564,13 @@ function computeNewFlakes(current, previous) {
   return current.filter((v) => FLAKY.has(v.classification) && !prevFlaky.has(v.testId));
 }
 
-// src/config.ts
-import { existsSync as existsSync3, readFileSync as readFileSync3, statSync as statSync2 } from "fs";
-import path3 from "path";
-var CONFIG_FILE_NAME = "flakefinder.config.json";
-function stripJsonComments(text2) {
-  let out = "";
-  let i = 0;
-  let inString = false;
-  let quote = "";
-  while (i < text2.length) {
-    const c = text2[i];
-    const next = text2[i + 1];
-    if (inString) {
-      if (c === "\\") {
-        out += c + (next ?? "");
-        i += 2;
-        continue;
-      }
-      if (c === quote) inString = false;
-      out += c;
-      i++;
-      continue;
-    }
-    if (c === '"' || c === "'") {
-      inString = true;
-      quote = c;
-      out += c;
-      i++;
-      continue;
-    }
-    if (c === "/" && next === "/") {
-      while (i < text2.length && text2[i] !== "\n") i++;
-      continue;
-    }
-    if (c === "/" && next === "*") {
-      i += 2;
-      while (i < text2.length && !(text2[i] === "*" && text2[i + 1] === "/")) i++;
-      i += 2;
-      continue;
-    }
-    out += c;
-    i++;
-  }
-  return stripTrailingCommas(out);
-}
-function stripTrailingCommas(text2) {
-  let out = "";
-  let inString = false;
-  let quote = "";
-  for (let i = 0; i < text2.length; i++) {
-    const c = text2[i];
-    if (inString) {
-      out += c;
-      if (c === "\\") {
-        out += text2[i + 1] ?? "";
-        i++;
-      } else if (c === quote) {
-        inString = false;
-      }
-      continue;
-    }
-    if (c === '"' || c === "'") {
-      inString = true;
-      quote = c;
-    } else if (c === ",") {
-      let j = i + 1;
-      while (j < text2.length && /\s/.test(text2[j])) j++;
-      if (text2[j] === "}" || text2[j] === "]") continue;
-    }
-    out += c;
-  }
-  return out;
-}
-var ConfigValidationError = class extends Error {
-};
-var KNOWN_KEYS = /* @__PURE__ */ new Set([
-  "reports",
-  "reportScopes",
-  "storeDir",
-  "maxRuns",
-  "minRuns",
-  "liveRetries",
-  "flakeScoreThreshold",
-  "slowThresholdMs",
-  "slowMultiplier",
-  "quarantineFile",
-  "runner",
-  "failOnFlakes",
-  "retryMode",
-  "timeoutSeconds"
-]);
-var VALID_RUNNERS = ["auto", "pytest", "jest", "mocha", "go", "generic"];
-function describe(v) {
-  if (typeof v === "string") return `"${v}" (string)`;
-  if (v === null) return "null";
-  if (Array.isArray(v)) return "array";
-  return `${String(v)} (${typeof v})`;
-}
-var TIMEOUT_MAX_SECONDS = 2147483;
-function checkInt(problems, key, v, min, max) {
-  if (v === void 0) return;
-  if (typeof v !== "number" || !Number.isInteger(v) || v < min || v > max) {
-    problems.push(`${key}: expected integer ${min}\u2013${max}, got ${describe(v)}`);
-  }
-}
-function validateConfig(config) {
-  if (config === null || typeof config !== "object" || Array.isArray(config)) {
-    throw new ConfigValidationError(
-      `invalid flakefinder config: config must be a JSON object, got ${describe(config)}`
-    );
-  }
-  const problems = [];
-  for (const key of Object.keys(config)) {
-    if (!KNOWN_KEYS.has(key)) {
-      problems.push(`${key}: unknown key (valid keys: ${[...KNOWN_KEYS].sort().join(", ")})`);
-    }
-  }
-  const c = config;
-  if (c.reports !== void 0) {
-    const ok = Array.isArray(c.reports) && c.reports.every((x) => typeof x === "string" && x.trim() !== "");
-    if (!ok)
-      problems.push(
-        `reports: expected array of non-empty glob strings, got ${describe(c.reports)}`
-      );
-  }
-  if (c.reportScopes !== void 0 && (c.reportScopes === null || typeof c.reportScopes !== "object" || Array.isArray(c.reportScopes) || !Object.entries(c.reportScopes).every(
-    ([glob, scope]) => glob.trim() !== "" && typeof scope === "string" && /^[\w.-]+$/.test(scope)
-  ))) {
-    problems.push(
-      "reportScopes: expected an object mapping globs to stable names (letters, numbers, _, -, .)"
-    );
-  }
-  if (c.storeDir !== void 0 && (typeof c.storeDir !== "string" || c.storeDir.trim() === "")) {
-    problems.push(`storeDir: expected non-empty string, got ${describe(c.storeDir)}`);
-  }
-  checkInt(problems, "maxRuns", c.maxRuns, 1, 1e5);
-  checkInt(problems, "minRuns", c.minRuns, 1, 1e3);
-  checkInt(problems, "liveRetries", c.liveRetries, 0, 10);
-  checkInt(problems, "flakeScoreThreshold", c.flakeScoreThreshold, 0, 100);
-  if (c.slowThresholdMs !== void 0 && c.slowThresholdMs !== null && (typeof c.slowThresholdMs !== "number" || !Number.isFinite(c.slowThresholdMs) || c.slowThresholdMs <= 0)) {
-    problems.push(
-      `slowThresholdMs: expected positive number or null, got ${describe(c.slowThresholdMs)}`
-    );
-  }
-  if (c.slowMultiplier !== void 0 && (typeof c.slowMultiplier !== "number" || !Number.isFinite(c.slowMultiplier) || c.slowMultiplier <= 0)) {
-    problems.push(`slowMultiplier: expected positive number, got ${describe(c.slowMultiplier)}`);
-  }
-  if (c.quarantineFile !== void 0 && (typeof c.quarantineFile !== "string" || c.quarantineFile.trim() === "")) {
-    problems.push(`quarantineFile: expected non-empty string, got ${describe(c.quarantineFile)}`);
-  }
-  if (c.runner !== void 0) {
-    if (typeof c.runner !== "string" || !VALID_RUNNERS.includes(c.runner)) {
-      const guess = VALID_RUNNERS.find(
-        (r) => typeof c.runner === "string" && r.toLowerCase() === c.runner.toLowerCase()
-      );
-      problems.push(
-        `runner: expected one of ${VALID_RUNNERS.join("|")}, got ${describe(c.runner)}` + (guess ? ` (did you mean "${guess}"?)` : "")
-      );
-    }
-  }
-  if (c.failOnFlakes !== void 0 && typeof c.failOnFlakes !== "boolean") {
-    problems.push(`failOnFlakes: expected boolean, got ${describe(c.failOnFlakes)}`);
-  }
-  if (c.retryMode !== void 0) {
-    const modes = ["auto", "failed", "full"];
-    if (typeof c.retryMode !== "string" || !modes.includes(c.retryMode)) {
-      problems.push(`retryMode: expected one of ${modes.join("|")}, got ${describe(c.retryMode)}`);
-    }
-  }
-  if (c.timeoutSeconds !== null) {
-    checkInt(problems, "timeoutSeconds", c.timeoutSeconds, 1, TIMEOUT_MAX_SECONDS);
-  }
-  if (problems.length > 0) {
-    throw new ConfigValidationError(`invalid flakefinder config:
-  - ${problems.join("\n  - ")}`);
-  }
-}
-function resolveConfig(config = {}, overrides = {}) {
-  validateConfig(config);
-  validateConfig(overrides);
-  return {
-    reports: [],
-    storeDir: ".flakefinder",
-    maxRuns: 300,
-    minRuns: 3,
-    liveRetries: 2,
-    flakeScoreThreshold: 30,
-    slowThresholdMs: 1e4,
-    slowMultiplier: 5,
-    quarantineFile: "flakefinder.quarantine.json",
-    runner: "auto",
-    failOnFlakes: false,
-    retryMode: "auto",
-    timeoutSeconds: null,
-    ...config,
-    ...overrides
-  };
-}
-function anchorConfigPaths(config, configDir) {
-  if (config === null || typeof config !== "object" || Array.isArray(config)) return config;
-  const out = { ...config };
-  for (const key of ["storeDir", "quarantineFile"]) {
-    const v = out[key];
-    if (typeof v === "string" && v.trim() !== "" && !path3.isAbsolute(v)) {
-      out[key] = path3.resolve(configDir, v);
-    }
-  }
-  return out;
-}
-function readConfigFile(file) {
-  const abs = path3.resolve(file);
-  let raw;
-  try {
-    raw = readFileSync3(abs, "utf8");
-  } catch (err) {
-    throw new Error(`cannot read config ${abs}: ${err.message}`);
-  }
-  let parsed;
-  try {
-    parsed = JSON.parse(stripJsonComments(raw.replace(/^\uFEFF/, "")));
-  } catch (err) {
-    throw new Error(`invalid config in ${abs}: ${err.message}`);
-  }
-  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new Error(
-      `invalid config in ${abs}: config must be a JSON object, got ${describe(parsed)}`
-    );
-  }
-  return anchorConfigPaths(parsed, path3.dirname(abs));
-}
-function loadConfig(cwd) {
-  let dir = path3.resolve(cwd);
-  for (let depth = 0; depth <= 3; depth++) {
-    const candidate = path3.join(dir, CONFIG_FILE_NAME);
-    if (existsSync3(candidate)) {
-      return { config: readConfigFile(candidate), path: candidate };
-    }
-    const parent = path3.dirname(dir);
-    if (parent === dir) break;
-    dir = parent;
-  }
-  return { config: {}, path: null };
-}
-function detectRunner(cwd) {
-  const has = (f) => {
-    try {
-      statSync2(path3.join(cwd, f));
-      return true;
-    } catch {
-      return false;
-    }
-  };
-  if (has("package.json")) {
-    try {
-      const pkg = JSON.parse(readFileSync3(path3.join(cwd, "package.json"), "utf8"));
-      const deps = { ...pkg.dependencies, ...pkg.devDependencies };
-      const scripts = JSON.stringify(pkg.scripts ?? {});
-      if (deps.jest || deps.vitest || /\b(jest|vitest)\b/.test(scripts)) return "jest";
-      if (deps.mocha || /\bmocha\b/.test(scripts)) return "mocha";
-    } catch {
-    }
-  }
-  if (has("pyproject.toml") || has("pytest.ini") || has("setup.py") || has("setup.cfg"))
-    return "pytest";
-  if (has(".mocharc.yml") || has(".mocharc.json") || has(".mocharc.js") || has(".mocharc.cjs"))
-    return "mocha";
-  if (has("go.mod")) return "go";
-  return "generic";
-}
-
-// src/doctor.ts
-import { spawnSync } from "child_process";
-import { existsSync as existsSync5, statSync as statSync4 } from "fs";
-import path6 from "path";
-
-// src/quarantine/manager.ts
-import { existsSync as existsSync4, linkSync as linkSync2, readFileSync as readFileSync4, rmSync as rmSync2, statSync as statSync3, writeFileSync as writeFileSync3 } from "fs";
-import path4 from "path";
-
-// src/runner/adapters.ts
-function escapeRegExp(s) {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-function titleAlternation(names) {
-  const alts = names.map((n) => escapeRegExp(n.trim()).replace(/ > /g, "(?: > | )"));
-  return [...new Set(alts)].join("|");
-}
-function failedNamesOf(records) {
-  const names = /* @__PURE__ */ new Set();
-  for (const r of records) {
-    for (const t of r.results) {
-      if (t.status === "fail" || t.status === "error") names.add(t.name);
-    }
-  }
-  return [...names];
-}
-function failedOnlyArgs(runner, failedNames, quarantinedNames = []) {
-  if (failedNames.length === 0) return null;
-  switch (runner) {
-    case "jest":
-    case "mocha": {
-      const include = titleAlternation(failedNames);
-      const exclude = titleAlternation(quarantinedNames);
-      const pattern = exclude !== "" ? `^(?=(?:.* )?(?:${include})\\s*$)(?!(?:.* )?(?:${exclude})\\s*$)` : `^(?:.* )?(?:${include})\\s*$`;
-      return runner === "jest" ? ["-t", pattern] : ["--grep", pattern];
-    }
-    case "go": {
-      const parents = new Set(failedNames.map((n) => n.includes("/") ? n.split("/")[0] : n));
-      const pattern = `^(${[...parents].map(escapeRegExp).join("|")})$`;
-      return ["-run", pattern];
-    }
-    case "pytest":
-      return ["--lf"];
-    default:
-      return null;
-  }
-}
-
-// src/quarantine/manager.ts
-function ambiguousQuarantineName(names, runs) {
-  const selected = new Set(names);
-  const sources = /* @__PURE__ */ new Map();
-  for (const run of runs) {
-    for (const result of run.results) {
-      if (result.file === void 0 && result.reportScope === void 0 || !selected.has(result.name)) {
-        continue;
-      }
-      const source = JSON.stringify([result.file, result.reportScope]);
-      const previous = sources.get(result.name);
-      if (previous !== void 0 && previous !== source) return result.name;
-      sources.set(result.name, source);
-    }
-  }
-  return void 0;
-}
-var EMPTY = { version: 1, entries: [] };
-function applyOp(entries, op) {
-  if (op.kind === "remove") return entries.filter((e) => e.testId !== op.testId);
-  if (op.kind === "prune") {
-    return entries.filter((e) => e.testId !== op.testId || e.quarantinedAt !== op.quarantinedAt);
-  }
-  const prior = entries.find((e) => e.testId === op.entry.testId);
-  const entry = prior?.quarantinedAt ? { ...op.entry, quarantinedAt: prior.quarantinedAt } : op.entry;
-  return [...entries.filter((e) => e.testId !== op.entry.testId), entry];
-}
-var LOCK_TIMEOUT_MS = 1e4;
-var LOCK_STALE_MS2 = 3e4;
-function sleepSync2(ms) {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-}
-function lockPid(content) {
-  try {
-    const parsed = JSON.parse(content);
-    if (typeof parsed === "object" && parsed !== null && typeof parsed.pid === "number") {
-      return parsed.pid;
-    }
-  } catch {
-  }
-  return Number.parseInt(content, 10);
-}
-function removeQuietly(target) {
-  try {
-    rmSync2(target, { force: true });
-    return true;
-  } catch {
-    return false;
-  }
-}
-function removePartialLock(lockPath, token) {
-  try {
-    const content = readFileSync4(lockPath, "utf8");
-    if (content !== "" && !token.startsWith(content)) return;
-  } catch {
-    return;
-  }
-  removeQuietly(lockPath);
-}
-function tryCreateLock(lockPath) {
-  const token = JSON.stringify({
-    pid: process.pid,
-    epoch: Date.now(),
-    nonce: `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`
-  });
-  const tmp = `${lockPath}.${process.pid}.${Date.now().toString(36)}.${Math.random().toString(36).slice(2, 8)}.tmp`;
-  try {
-    writeFileSync3(tmp, token, "utf8");
-    try {
-      linkSync2(tmp, lockPath);
-      return token;
-    } catch (err) {
-      const code = err.code;
-      if (code === "EEXIST") return null;
-      try {
-        writeFileSync3(lockPath, token, { flag: "wx" });
-      } catch (fallbackErr) {
-        if (fallbackErr.code === "EEXIST") return null;
-        removePartialLock(lockPath, token);
-        throw fallbackErr;
-      }
-      try {
-        if (readFileSync4(lockPath, "utf8") !== token) return null;
-      } catch {
-        return null;
-      }
-      return token;
-    }
-  } finally {
-    removeQuietly(tmp);
-  }
-}
-function processAlive(pid) {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    const code = err.code;
-    return code !== "ESRCH" && code !== "EINVAL" && code !== "ERANGE" && code !== "ERR_INVALID_ARG_TYPE" && code !== "ERR_OUT_OF_RANGE";
-  }
-}
-function contentIsStale(content, ageMs) {
-  const pid = lockPid(content);
-  if (Number.isInteger(pid) && pid > 0) {
-    return pid === process.pid || !processAlive(pid);
-  }
-  return ageMs > LOCK_STALE_MS2;
-}
-function lockState(lockPath) {
-  let content;
-  let mtimeMs;
-  try {
-    content = readFileSync4(lockPath, "utf8");
-    mtimeMs = statSync3(lockPath).mtimeMs;
-  } catch (err) {
-    const code = err.code;
-    if (code === "ENOENT") return { state: "missing" };
-    if (code === "EPERM" || code === "EBUSY" || code === "EACCES") return { state: "live" };
-    throw new Error(
-      `quarantine lock ${lockPath} exists but cannot be read as a lock file (${code ?? "error"}) \u2014 check that the quarantine directory is writable and that the lock path is not a directory`
-    );
-  }
-  return contentIsStale(content, Date.now() - mtimeMs) ? { state: "stale", content } : { state: "live" };
-}
-function tryTakeBreaker(breakPath) {
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const token = tryCreateLock(breakPath);
-    if (token !== null) return token;
-    try {
-      const content = readFileSync4(breakPath, "utf8");
-      const age = Date.now() - statSync3(breakPath).mtimeMs;
-      if (contentIsStale(content, age)) {
-        if (!removeQuietly(breakPath)) return null;
-        continue;
-      }
-    } catch {
-    }
-    return null;
-  }
-  return null;
-}
-function breakStaleLock2(lockPath, observed) {
-  const breakPath = `${lockPath}.break`;
-  const breakerToken = tryTakeBreaker(breakPath);
-  if (breakerToken === null) return false;
-  try {
-    let content;
-    let mtimeMs;
-    try {
-      content = readFileSync4(lockPath, "utf8");
-      mtimeMs = statSync3(lockPath).mtimeMs;
-    } catch {
-      return false;
-    }
-    if (content !== observed || !contentIsStale(content, Date.now() - mtimeMs)) return false;
-    return removeQuietly(lockPath);
-  } finally {
-    try {
-      if (readFileSync4(breakPath, "utf8") === breakerToken) removeQuietly(breakPath);
-    } catch {
-    }
-  }
-}
-function withFileLock(target, fn) {
-  const lockPath = `${target}.lock`;
-  const deadline = Date.now() + LOCK_TIMEOUT_MS;
-  let token;
-  for (; ; ) {
-    const acquired = tryCreateLock(lockPath);
-    if (acquired !== null) {
-      token = acquired;
-      break;
-    }
-    if (Date.now() > deadline) {
-      throw new Error(
-        `quarantine file is locked by another flakefinder process (${lockPath}) \u2014 delete the lock if no other flakefinder is running`
-      );
-    }
-    const state = lockState(lockPath);
-    if (state.state === "missing") continue;
-    if (state.state === "stale") {
-      if (!breakStaleLock2(lockPath, state.content)) {
-        sleepSync2(5 + Math.floor(Math.random() * 15));
-      }
-      continue;
-    }
-    sleepSync2(10 + Math.floor(Math.random() * 20));
-  }
-  try {
-    return fn();
-  } finally {
-    try {
-      const current = readFileSync4(lockPath, "utf8");
-      const ours = current === token;
-      if (ours) {
-        rmSync2(lockPath, { force: true });
-      }
-    } catch {
-    }
-  }
-}
-var QuarantineManager = class {
-  filePath;
-  file;
-  pending = [];
-  constructor(filePath) {
-    this.filePath = filePath;
-    this.file = this.load();
-  }
-  load() {
-    if (!existsSync4(this.filePath)) return { ...EMPTY, entries: [] };
-    try {
-      const parsed = JSON.parse(readFileSync4(this.filePath, "utf8"));
-      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-        throw new Error("expected a JSON object");
-      }
-      const obj = parsed;
-      if (!Array.isArray(obj.entries)) throw new Error('missing "entries" array');
-      obj.entries.forEach((e, i) => {
-        if (typeof e !== "object" || e === null || Array.isArray(e)) {
-          throw new Error(`entry #${i + 1} is not an object`);
-        }
-        for (const field of ["testId", "suite", "name"]) {
-          const value = e[field];
-          if (typeof value !== "string" || value === "") {
-            throw new Error(`entry #${i + 1} has no string "${field}"`);
-          }
-        }
-      });
-      return { ...obj, version: 1, entries: obj.entries };
-    } catch (err) {
-      throw new Error(`invalid quarantine file ${this.filePath}: ${err.message}`);
-    }
-  }
-  apply(op) {
-    this.pending.push(op);
-    this.file.entries = applyOp(this.file.entries, op);
-  }
-  list() {
-    return [...this.file.entries];
-  }
-  /** Add or replace an entry (same testId); a re-add keeps the original quarantinedAt. */
-  add(entry) {
-    this.apply({ kind: "add", entry });
-  }
-  remove(testId) {
-    const existed = this.file.entries.some((e) => e.testId === testId);
-    if (existed) this.apply({ kind: "remove", testId });
-    return existed;
-  }
-  /**
-   * Drop entries that no longer deserve quarantine. Deliberately
-   * conservative: quarantined tests are excluded from runs, so "not seen
-   * lately" is NOT evidence of health (that would silently un-quarantine
-   * everything). An entry leaves quarantine only on positive evidence —
-   * the test ran (quarantine disabled or full-suite run) since it was
-   * quarantined and passed stably — or when the entry is older than 90 days and the test is gone from
-   * history. Returns the removed entries.
-   */
-  prune(verdicts, runs = [], maxAgeDays = 90) {
-    if (verdicts.length === 0) return [];
-    const byId = new Map(verdicts.map((v) => [v.testId, v]));
-    const latestPass = /* @__PURE__ */ new Map();
-    for (const run of runs) {
-      const time = Date.parse(run.timestamp);
-      for (const test of run.results) {
-        if (test.status === "pass" && time > (latestPass.get(test.testId) ?? -Infinity)) {
-          latestPass.set(test.testId, time);
-        }
-      }
-    }
-    const removed = [];
-    for (const entry of this.file.entries) {
-      const v = byId.get(entry.testId);
-      const quarantinedMs = Date.parse(entry.quarantinedAt);
-      const passedAt = v?.lastStatus === "pass" ? Date.parse(v.lastSeen) : latestPass.get(entry.testId);
-      const healthy = v?.classification === "passing" && v.runsObserved >= 10 && passedAt !== void 0 && passedAt >= quarantinedMs;
-      const agedOut = v?.classification === "gone" && !Number.isNaN(quarantinedMs) && Date.now() - quarantinedMs > maxAgeDays * 864e5;
-      if (healthy || agedOut) removed.push(entry);
-    }
-    for (const { testId, quarantinedAt } of removed)
-      this.apply({ kind: "prune", testId, quarantinedAt });
-    return removed;
-  }
-  /**
-   * Persist this manager's changes. Under the lockfile: re-read the file
-   * (another process may have saved since our constructor ran), replay our
-   * pending operations onto it, then write atomically — a temp file in the
-   * same directory renamed over the target, so neither a crash nor a
-   * concurrent reader ever sees a torn file.
-   */
-  save() {
-    withFileLock(this.filePath, () => {
-      const fresh = this.load();
-      for (const op of this.pending) fresh.entries = applyOp(fresh.entries, op);
-      const tmp = `${this.filePath}.${process.pid}.${Date.now().toString(36)}.tmp`;
-      try {
-        writeFileSync3(tmp, `${JSON.stringify(fresh, null, 2)}
-`, "utf8");
-        renameOverSync(tmp, this.filePath);
-      } catch (err) {
-        rmSync2(tmp, { force: true });
-        throw err;
-      }
-      this.file = fresh;
-      this.pending = [];
-    });
-  }
-};
-var ROOT_MARKERS = ["pytest.ini", "pyproject.toml", "tox.ini", "setup.cfg", "setup.py", ".git"];
-function existsUpward(cwd, rel) {
-  let dir = path4.resolve(cwd);
-  for (; ; ) {
-    if (existsSync4(path4.join(dir, rel))) return true;
-    const parent = path4.dirname(dir);
-    if (parent === dir || ROOT_MARKERS.some((m) => existsSync4(path4.join(dir, m)))) return false;
-    dir = parent;
-  }
-}
-function pytestNodeId(suite, name, cwd) {
-  if (/[\\/]|::|\.py$/.test(suite)) return `${suite.replace(/\\/g, "/")}::${name}`;
-  const parts = suite.split(".").filter((p) => p !== "");
-  if (parts.length === 0) return name;
-  let moduleEnd = 0;
-  if (cwd !== void 0) {
-    for (let i = parts.length; i >= 1; i--) {
-      if (existsUpward(cwd, `${parts.slice(0, i).join("/")}.py`)) {
-        moduleEnd = i;
-        break;
-      }
-    }
-  }
-  if (moduleEnd === 0) {
-    moduleEnd = 1;
-    for (let i = parts.length - 1; i >= 1; i--) {
-      if (!/^[A-Z]/.test(parts[i])) {
-        moduleEnd = i + 1;
-        break;
-      }
-    }
-  }
-  const file = `${parts.slice(0, moduleEnd).join("/")}.py`;
-  return [file, ...parts.slice(moduleEnd), name].join("::");
-}
-function exclusionArgs(runner, entries, cwd) {
-  if (entries.length === 0) return [];
-  switch (runner) {
-    case "pytest": {
-      const args = [];
-      for (const e of entries) args.push("--deselect", pytestNodeId(e.suite, e.name, cwd));
-      return args;
-    }
-    case "jest":
-    case "mocha": {
-      const flag = runner === "jest" ? "-t" : "--grep";
-      return [flag, `^(?!(?:.* )?(?:${titleAlternation(entries.map((e) => e.name))})\\s*$)`];
-    }
-    // go / generic: no per-test exclusion — callers must warn
-    default:
-      return [];
-  }
-}
-var PYTEST_EXACT_PLUGIN_MODULE = "flakefinder_exact_deselect";
-var PYTEST_EXACT_ENV = "FLAKEFINDER_EXACT_DESELECT";
-var PYTEST_EXACT_PLUGIN_SOURCE = `# Generated by flakefinder: exact quarantine deselection (temporary file).
-import json
-import os
-
-import pytest
-
-
-@pytest.hookimpl(tryfirst=True)
-def pytest_collection_modifyitems(config, items):
-    try:
-        ours = json.loads(os.environ.get("${PYTEST_EXACT_ENV}", "[]"))
-    except ValueError:
-        return
-    if not isinstance(ours, list) or not ours:
-        return
-    remaining = list(config.getoption("deselect") or [])
-    for node_id in ours:
-        if node_id in remaining:
-            remaining.remove(node_id)
-    config.option.deselect = remaining
-    exact = set(ours)
-    keep, drop = [], []
-    for item in items:
-        nid = item.nodeid
-        base = nid.split("[", 1)[0]
-        (drop if nid in exact or base in exact else keep).append(item)
-    if drop:
-        config.hook.pytest_deselected(items=drop)
-        items[:] = keep
-`;
-function pytestExactDeselectEnv(nodeIds, pluginDir, env = process.env) {
-  const plugins = (env.PYTEST_PLUGINS ?? "").split(",").map((p) => p.trim()).filter((p) => p !== "" && p !== PYTEST_EXACT_PLUGIN_MODULE);
-  const pythonPath = env.PYTHONPATH ? `${pluginDir}${path4.delimiter}${env.PYTHONPATH}` : pluginDir;
-  return {
-    ...env,
-    PYTEST_PLUGINS: [...plugins, PYTEST_EXACT_PLUGIN_MODULE].join(","),
-    PYTHONPATH: pythonPath,
-    [PYTEST_EXACT_ENV]: JSON.stringify(nodeIds)
-  };
-}
-function deselectedNodeIds(args) {
-  const ids = [];
-  for (let i = 0; i < args.length - 1; i++) if (args[i] === "--deselect") ids.push(args[i + 1]);
-  return ids;
-}
+// src/parsers/index.ts
+import { createHash as createHash4 } from "crypto";
+import path5 from "path";
 
 // src/util/glob.ts
 import { readdirSync } from "fs";
-import path5 from "path";
+import path3 from "path";
 var SKIP_DIRS = /* @__PURE__ */ new Set(["node_modules", ".git", "dist", "coverage"]);
 function globToRegExp(pattern, caseInsensitive) {
   const parts = pattern.split("/").filter((p) => p.length > 0);
@@ -1345,160 +621,14 @@ function matchGlobs(cwd, patterns) {
       if (entry.isDirectory()) {
         const name = caseInsensitive ? entry.name.toLowerCase() : entry.name;
         if (entry.name.startsWith(".") || SKIP_DIRS.has(name)) continue;
-        walk3(path5.join(dir, entry.name), relPath);
+        walk3(path3.join(dir, entry.name), relPath);
       } else if (entry.isFile()) {
-        if (regexps.some((re) => re.test(relPath))) matches.add(path5.join(dir, entry.name));
+        if (regexps.some((re) => re.test(relPath))) matches.add(path3.join(dir, entry.name));
       }
     }
   };
   walk3(cwd, "");
   return [...matches].sort();
-}
-
-// src/doctor.ts
-var DAY_MS = 864e5;
-function runDoctor(cwd, opts = {}) {
-  const lines = [];
-  let ok = true;
-  let config;
-  const explicit = opts.configPath ? path6.resolve(cwd, opts.configPath) : null;
-  try {
-    let configPath;
-    if (explicit) {
-      config = resolveConfig(readConfigFile(explicit));
-      configPath = explicit;
-    } else {
-      const found = loadConfig(cwd);
-      config = resolveConfig(found.config);
-      configPath = found.path;
-    }
-    lines.push({
-      status: configPath ? "ok" : "info",
-      message: configPath ? `config: ${configPath}${explicit ? " (--config)" : ""}` : `config: none found (defaults in effect) \u2014 create one with flakefinder init`
-    });
-  } catch (err) {
-    ok = false;
-    lines.push({
-      status: "fail",
-      message: `config: invalid \u2014 ${err.message}`,
-      hint: `fix ${explicit ?? "flakefinder.config.json"} (every problem is listed above)`
-    });
-    return { lines, ok };
-  }
-  const detected = detectRunner(cwd);
-  const runner = config.runner === "auto" ? detected : config.runner;
-  lines.push({
-    status: "info",
-    message: `runner: detected "${detected}"${config.runner !== "auto" ? ` (config pins "${config.runner}")` : ""}`
-  });
-  const reportFiles = matchGlobs(cwd, config.reports);
-  if (reportFiles.length === 0) {
-    lines.push({
-      status: "warn",
-      message: `reports: no files match ${config.reports.length > 0 ? config.reports.join(", ") : "(no globs configured)"}`,
-      hint: 'make the test runner emit machine-readable reports, then set "reports" globs \u2014 run: flakefinder init'
-    });
-  } else {
-    lines.push({
-      status: "ok",
-      message: `reports: ${reportFiles.length} file(s) match (${reportFiles.slice(0, 3).map((f) => path6.basename(f)).join(", ")}${reportFiles.length > 3 ? ", \u2026" : ""})`
-    });
-  }
-  const store = new HistoryStore(path6.resolve(cwd, config.storeDir));
-  if (existsSync5(store.path)) {
-    try {
-      const runs = store.runs();
-      if (store.unreadable !== null) {
-        ok = false;
-        lines.push({
-          status: "fail",
-          message: `history: unreadable \u2014 ${store.unreadable}`,
-          hint: `check that ${store.path} is a readable regular file (delete or rename it if it is a directory)`
-        });
-      } else {
-        const runCount = new Set(runs.map((run) => run.runId)).size;
-        const sizeKb = Math.round(statSync4(store.path).size / 1024);
-        lines.push({
-          status: "ok",
-          message: `history: ${runCount} run(s), ${sizeKb} KB${store.formatVersion ? `, format v${store.formatVersion}` : " (legacy, no header)"}`
-        });
-        if (store.warnings.length > 0) {
-          lines.push({
-            status: "warn",
-            message: `history: ${store.warnings.length}+ skipped/corrupt line(s)`,
-            hint: "history is tolerant, but repeated corruption suggests parallel writers \u2014 give each CI shard its own storeDir"
-          });
-        }
-        if (runs.length > 0) {
-          const last = runs[runs.length - 1].timestamp;
-          const ageDays = (Date.now() - Date.parse(last)) / DAY_MS;
-          if (Number.isFinite(ageDays) && ageDays > 7) {
-            lines.push({
-              status: "warn",
-              message: `history: last run ${Math.round(ageDays)} days ago`,
-              hint: "flakefinder only knows what it ingests \u2014 is CI actually calling it?"
-            });
-          }
-        }
-      }
-    } catch (err) {
-      ok = false;
-      lines.push({
-        status: "fail",
-        message: `history: unreadable \u2014 ${err.message}`,
-        hint: `check that ${store.path} is a readable regular file`
-      });
-    }
-  } else {
-    lines.push({
-      status: "warn",
-      message: `history: empty (${config.storeDir}/history.jsonl does not exist yet)`,
-      hint: "run: flakefinder run -- <test command>  (or flakefinder ingest <report files>)"
-    });
-  }
-  try {
-    const r = spawnSync("git", ["rev-parse", "HEAD"], { cwd, encoding: "utf8", timeout: 5e3 });
-    if (r.status === 0) {
-      lines.push({
-        status: "ok",
-        message: "git: commit SHAs available (same-commit flip detection works)"
-      });
-    } else {
-      lines.push({
-        status: "warn",
-        message: "git: no commit SHA (not a repo or git missing)",
-        hint: "same-commit flip detection is disabled \u2014 flip-flop stats fall back to per-run buckets"
-      });
-    }
-  } catch {
-    lines.push({ status: "warn", message: "git: could not check" });
-  }
-  const qPath = path6.resolve(cwd, config.quarantineFile);
-  if (existsSync5(qPath)) {
-    let entries;
-    try {
-      entries = new QuarantineManager(qPath).list();
-    } catch (err) {
-      ok = false;
-      lines.push({
-        status: "fail",
-        message: `quarantine: unreadable \u2014 ${err.message}`,
-        hint: `fix or delete ${qPath} \u2014 until then \`run\` only warns and excludes nothing, and \`quarantine add/remove\` refuse to touch it`
-      });
-      return { lines, ok };
-    }
-    const unsupported = runner === "go" || runner === "generic";
-    lines.push({
-      status: unsupported ? "warn" : "ok",
-      message: `quarantine: ${entries.length} entr${entries.length === 1 ? "y" : "ies"}${unsupported ? ` \u2014 runner "${runner}" cannot auto-exclude them` : ""}`
-    });
-  } else {
-    lines.push({
-      status: "info",
-      message: `quarantine: none (${qPath} absent)`
-    });
-  }
-  return { lines, ok };
 }
 
 // src/util/project-results.ts
@@ -1585,353 +715,20 @@ function reconcileReportResults(records, warn) {
   });
 }
 
-// src/engine/runs.ts
-function groupRuns(records) {
-  const groups = /* @__PURE__ */ new Map();
-  for (const record of records) {
-    const parsed = Date.parse(record.timestamp);
-    const time = Number.isFinite(parsed) ? parsed : Number.NEGATIVE_INFINITY;
-    const group = groups.get(record.runId);
-    if (group) {
-      if (time < group.time) {
-        group.time = time;
-        group.start = record;
-      }
-      group.records.push(record);
-    } else {
-      groups.set(record.runId, { start: record, time, records: [record] });
-    }
-  }
-  const ordered = [...groups.values()].sort((a, b) => a.time - b.time);
-  for (const group of ordered) group.records.sort((a, b) => a.attempt - b.attempt);
-  return ordered;
-}
-function summarizeRuns(records, limit) {
-  const groups = groupRuns(records).filter(
-    (group) => group.records.some((record) => record.results.length > 0)
-  );
-  return groups.slice(Math.max(0, groups.length - limit)).map((group) => {
-    const outcomes = /* @__PURE__ */ new Map();
-    for (const record of reconcileReportResults(group.records)) {
-      for (const result of record.results) {
-        if (result.status !== "skip") outcomes.set(result.testId, result.status);
-      }
-    }
-    let passCount = 0;
-    let failCount = 0;
-    for (const status of outcomes.values()) {
-      if (status === "pass") passCount++;
-      else failCount++;
-    }
-    return {
-      runId: group.start.runId,
-      timestamp: group.start.timestamp,
-      commitSha: group.start.commitSha,
-      passCount,
-      failCount
-    };
-  });
-}
-
-// src/engine/stats.ts
-function median(values) {
-  if (values.length === 0) return null;
-  const sorted = [...values].sort((a, b) => a - b);
-  const mid = Math.floor(sorted.length / 2);
-  return sorted.length % 2 === 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid];
-}
-function p95(values) {
-  return percentile(values, 95);
-}
-function percentile(values, p) {
-  if (values.length === 0) return null;
-  const sorted = [...values].sort((a, b) => a - b);
-  const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil(p / 100 * sorted.length) - 1));
-  return sorted[idx];
-}
-function durationStats(obs) {
-  const vals = obs.map((o) => o.durationMs).filter((v) => typeof v === "number");
-  return { medianMs: median(vals), p95Ms: p95(vals) };
-}
-
-// src/engine/classify.ts
-var GONE_AFTER_RUNS = 30;
-var RECENT_WINDOW = 5;
-var FAIL_FAMILY = /* @__PURE__ */ new Set(["fail", "error"]);
-function isFail(status) {
-  return FAIL_FAMILY.has(status);
-}
-var STATUSES = /* @__PURE__ */ new Set(["pass", "fail", "skip", "error"]);
-function executionStatuses(r) {
-  if (!Array.isArray(r.attempts)) return [r.status];
-  const statuses = r.attempts.filter((s) => STATUSES.has(s));
-  if (r.reportedOutcome && statuses.length > 0) return statuses;
-  if (statuses[statuses.length - 1] !== r.status) statuses.push(r.status);
-  return statuses.length < 2 ? [r.status] : statuses;
-}
-function collectHistories(sortedRuns, warn) {
-  const byId = /* @__PURE__ */ new Map();
-  for (const run of reconcileReportResults(sortedRuns, warn)) {
-    for (const r of run.results) {
-      let h = byId.get(r.testId);
-      if (!h) {
-        h = { testId: r.testId, suite: r.suite, name: r.name, observations: [] };
-        if (r.file !== void 0) h.file = r.file;
-        if (r.reportScope !== void 0) h.reportScope = r.reportScope;
-        byId.set(r.testId, h);
-      }
-      h.suite = r.suite;
-      h.name = r.name;
-      const statuses = executionStatuses(r);
-      const aggregateStatus = r.reportedOutcome ? r.status : void 0;
-      const reportedFlaky = r.reportedOutcome === "flaky" && statuses.includes("pass") && statuses.some(isFail);
-      const durationIndex = aggregateStatus === void 0 ? statuses.length - 1 : statuses.lastIndexOf(aggregateStatus);
-      statuses.forEach((status, sub) => {
-        h.observations.push({
-          runId: run.runId,
-          timestamp: run.timestamp,
-          status,
-          attempt: run.attempt,
-          sub,
-          final: sub === statuses.length - 1,
-          ...aggregateStatus === void 0 ? {} : { aggregateStatus, reportedFlaky },
-          commitSha: run.commitSha,
-          message: r.message,
-          durationMs: sub === durationIndex ? r.durationMs ?? void 0 : void 0
-        });
-      });
-    }
-  }
-  return [...byId.values()];
-}
-function collapsePerAttempt(observations) {
-  const perAttempt = /* @__PURE__ */ new Map();
-  let row = [];
-  for (const o of observations) {
-    if (o.sub === 0) row = [];
-    if (o.status !== "skip") row.push(o);
-    if (o.final && row.length > 0) {
-      perAttempt.set(`${o.runId}\0${o.attempt}`, row);
-    }
-  }
-  return [...perAttempt.values()].flat();
-}
-function collapsePerRun(collapsed) {
-  const perRun = /* @__PURE__ */ new Map();
-  for (const o of collapsed) {
-    perRun.set(o.runId, o.aggregateStatus === void 0 ? o : { ...o, status: o.aggregateStatus });
-  }
-  return [...perRun.values()];
-}
-function countSameShaFlips(collapsed) {
-  const perSha = /* @__PURE__ */ new Map();
-  for (const o of collapsed) {
-    if (!o.commitSha) continue;
-    const entry = perSha.get(o.commitSha) ?? { hasPass: false, hasFail: false };
-    if (isFail(o.status)) entry.hasFail = true;
-    else entry.hasPass = true;
-    perSha.set(o.commitSha, entry);
-  }
-  let flips = 0;
-  for (const e of perSha.values()) {
-    if (e.hasPass && e.hasFail) flips++;
-  }
-  return flips;
-}
-function countRetryRescues(collapsed) {
-  let rescues = 0;
-  for (let i = 1; i < collapsed.length; i++) {
-    const prev = collapsed[i - 1];
-    const cur = collapsed[i];
-    const consecutive = cur.attempt === prev.attempt && cur.sub === prev.sub + 1 || prev.final && cur.attempt === prev.attempt + 1 && cur.sub === 0;
-    if (prev.runId === cur.runId && consecutive && isFail(prev.status) && !isFail(cur.status)) {
-      rescues++;
-    }
-  }
-  return rescues;
-}
-function directionChanges(collapsed) {
-  const visits = [];
-  for (const o of collapsed) {
-    const state = o.commitSha !== void 0 ? `sha:${o.commitSha}` : `run:${o.runId}`;
-    const fail = isFail(o.status);
-    const last = visits[visits.length - 1];
-    if (!last || last.state !== state) visits.push({ state, fail, since: o.timestamp });
-    else if (last.fail !== fail) {
-      last.fail = fail;
-      last.since = o.timestamp;
-    }
-  }
-  let changes = 0;
-  let lastChangeAt;
-  for (let i = 1; i < visits.length; i++) {
-    if (visits[i].fail !== visits[i - 1].fail) {
-      changes++;
-      lastChangeAt = visits[i].since;
-    }
-  }
-  return { changes, lastChangeAt };
-}
-function trailingConsecutiveFails(perRun) {
-  let n = 0;
-  for (let i = perRun.length - 1; i >= 0; i--) {
-    if (isFail(perRun[i].status)) n++;
-    else break;
-  }
-  return n;
-}
-function recencyMultiplier(lastChangeAt) {
-  if (lastChangeAt === void 0) return 0.3;
-  const ts = Date.parse(lastChangeAt);
-  if (Number.isNaN(ts)) return 1;
-  const ageDays = (Date.now() - ts) / 864e5;
-  if (ageDays <= 14) return 1;
-  if (ageDays <= 30) return 0.6;
-  return 0.3;
-}
-function flakeScore(opts) {
-  let score = opts.confirmed ? 50 : 0;
-  score += Math.min(40, opts.retryRescues * 40);
-  score += Math.min(24, opts.directionChanges * 8 * recencyMultiplier(opts.lastChangeAt));
-  if (opts.runsObserved >= 10) score += 10;
-  return Math.min(100, Math.round(score));
-}
-function classify(opts) {
-  const { perRun, cfg } = opts;
-  if (!opts.seenRecently) return "gone";
-  if (perRun.length === 0) return "skipped";
-  if (opts.confirmed) return "flaky-confirmed";
-  if (opts.retryRescues > 0) return "flaky-retry";
-  if (opts.directionChanges >= 2 && perRun.length >= cfg.minRuns && opts.bothFamilies)
-    return "flaky-suspected";
-  const lastWindow = perRun.slice(-RECENT_WINDOW);
-  if (lastWindow.every((o) => isFail(o.status)) && perRun.length >= cfg.minRuns) return "failing";
-  const last = perRun[perRun.length - 1];
-  if (isFail(last.status)) return "new-failure";
-  return "passing";
-}
-function confidenceFor(classification, perRun, executions, cfg) {
-  switch (classification) {
-    case "flaky-confirmed":
-    case "flaky-retry":
-      return 100;
-    case "flaky-suspected":
-      return Math.min(70, Math.round(35 * perRun.length / Math.max(1, cfg.minRuns)));
-    case "failing":
-      return Math.min(95, 25 + 5 * trailingConsecutiveFails(perRun));
-    case "new-failure":
-      return Math.min(50, 10 + 5 * executions.filter((o) => isFail(o.status)).length);
-    default:
-      return 100;
-  }
-}
-var SLOW_RELATIVE_FLOOR_MS = 100;
-function classifyAll(runs, cfg, warn) {
-  if (runs.length === 0) return [];
-  const sorted = groupRuns(runs).flatMap((group) => group.records);
-  const runOrder = [];
-  for (const r of sorted) if (runOrder[runOrder.length - 1] !== r.runId) runOrder.push(r.runId);
-  const recentRunIds = new Set(runOrder.slice(-GONE_AFTER_RUNS));
-  const histories = collectHistories(sorted, warn);
-  const verdicts = histories.map((h) => {
-    const collapsed = collapsePerAttempt(h.observations);
-    const perRun = collapsePerRun(collapsed);
-    const lastObs = h.observations[h.observations.length - 1];
-    const sameShaFlips = countSameShaFlips(collapsed);
-    const retryRescues = countRetryRescues(collapsed);
-    const confirmed = sameShaFlips > 0 || retryRescues === 0 && collapsed.some((o) => o.reportedFlaky);
-    const dc = directionChanges(collapsed);
-    const seenRecently = h.observations.some((o) => recentRunIds.has(o.runId));
-    const bothFamilies = collapsed.some((o) => isFail(o.status)) && collapsed.some((o) => !isFail(o.status));
-    const classification = classify({
-      seenRecently,
-      perRun,
-      bothFamilies,
-      confirmed,
-      retryRescues,
-      directionChanges: dc.changes,
-      cfg
-    });
-    const lastFail = [...collapsed].reverse().find((o) => isFail(o.status));
-    const score = bothFamilies ? flakeScore({
-      confirmed,
-      retryRescues,
-      directionChanges: dc.changes,
-      runsObserved: perRun.length,
-      lastChangeAt: dc.lastChangeAt
-    }) : 0;
-    const { medianMs, p95Ms } = durationStats(collapsed);
-    const passes = collapsed.filter((o) => !isFail(o.status)).length;
-    const tags = [];
-    if (!seenRecently) tags.push("long-unseen");
-    const firstHalf = perRun.slice(0, Math.floor(perRun.length / 2));
-    const lastWindow = perRun.slice(-RECENT_WINDOW);
-    if (firstHalf.some((o) => isFail(o.status)) && lastWindow.length > 0 && lastWindow.every((o) => !isFail(o.status))) {
-      tags.push("recently-fixed");
-    }
-    return {
-      testId: h.testId,
-      suite: h.suite,
-      name: h.name,
-      ...h.file === void 0 ? {} : { file: h.file },
-      ...h.reportScope === void 0 ? {} : { reportScope: h.reportScope },
-      classification,
-      tags,
-      flakeScore: score,
-      confidence: confidenceFor(classification, perRun, collapsed, cfg),
-      // over executions (retry attempts included), so a rescued run reads 50%
-      passRate: collapsed.length === 0 ? 0 : passes / collapsed.length,
-      runsObserved: perRun.length,
-      lastStatus: lastObs.aggregateStatus ?? lastObs.status,
-      lastSeen: lastObs.timestamp,
-      lastMessage: lastFail?.message,
-      medianDurationMs: medianMs,
-      p95DurationMs: p95Ms,
-      sameShaFlips,
-      retryRescues,
-      directionChanges: dc.changes
-    };
-  });
-  const perSuite = /* @__PURE__ */ new Map();
-  for (const v of verdicts) {
-    if (v.medianDurationMs != null) {
-      const list = perSuite.get(v.suite) ?? [];
-      list.push(v.medianDurationMs);
-      perSuite.set(v.suite, list);
-    }
-  }
-  const suiteMedians = /* @__PURE__ */ new Map();
-  for (const [suite, values] of perSuite) {
-    const m = median(values);
-    if (m != null) suiteMedians.set(suite, m);
-  }
-  for (const v of verdicts) {
-    const suiteMedianMs = suiteMedians.get(v.suite);
-    const slowAbsolute = v.medianDurationMs != null && cfg.slowThresholdMs != null && v.medianDurationMs > cfg.slowThresholdMs;
-    const slowRelative = v.p95DurationMs != null && suiteMedianMs != null && v.p95DurationMs >= SLOW_RELATIVE_FLOOR_MS && v.p95DurationMs > cfg.slowMultiplier * suiteMedianMs;
-    if (slowAbsolute || slowRelative) v.tags.push("slow");
-  }
-  return verdicts;
-}
-
-// src/parsers/index.ts
-import { createHash as createHash4 } from "crypto";
-import path8 from "path";
-
 // src/util/test-id.ts
 import { createHash as createHash3 } from "crypto";
 import { realpathSync } from "fs";
-import path7 from "path";
+import path4 from "path";
 function testFileScope(file, cwd) {
   const normalized = file.replace(/\\/g, "/");
   const windows = /^(?:[a-z]:\/|\/\/)/i.test(normalized);
-  const paths = windows ? path7.win32 : path7.posix;
+  const paths = windows ? path4.win32 : path4.posix;
   const root = cwd?.replace(/\\/g, "/");
   const withinWorkspace = (relative) => relative !== "" && relative !== ".." && !relative.startsWith("../") && !paths.isAbsolute(relative);
   if (root && windows === /^(?:[a-z]:\/|\/\/)/i.test(root) && paths.isAbsolute(normalized)) {
     const relative = paths.relative(root, normalized).replace(/\\/g, "/");
     if (withinWorkspace(relative)) return relative;
-    if (paths === path7) {
+    if (paths === path4) {
       try {
         const parent = realpathSync.native(paths.dirname(normalized));
         const physical = paths.join(parent, paths.basename(normalized));
@@ -3672,7 +2469,7 @@ function detectParser(content) {
   return null;
 }
 function reportScope(file, cwd, scopes) {
-  const relative = path8.relative(cwd, file);
+  const relative = path5.relative(cwd, file);
   const matching = new Set(
     Object.entries(scopes).filter(([glob]) => matchesReportGlob(relative, glob)).map(([, scope]) => scope)
   );
@@ -3743,6 +2540,1317 @@ function unrecognizedReason(content) {
     return "unrecognized report format (XML without <testsuite>/<testsuites> or <TestRun>)";
   }
   return "unrecognized report format";
+}
+
+// src/util/read-text.ts
+import { readFileSync as readFileSync3 } from "fs";
+import { gunzipSync } from "zlib";
+function decodeText(buf) {
+  if (buf.length >= 2 && buf[0] === 31 && buf[1] === 139) {
+    try {
+      return decodeText(gunzipSync(buf, { maxOutputLength: 512 * 1024 * 1024 }));
+    } catch {
+    }
+  }
+  if (buf.length >= 3 && buf[0] === 239 && buf[1] === 187 && buf[2] === 191) {
+    return buf.subarray(3).toString("utf8");
+  }
+  if (buf.length >= 2 && buf[0] === 255 && buf[1] === 254) {
+    return buf.subarray(2).toString("utf16le");
+  }
+  if (buf.length >= 2 && buf[0] === 254 && buf[1] === 255) {
+    return swap16(buf.subarray(2)).toString("utf16le");
+  }
+  const probe = Math.min(buf.length, 512) & ~1;
+  if (probe >= 4) {
+    let evenNul = 0;
+    let oddNul = 0;
+    for (let i = 0; i < probe; i += 2) {
+      if (buf[i] === 0) evenNul++;
+      if (buf[i + 1] === 0) oddNul++;
+    }
+    const pairs = probe / 2;
+    if (oddNul > pairs * 0.4 && evenNul === 0) return buf.toString("utf16le");
+    if (evenNul > pairs * 0.4 && oddNul === 0) return swap16(buf).toString("utf16le");
+  }
+  return buf.toString("utf8");
+}
+function swap16(buf) {
+  const out = Buffer.from(buf.subarray(0, buf.length & ~1));
+  out.swap16();
+  return out;
+}
+function readTextFile(file) {
+  return decodeText(readFileSync3(file));
+}
+
+// src/application/ingest-reports.ts
+function reportDiagnosticMessage(diagnostic, live = false) {
+  switch (diagnostic.kind) {
+    case "read":
+      return `cannot read ${live ? "report " : ""}${diagnostic.file}: ${diagnostic.message}`;
+    case "unrecognized":
+      return `${diagnostic.message} \u2014 skipped ${diagnostic.file}`;
+    case "parser":
+      return live ? `${diagnostic.parser}: ${diagnostic.message}` : diagnostic.message;
+    case "parse-failed":
+      return `${diagnostic.parser}: failed to parse ${diagnostic.file} \u2014 skipped (${diagnostic.message})`;
+    case "empty":
+      return `${diagnostic.parser}: no test results in ${diagnostic.file}`;
+  }
+}
+function ingestReports(files, { cwd, reportScopes, ...context }) {
+  validateReportScopes(files, cwd, reportScopes);
+  const reports = [];
+  const diagnostics = [];
+  let observations = 0;
+  for (const file of files) {
+    let content;
+    try {
+      content = readTextFile(file);
+    } catch (err) {
+      diagnostics.push({ kind: "read", file, message: err.message });
+      continue;
+    }
+    const parser = detectParser(content);
+    if (!parser) {
+      diagnostics.push({ kind: "unrecognized", file, message: unrecognizedReason(content) });
+      continue;
+    }
+    let parsed;
+    try {
+      parsed = parseReport(parser, content, file, cwd, reportScopes);
+    } catch (err) {
+      diagnostics.push({
+        kind: "parse-failed",
+        file,
+        parser: parser.name,
+        message: err.message
+      });
+      continue;
+    }
+    for (const message of parsed.warnings) {
+      diagnostics.push({ kind: "parser", file, parser: parser.name, message });
+    }
+    if (parsed.results.length === 0) {
+      diagnostics.push({ kind: "empty", file, parser: parser.name });
+    }
+    observations += parsed.results.length;
+    reports.push({
+      file,
+      record: {
+        ...context,
+        timestamp: (/* @__PURE__ */ new Date()).toISOString(),
+        parsedFrom: parser.name,
+        ...parser.name === "junit" ? { reportFile: testFileScope(file, cwd) } : {},
+        results: parsed.results
+      }
+    });
+  }
+  return { reports, diagnostics, observations };
+}
+
+// src/config.ts
+import { existsSync as existsSync3, readFileSync as readFileSync4, statSync as statSync2 } from "fs";
+import path6 from "path";
+var CONFIG_FILE_NAME = "flakefinder.config.json";
+function stripJsonComments(text2) {
+  let out = "";
+  let i = 0;
+  let inString = false;
+  let quote = "";
+  while (i < text2.length) {
+    const c = text2[i];
+    const next = text2[i + 1];
+    if (inString) {
+      if (c === "\\") {
+        out += c + (next ?? "");
+        i += 2;
+        continue;
+      }
+      if (c === quote) inString = false;
+      out += c;
+      i++;
+      continue;
+    }
+    if (c === '"' || c === "'") {
+      inString = true;
+      quote = c;
+      out += c;
+      i++;
+      continue;
+    }
+    if (c === "/" && next === "/") {
+      while (i < text2.length && text2[i] !== "\n") i++;
+      continue;
+    }
+    if (c === "/" && next === "*") {
+      i += 2;
+      while (i < text2.length && !(text2[i] === "*" && text2[i + 1] === "/")) i++;
+      i += 2;
+      continue;
+    }
+    out += c;
+    i++;
+  }
+  return stripTrailingCommas(out);
+}
+function stripTrailingCommas(text2) {
+  let out = "";
+  let inString = false;
+  let quote = "";
+  for (let i = 0; i < text2.length; i++) {
+    const c = text2[i];
+    if (inString) {
+      out += c;
+      if (c === "\\") {
+        out += text2[i + 1] ?? "";
+        i++;
+      } else if (c === quote) {
+        inString = false;
+      }
+      continue;
+    }
+    if (c === '"' || c === "'") {
+      inString = true;
+      quote = c;
+    } else if (c === ",") {
+      let j = i + 1;
+      while (j < text2.length && /\s/.test(text2[j])) j++;
+      if (text2[j] === "}" || text2[j] === "]") continue;
+    }
+    out += c;
+  }
+  return out;
+}
+var ConfigValidationError = class extends Error {
+};
+var KNOWN_KEYS = /* @__PURE__ */ new Set([
+  "reports",
+  "reportScopes",
+  "storeDir",
+  "maxRuns",
+  "minRuns",
+  "liveRetries",
+  "flakeScoreThreshold",
+  "slowThresholdMs",
+  "slowMultiplier",
+  "quarantineFile",
+  "runner",
+  "failOnFlakes",
+  "retryMode",
+  "timeoutSeconds"
+]);
+var VALID_RUNNERS = ["auto", "pytest", "jest", "mocha", "go", "generic"];
+function describe(v) {
+  if (typeof v === "string") return `"${v}" (string)`;
+  if (v === null) return "null";
+  if (Array.isArray(v)) return "array";
+  return `${String(v)} (${typeof v})`;
+}
+var TIMEOUT_MAX_SECONDS = 2147483;
+function checkInt(problems, key, v, min, max) {
+  if (v === void 0) return;
+  if (typeof v !== "number" || !Number.isInteger(v) || v < min || v > max) {
+    problems.push(`${key}: expected integer ${min}\u2013${max}, got ${describe(v)}`);
+  }
+}
+function validateConfig(config) {
+  if (config === null || typeof config !== "object" || Array.isArray(config)) {
+    throw new ConfigValidationError(
+      `invalid flakefinder config: config must be a JSON object, got ${describe(config)}`
+    );
+  }
+  const problems = [];
+  for (const key of Object.keys(config)) {
+    if (!KNOWN_KEYS.has(key)) {
+      problems.push(`${key}: unknown key (valid keys: ${[...KNOWN_KEYS].sort().join(", ")})`);
+    }
+  }
+  const c = config;
+  if (c.reports !== void 0) {
+    const ok = Array.isArray(c.reports) && c.reports.every((x) => typeof x === "string" && x.trim() !== "");
+    if (!ok)
+      problems.push(
+        `reports: expected array of non-empty glob strings, got ${describe(c.reports)}`
+      );
+  }
+  if (c.reportScopes !== void 0 && (c.reportScopes === null || typeof c.reportScopes !== "object" || Array.isArray(c.reportScopes) || !Object.entries(c.reportScopes).every(
+    ([glob, scope]) => glob.trim() !== "" && typeof scope === "string" && /^[\w.-]+$/.test(scope)
+  ))) {
+    problems.push(
+      "reportScopes: expected an object mapping globs to stable names (letters, numbers, _, -, .)"
+    );
+  }
+  if (c.storeDir !== void 0 && (typeof c.storeDir !== "string" || c.storeDir.trim() === "")) {
+    problems.push(`storeDir: expected non-empty string, got ${describe(c.storeDir)}`);
+  }
+  checkInt(problems, "maxRuns", c.maxRuns, 1, 1e5);
+  checkInt(problems, "minRuns", c.minRuns, 1, 1e3);
+  checkInt(problems, "liveRetries", c.liveRetries, 0, 10);
+  checkInt(problems, "flakeScoreThreshold", c.flakeScoreThreshold, 0, 100);
+  if (c.slowThresholdMs !== void 0 && c.slowThresholdMs !== null && (typeof c.slowThresholdMs !== "number" || !Number.isFinite(c.slowThresholdMs) || c.slowThresholdMs <= 0)) {
+    problems.push(
+      `slowThresholdMs: expected positive number or null, got ${describe(c.slowThresholdMs)}`
+    );
+  }
+  if (c.slowMultiplier !== void 0 && (typeof c.slowMultiplier !== "number" || !Number.isFinite(c.slowMultiplier) || c.slowMultiplier <= 0)) {
+    problems.push(`slowMultiplier: expected positive number, got ${describe(c.slowMultiplier)}`);
+  }
+  if (c.quarantineFile !== void 0 && (typeof c.quarantineFile !== "string" || c.quarantineFile.trim() === "")) {
+    problems.push(`quarantineFile: expected non-empty string, got ${describe(c.quarantineFile)}`);
+  }
+  if (c.runner !== void 0) {
+    if (typeof c.runner !== "string" || !VALID_RUNNERS.includes(c.runner)) {
+      const guess = VALID_RUNNERS.find(
+        (r) => typeof c.runner === "string" && r.toLowerCase() === c.runner.toLowerCase()
+      );
+      problems.push(
+        `runner: expected one of ${VALID_RUNNERS.join("|")}, got ${describe(c.runner)}` + (guess ? ` (did you mean "${guess}"?)` : "")
+      );
+    }
+  }
+  if (c.failOnFlakes !== void 0 && typeof c.failOnFlakes !== "boolean") {
+    problems.push(`failOnFlakes: expected boolean, got ${describe(c.failOnFlakes)}`);
+  }
+  if (c.retryMode !== void 0) {
+    const modes = ["auto", "failed", "full"];
+    if (typeof c.retryMode !== "string" || !modes.includes(c.retryMode)) {
+      problems.push(`retryMode: expected one of ${modes.join("|")}, got ${describe(c.retryMode)}`);
+    }
+  }
+  if (c.timeoutSeconds !== null) {
+    checkInt(problems, "timeoutSeconds", c.timeoutSeconds, 1, TIMEOUT_MAX_SECONDS);
+  }
+  if (problems.length > 0) {
+    throw new ConfigValidationError(`invalid flakefinder config:
+  - ${problems.join("\n  - ")}`);
+  }
+}
+function resolveConfig(config = {}, overrides = {}) {
+  validateConfig(config);
+  validateConfig(overrides);
+  return {
+    reports: [],
+    storeDir: ".flakefinder",
+    maxRuns: 300,
+    minRuns: 3,
+    liveRetries: 2,
+    flakeScoreThreshold: 30,
+    slowThresholdMs: 1e4,
+    slowMultiplier: 5,
+    quarantineFile: "flakefinder.quarantine.json",
+    runner: "auto",
+    failOnFlakes: false,
+    retryMode: "auto",
+    timeoutSeconds: null,
+    ...config,
+    ...overrides
+  };
+}
+function anchorConfigPaths(config, configDir) {
+  if (config === null || typeof config !== "object" || Array.isArray(config)) return config;
+  const out = { ...config };
+  for (const key of ["storeDir", "quarantineFile"]) {
+    const v = out[key];
+    if (typeof v === "string" && v.trim() !== "" && !path6.isAbsolute(v)) {
+      out[key] = path6.resolve(configDir, v);
+    }
+  }
+  return out;
+}
+function readConfigFile(file) {
+  const abs = path6.resolve(file);
+  let raw;
+  try {
+    raw = readFileSync4(abs, "utf8");
+  } catch (err) {
+    throw new Error(`cannot read config ${abs}: ${err.message}`);
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(stripJsonComments(raw.replace(/^\uFEFF/, "")));
+  } catch (err) {
+    throw new Error(`invalid config in ${abs}: ${err.message}`);
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error(
+      `invalid config in ${abs}: config must be a JSON object, got ${describe(parsed)}`
+    );
+  }
+  return anchorConfigPaths(parsed, path6.dirname(abs));
+}
+function loadConfig(cwd) {
+  let dir = path6.resolve(cwd);
+  for (let depth = 0; depth <= 3; depth++) {
+    const candidate = path6.join(dir, CONFIG_FILE_NAME);
+    if (existsSync3(candidate)) {
+      return { config: readConfigFile(candidate), path: candidate };
+    }
+    const parent = path6.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return { config: {}, path: null };
+}
+function detectRunner(cwd) {
+  const has = (f) => {
+    try {
+      statSync2(path6.join(cwd, f));
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  if (has("package.json")) {
+    try {
+      const pkg = JSON.parse(readFileSync4(path6.join(cwd, "package.json"), "utf8"));
+      const deps = { ...pkg.dependencies, ...pkg.devDependencies };
+      const scripts = JSON.stringify(pkg.scripts ?? {});
+      if (deps.jest || deps.vitest || /\b(jest|vitest)\b/.test(scripts)) return "jest";
+      if (deps.mocha || /\bmocha\b/.test(scripts)) return "mocha";
+    } catch {
+    }
+  }
+  if (has("pyproject.toml") || has("pytest.ini") || has("setup.py") || has("setup.cfg"))
+    return "pytest";
+  if (has(".mocharc.yml") || has(".mocharc.json") || has(".mocharc.js") || has(".mocharc.cjs"))
+    return "mocha";
+  if (has("go.mod")) return "go";
+  return "generic";
+}
+
+// src/doctor.ts
+import { spawnSync } from "child_process";
+import { existsSync as existsSync5, statSync as statSync4 } from "fs";
+import path8 from "path";
+
+// src/quarantine/manager.ts
+import { existsSync as existsSync4, linkSync as linkSync2, readFileSync as readFileSync5, rmSync as rmSync2, statSync as statSync3, writeFileSync as writeFileSync3 } from "fs";
+import path7 from "path";
+
+// src/runner/adapters.ts
+function escapeRegExp(s) {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+function titleAlternation(names) {
+  const alts = names.map((n) => escapeRegExp(n.trim()).replace(/ > /g, "(?: > | )"));
+  return [...new Set(alts)].join("|");
+}
+function failedNamesOf(records) {
+  const names = /* @__PURE__ */ new Set();
+  for (const r of records) {
+    for (const t of r.results) {
+      if (t.status === "fail" || t.status === "error") names.add(t.name);
+    }
+  }
+  return [...names];
+}
+function failedOnlyArgs(runner, failedNames, quarantinedNames = []) {
+  if (failedNames.length === 0) return null;
+  switch (runner) {
+    case "jest":
+    case "mocha": {
+      const include = titleAlternation(failedNames);
+      const exclude = titleAlternation(quarantinedNames);
+      const pattern = exclude !== "" ? `^(?=(?:.* )?(?:${include})\\s*$)(?!(?:.* )?(?:${exclude})\\s*$)` : `^(?:.* )?(?:${include})\\s*$`;
+      return runner === "jest" ? ["-t", pattern] : ["--grep", pattern];
+    }
+    case "go": {
+      const parents = new Set(failedNames.map((n) => n.includes("/") ? n.split("/")[0] : n));
+      const pattern = `^(${[...parents].map(escapeRegExp).join("|")})$`;
+      return ["-run", pattern];
+    }
+    case "pytest":
+      return ["--lf"];
+    default:
+      return null;
+  }
+}
+
+// src/quarantine/manager.ts
+function ambiguousQuarantineName(names, runs) {
+  const selected = new Set(names);
+  const sources = /* @__PURE__ */ new Map();
+  for (const run of runs) {
+    for (const result of run.results) {
+      if (result.file === void 0 && result.reportScope === void 0 || !selected.has(result.name)) {
+        continue;
+      }
+      const source = JSON.stringify([result.file, result.reportScope]);
+      const previous = sources.get(result.name);
+      if (previous !== void 0 && previous !== source) return result.name;
+      sources.set(result.name, source);
+    }
+  }
+  return void 0;
+}
+var EMPTY = { version: 1, entries: [] };
+function applyOp(entries, op) {
+  if (op.kind === "remove") return entries.filter((e) => e.testId !== op.testId);
+  if (op.kind === "prune") {
+    return entries.filter((e) => e.testId !== op.testId || e.quarantinedAt !== op.quarantinedAt);
+  }
+  const prior = entries.find((e) => e.testId === op.entry.testId);
+  const entry = prior?.quarantinedAt ? { ...op.entry, quarantinedAt: prior.quarantinedAt } : op.entry;
+  return [...entries.filter((e) => e.testId !== op.entry.testId), entry];
+}
+var LOCK_TIMEOUT_MS = 1e4;
+var LOCK_STALE_MS2 = 3e4;
+function sleepSync2(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+function lockPid(content) {
+  try {
+    const parsed = JSON.parse(content);
+    if (typeof parsed === "object" && parsed !== null && typeof parsed.pid === "number") {
+      return parsed.pid;
+    }
+  } catch {
+  }
+  return Number.parseInt(content, 10);
+}
+function removeQuietly(target) {
+  try {
+    rmSync2(target, { force: true });
+    return true;
+  } catch {
+    return false;
+  }
+}
+function removePartialLock(lockPath, token) {
+  try {
+    const content = readFileSync5(lockPath, "utf8");
+    if (content !== "" && !token.startsWith(content)) return;
+  } catch {
+    return;
+  }
+  removeQuietly(lockPath);
+}
+function tryCreateLock(lockPath) {
+  const token = JSON.stringify({
+    pid: process.pid,
+    epoch: Date.now(),
+    nonce: `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`
+  });
+  const tmp = `${lockPath}.${process.pid}.${Date.now().toString(36)}.${Math.random().toString(36).slice(2, 8)}.tmp`;
+  try {
+    writeFileSync3(tmp, token, "utf8");
+    try {
+      linkSync2(tmp, lockPath);
+      return token;
+    } catch (err) {
+      const code = err.code;
+      if (code === "EEXIST") return null;
+      try {
+        writeFileSync3(lockPath, token, { flag: "wx" });
+      } catch (fallbackErr) {
+        if (fallbackErr.code === "EEXIST") return null;
+        removePartialLock(lockPath, token);
+        throw fallbackErr;
+      }
+      try {
+        if (readFileSync5(lockPath, "utf8") !== token) return null;
+      } catch {
+        return null;
+      }
+      return token;
+    }
+  } finally {
+    removeQuietly(tmp);
+  }
+}
+function processAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    const code = err.code;
+    return code !== "ESRCH" && code !== "EINVAL" && code !== "ERANGE" && code !== "ERR_INVALID_ARG_TYPE" && code !== "ERR_OUT_OF_RANGE";
+  }
+}
+function contentIsStale(content, ageMs) {
+  const pid = lockPid(content);
+  if (Number.isInteger(pid) && pid > 0) {
+    return pid === process.pid || !processAlive(pid);
+  }
+  return ageMs > LOCK_STALE_MS2;
+}
+function lockState(lockPath) {
+  let content;
+  let mtimeMs;
+  try {
+    content = readFileSync5(lockPath, "utf8");
+    mtimeMs = statSync3(lockPath).mtimeMs;
+  } catch (err) {
+    const code = err.code;
+    if (code === "ENOENT") return { state: "missing" };
+    if (code === "EPERM" || code === "EBUSY" || code === "EACCES") return { state: "live" };
+    throw new Error(
+      `quarantine lock ${lockPath} exists but cannot be read as a lock file (${code ?? "error"}) \u2014 check that the quarantine directory is writable and that the lock path is not a directory`
+    );
+  }
+  return contentIsStale(content, Date.now() - mtimeMs) ? { state: "stale", content } : { state: "live" };
+}
+function tryTakeBreaker(breakPath) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const token = tryCreateLock(breakPath);
+    if (token !== null) return token;
+    try {
+      const content = readFileSync5(breakPath, "utf8");
+      const age = Date.now() - statSync3(breakPath).mtimeMs;
+      if (contentIsStale(content, age)) {
+        if (!removeQuietly(breakPath)) return null;
+        continue;
+      }
+    } catch {
+    }
+    return null;
+  }
+  return null;
+}
+function breakStaleLock2(lockPath, observed) {
+  const breakPath = `${lockPath}.break`;
+  const breakerToken = tryTakeBreaker(breakPath);
+  if (breakerToken === null) return false;
+  try {
+    let content;
+    let mtimeMs;
+    try {
+      content = readFileSync5(lockPath, "utf8");
+      mtimeMs = statSync3(lockPath).mtimeMs;
+    } catch {
+      return false;
+    }
+    if (content !== observed || !contentIsStale(content, Date.now() - mtimeMs)) return false;
+    return removeQuietly(lockPath);
+  } finally {
+    try {
+      if (readFileSync5(breakPath, "utf8") === breakerToken) removeQuietly(breakPath);
+    } catch {
+    }
+  }
+}
+function withFileLock(target, fn) {
+  const lockPath = `${target}.lock`;
+  const deadline = Date.now() + LOCK_TIMEOUT_MS;
+  let token;
+  for (; ; ) {
+    const acquired = tryCreateLock(lockPath);
+    if (acquired !== null) {
+      token = acquired;
+      break;
+    }
+    if (Date.now() > deadline) {
+      throw new Error(
+        `quarantine file is locked by another flakefinder process (${lockPath}) \u2014 delete the lock if no other flakefinder is running`
+      );
+    }
+    const state = lockState(lockPath);
+    if (state.state === "missing") continue;
+    if (state.state === "stale") {
+      if (!breakStaleLock2(lockPath, state.content)) {
+        sleepSync2(5 + Math.floor(Math.random() * 15));
+      }
+      continue;
+    }
+    sleepSync2(10 + Math.floor(Math.random() * 20));
+  }
+  try {
+    return fn();
+  } finally {
+    try {
+      const current = readFileSync5(lockPath, "utf8");
+      const ours = current === token;
+      if (ours) {
+        rmSync2(lockPath, { force: true });
+      }
+    } catch {
+    }
+  }
+}
+var QuarantineManager = class {
+  filePath;
+  file;
+  pending = [];
+  constructor(filePath) {
+    this.filePath = filePath;
+    this.file = this.load();
+  }
+  load() {
+    if (!existsSync4(this.filePath)) return { ...EMPTY, entries: [] };
+    try {
+      const parsed = JSON.parse(readFileSync5(this.filePath, "utf8"));
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+        throw new Error("expected a JSON object");
+      }
+      const obj = parsed;
+      if (!Array.isArray(obj.entries)) throw new Error('missing "entries" array');
+      obj.entries.forEach((e, i) => {
+        if (typeof e !== "object" || e === null || Array.isArray(e)) {
+          throw new Error(`entry #${i + 1} is not an object`);
+        }
+        for (const field of ["testId", "suite", "name"]) {
+          const value = e[field];
+          if (typeof value !== "string" || value === "") {
+            throw new Error(`entry #${i + 1} has no string "${field}"`);
+          }
+        }
+      });
+      return { ...obj, version: 1, entries: obj.entries };
+    } catch (err) {
+      throw new Error(`invalid quarantine file ${this.filePath}: ${err.message}`);
+    }
+  }
+  apply(op) {
+    this.pending.push(op);
+    this.file.entries = applyOp(this.file.entries, op);
+  }
+  list() {
+    return [...this.file.entries];
+  }
+  /** Add or replace an entry (same testId); a re-add keeps the original quarantinedAt. */
+  add(entry) {
+    this.apply({ kind: "add", entry });
+  }
+  remove(testId) {
+    const existed = this.file.entries.some((e) => e.testId === testId);
+    if (existed) this.apply({ kind: "remove", testId });
+    return existed;
+  }
+  /**
+   * Drop entries that no longer deserve quarantine. Deliberately
+   * conservative: quarantined tests are excluded from runs, so "not seen
+   * lately" is NOT evidence of health (that would silently un-quarantine
+   * everything). An entry leaves quarantine only on positive evidence —
+   * the test ran (quarantine disabled or full-suite run) since it was
+   * quarantined and passed stably — or when the entry is older than 90 days and the test is gone from
+   * history. Returns the removed entries.
+   */
+  prune(verdicts, runs = [], maxAgeDays = 90) {
+    if (verdicts.length === 0) return [];
+    const byId = new Map(verdicts.map((v) => [v.testId, v]));
+    const latestPass = /* @__PURE__ */ new Map();
+    for (const run of runs) {
+      const time = Date.parse(run.timestamp);
+      for (const test of run.results) {
+        if (test.status === "pass" && time > (latestPass.get(test.testId) ?? -Infinity)) {
+          latestPass.set(test.testId, time);
+        }
+      }
+    }
+    const removed = [];
+    for (const entry of this.file.entries) {
+      const v = byId.get(entry.testId);
+      const quarantinedMs = Date.parse(entry.quarantinedAt);
+      const passedAt = v?.lastStatus === "pass" ? Date.parse(v.lastSeen) : latestPass.get(entry.testId);
+      const healthy = v?.classification === "passing" && v.runsObserved >= 10 && passedAt !== void 0 && passedAt >= quarantinedMs;
+      const agedOut = v?.classification === "gone" && !Number.isNaN(quarantinedMs) && Date.now() - quarantinedMs > maxAgeDays * 864e5;
+      if (healthy || agedOut) removed.push(entry);
+    }
+    for (const { testId, quarantinedAt } of removed)
+      this.apply({ kind: "prune", testId, quarantinedAt });
+    return removed;
+  }
+  /**
+   * Persist this manager's changes. Under the lockfile: re-read the file
+   * (another process may have saved since our constructor ran), replay our
+   * pending operations onto it, then write atomically — a temp file in the
+   * same directory renamed over the target, so neither a crash nor a
+   * concurrent reader ever sees a torn file.
+   */
+  save() {
+    withFileLock(this.filePath, () => {
+      const fresh = this.load();
+      for (const op of this.pending) fresh.entries = applyOp(fresh.entries, op);
+      const tmp = `${this.filePath}.${process.pid}.${Date.now().toString(36)}.tmp`;
+      try {
+        writeFileSync3(tmp, `${JSON.stringify(fresh, null, 2)}
+`, "utf8");
+        renameOverSync(tmp, this.filePath);
+      } catch (err) {
+        rmSync2(tmp, { force: true });
+        throw err;
+      }
+      this.file = fresh;
+      this.pending = [];
+    });
+  }
+};
+var ROOT_MARKERS = ["pytest.ini", "pyproject.toml", "tox.ini", "setup.cfg", "setup.py", ".git"];
+function existsUpward(cwd, rel) {
+  let dir = path7.resolve(cwd);
+  for (; ; ) {
+    if (existsSync4(path7.join(dir, rel))) return true;
+    const parent = path7.dirname(dir);
+    if (parent === dir || ROOT_MARKERS.some((m) => existsSync4(path7.join(dir, m)))) return false;
+    dir = parent;
+  }
+}
+function pytestNodeId(suite, name, cwd) {
+  if (/[\\/]|::|\.py$/.test(suite)) return `${suite.replace(/\\/g, "/")}::${name}`;
+  const parts = suite.split(".").filter((p) => p !== "");
+  if (parts.length === 0) return name;
+  let moduleEnd = 0;
+  if (cwd !== void 0) {
+    for (let i = parts.length; i >= 1; i--) {
+      if (existsUpward(cwd, `${parts.slice(0, i).join("/")}.py`)) {
+        moduleEnd = i;
+        break;
+      }
+    }
+  }
+  if (moduleEnd === 0) {
+    moduleEnd = 1;
+    for (let i = parts.length - 1; i >= 1; i--) {
+      if (!/^[A-Z]/.test(parts[i])) {
+        moduleEnd = i + 1;
+        break;
+      }
+    }
+  }
+  const file = `${parts.slice(0, moduleEnd).join("/")}.py`;
+  return [file, ...parts.slice(moduleEnd), name].join("::");
+}
+function exclusionArgs(runner, entries, cwd) {
+  if (entries.length === 0) return [];
+  switch (runner) {
+    case "pytest": {
+      const args = [];
+      for (const e of entries) args.push("--deselect", pytestNodeId(e.suite, e.name, cwd));
+      return args;
+    }
+    case "jest":
+    case "mocha": {
+      const flag = runner === "jest" ? "-t" : "--grep";
+      return [flag, `^(?!(?:.* )?(?:${titleAlternation(entries.map((e) => e.name))})\\s*$)`];
+    }
+    // go / generic: no per-test exclusion — callers must warn
+    default:
+      return [];
+  }
+}
+var PYTEST_EXACT_PLUGIN_MODULE = "flakefinder_exact_deselect";
+var PYTEST_EXACT_ENV = "FLAKEFINDER_EXACT_DESELECT";
+var PYTEST_EXACT_PLUGIN_SOURCE = `# Generated by flakefinder: exact quarantine deselection (temporary file).
+import json
+import os
+
+import pytest
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_collection_modifyitems(config, items):
+    try:
+        ours = json.loads(os.environ.get("${PYTEST_EXACT_ENV}", "[]"))
+    except ValueError:
+        return
+    if not isinstance(ours, list) or not ours:
+        return
+    remaining = list(config.getoption("deselect") or [])
+    for node_id in ours:
+        if node_id in remaining:
+            remaining.remove(node_id)
+    config.option.deselect = remaining
+    exact = set(ours)
+    keep, drop = [], []
+    for item in items:
+        nid = item.nodeid
+        base = nid.split("[", 1)[0]
+        (drop if nid in exact or base in exact else keep).append(item)
+    if drop:
+        config.hook.pytest_deselected(items=drop)
+        items[:] = keep
+`;
+function pytestExactDeselectEnv(nodeIds, pluginDir, env = process.env) {
+  const plugins = (env.PYTEST_PLUGINS ?? "").split(",").map((p) => p.trim()).filter((p) => p !== "" && p !== PYTEST_EXACT_PLUGIN_MODULE);
+  const pythonPath = env.PYTHONPATH ? `${pluginDir}${path7.delimiter}${env.PYTHONPATH}` : pluginDir;
+  return {
+    ...env,
+    PYTEST_PLUGINS: [...plugins, PYTEST_EXACT_PLUGIN_MODULE].join(","),
+    PYTHONPATH: pythonPath,
+    [PYTEST_EXACT_ENV]: JSON.stringify(nodeIds)
+  };
+}
+function deselectedNodeIds(args) {
+  const ids = [];
+  for (let i = 0; i < args.length - 1; i++) if (args[i] === "--deselect") ids.push(args[i + 1]);
+  return ids;
+}
+
+// src/doctor.ts
+var DAY_MS = 864e5;
+function runDoctor(cwd, opts = {}) {
+  const lines = [];
+  let ok = true;
+  let config;
+  const explicit = opts.configPath ? path8.resolve(cwd, opts.configPath) : null;
+  try {
+    let configPath;
+    if (explicit) {
+      config = resolveConfig(readConfigFile(explicit));
+      configPath = explicit;
+    } else {
+      const found = loadConfig(cwd);
+      config = resolveConfig(found.config);
+      configPath = found.path;
+    }
+    lines.push({
+      status: configPath ? "ok" : "info",
+      message: configPath ? `config: ${configPath}${explicit ? " (--config)" : ""}` : `config: none found (defaults in effect) \u2014 create one with flakefinder init`
+    });
+  } catch (err) {
+    ok = false;
+    lines.push({
+      status: "fail",
+      message: `config: invalid \u2014 ${err.message}`,
+      hint: `fix ${explicit ?? "flakefinder.config.json"} (every problem is listed above)`
+    });
+    return { lines, ok };
+  }
+  const detected = detectRunner(cwd);
+  const runner = config.runner === "auto" ? detected : config.runner;
+  lines.push({
+    status: "info",
+    message: `runner: detected "${detected}"${config.runner !== "auto" ? ` (config pins "${config.runner}")` : ""}`
+  });
+  const reportFiles = matchGlobs(cwd, config.reports);
+  if (reportFiles.length === 0) {
+    lines.push({
+      status: "warn",
+      message: `reports: no files match ${config.reports.length > 0 ? config.reports.join(", ") : "(no globs configured)"}`,
+      hint: 'make the test runner emit machine-readable reports, then set "reports" globs \u2014 run: flakefinder init'
+    });
+  } else {
+    lines.push({
+      status: "ok",
+      message: `reports: ${reportFiles.length} file(s) match (${reportFiles.slice(0, 3).map((f) => path8.basename(f)).join(", ")}${reportFiles.length > 3 ? ", \u2026" : ""})`
+    });
+  }
+  const store = new HistoryStore(path8.resolve(cwd, config.storeDir));
+  if (existsSync5(store.path)) {
+    try {
+      const runs = store.runs();
+      if (store.unreadable !== null) {
+        ok = false;
+        lines.push({
+          status: "fail",
+          message: `history: unreadable \u2014 ${store.unreadable}`,
+          hint: `check that ${store.path} is a readable regular file (delete or rename it if it is a directory)`
+        });
+      } else {
+        const runCount = new Set(runs.map((run) => run.runId)).size;
+        const sizeKb = Math.round(statSync4(store.path).size / 1024);
+        lines.push({
+          status: "ok",
+          message: `history: ${runCount} run(s), ${sizeKb} KB${store.formatVersion ? `, format v${store.formatVersion}` : " (legacy, no header)"}`
+        });
+        if (store.warnings.length > 0) {
+          lines.push({
+            status: "warn",
+            message: `history: ${store.warnings.length}+ skipped/corrupt line(s)`,
+            hint: "history is tolerant, but repeated corruption suggests parallel writers \u2014 give each CI shard its own storeDir"
+          });
+        }
+        if (runs.length > 0) {
+          const last = runs[runs.length - 1].timestamp;
+          const ageDays = (Date.now() - Date.parse(last)) / DAY_MS;
+          if (Number.isFinite(ageDays) && ageDays > 7) {
+            lines.push({
+              status: "warn",
+              message: `history: last run ${Math.round(ageDays)} days ago`,
+              hint: "flakefinder only knows what it ingests \u2014 is CI actually calling it?"
+            });
+          }
+        }
+      }
+    } catch (err) {
+      ok = false;
+      lines.push({
+        status: "fail",
+        message: `history: unreadable \u2014 ${err.message}`,
+        hint: `check that ${store.path} is a readable regular file`
+      });
+    }
+  } else {
+    lines.push({
+      status: "warn",
+      message: `history: empty (${config.storeDir}/history.jsonl does not exist yet)`,
+      hint: "run: flakefinder run -- <test command>  (or flakefinder ingest <report files>)"
+    });
+  }
+  try {
+    const r = spawnSync("git", ["rev-parse", "HEAD"], { cwd, encoding: "utf8", timeout: 5e3 });
+    if (r.status === 0) {
+      lines.push({
+        status: "ok",
+        message: "git: commit SHAs available (same-commit flip detection works)"
+      });
+    } else {
+      lines.push({
+        status: "warn",
+        message: "git: no commit SHA (not a repo or git missing)",
+        hint: "same-commit flip detection is disabled \u2014 flip-flop stats fall back to per-run buckets"
+      });
+    }
+  } catch {
+    lines.push({ status: "warn", message: "git: could not check" });
+  }
+  const qPath = path8.resolve(cwd, config.quarantineFile);
+  if (existsSync5(qPath)) {
+    let entries;
+    try {
+      entries = new QuarantineManager(qPath).list();
+    } catch (err) {
+      ok = false;
+      lines.push({
+        status: "fail",
+        message: `quarantine: unreadable \u2014 ${err.message}`,
+        hint: `fix or delete ${qPath} \u2014 until then \`run\` only warns and excludes nothing, and \`quarantine add/remove\` refuse to touch it`
+      });
+      return { lines, ok };
+    }
+    const unsupported = runner === "go" || runner === "generic";
+    lines.push({
+      status: unsupported ? "warn" : "ok",
+      message: `quarantine: ${entries.length} entr${entries.length === 1 ? "y" : "ies"}${unsupported ? ` \u2014 runner "${runner}" cannot auto-exclude them` : ""}`
+    });
+  } else {
+    lines.push({
+      status: "info",
+      message: `quarantine: none (${qPath} absent)`
+    });
+  }
+  return { lines, ok };
+}
+
+// src/engine/runs.ts
+function groupRuns(records) {
+  const groups = /* @__PURE__ */ new Map();
+  for (const record of records) {
+    const parsed = Date.parse(record.timestamp);
+    const time = Number.isFinite(parsed) ? parsed : Number.NEGATIVE_INFINITY;
+    const group = groups.get(record.runId);
+    if (group) {
+      if (time < group.time) {
+        group.time = time;
+        group.start = record;
+      }
+      group.records.push(record);
+    } else {
+      groups.set(record.runId, { start: record, time, records: [record] });
+    }
+  }
+  const ordered = [...groups.values()].sort((a, b) => a.time - b.time);
+  for (const group of ordered) group.records.sort((a, b) => a.attempt - b.attempt);
+  return ordered;
+}
+function summarizeRuns(records, limit) {
+  const groups = groupRuns(records).filter(
+    (group) => group.records.some((record) => record.results.length > 0)
+  );
+  return groups.slice(Math.max(0, groups.length - limit)).map((group) => {
+    const outcomes = /* @__PURE__ */ new Map();
+    for (const record of reconcileReportResults(group.records)) {
+      for (const result of record.results) {
+        if (result.status !== "skip") outcomes.set(result.testId, result.status);
+      }
+    }
+    let passCount = 0;
+    let failCount = 0;
+    for (const status of outcomes.values()) {
+      if (status === "pass") passCount++;
+      else failCount++;
+    }
+    return {
+      runId: group.start.runId,
+      timestamp: group.start.timestamp,
+      commitSha: group.start.commitSha,
+      passCount,
+      failCount
+    };
+  });
+}
+
+// src/engine/stats.ts
+function median(values) {
+  if (values.length === 0) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid];
+}
+function p95(values) {
+  return percentile(values, 95);
+}
+function percentile(values, p) {
+  if (values.length === 0) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil(p / 100 * sorted.length) - 1));
+  return sorted[idx];
+}
+function durationStats(obs) {
+  const vals = obs.map((o) => o.durationMs).filter((v) => typeof v === "number");
+  return { medianMs: median(vals), p95Ms: p95(vals) };
+}
+
+// src/engine/classify.ts
+var GONE_AFTER_RUNS = 30;
+var RECENT_WINDOW = 5;
+var FAIL_FAMILY = /* @__PURE__ */ new Set(["fail", "error"]);
+function isFail(status) {
+  return FAIL_FAMILY.has(status);
+}
+var STATUSES = /* @__PURE__ */ new Set(["pass", "fail", "skip", "error"]);
+function executionStatuses(r) {
+  if (!Array.isArray(r.attempts)) return [r.status];
+  const statuses = r.attempts.filter((s) => STATUSES.has(s));
+  if (r.reportedOutcome && statuses.length > 0) return statuses;
+  if (statuses[statuses.length - 1] !== r.status) statuses.push(r.status);
+  return statuses.length < 2 ? [r.status] : statuses;
+}
+function collectHistories(sortedRuns, warn) {
+  const byId = /* @__PURE__ */ new Map();
+  for (const run of reconcileReportResults(sortedRuns, warn)) {
+    for (const r of run.results) {
+      let h = byId.get(r.testId);
+      if (!h) {
+        h = { testId: r.testId, suite: r.suite, name: r.name, observations: [] };
+        if (r.file !== void 0) h.file = r.file;
+        if (r.reportScope !== void 0) h.reportScope = r.reportScope;
+        byId.set(r.testId, h);
+      }
+      h.suite = r.suite;
+      h.name = r.name;
+      const statuses = executionStatuses(r);
+      const aggregateStatus = r.reportedOutcome ? r.status : void 0;
+      const reportedFlaky = r.reportedOutcome === "flaky" && statuses.includes("pass") && statuses.some(isFail);
+      const durationIndex = aggregateStatus === void 0 ? statuses.length - 1 : statuses.lastIndexOf(aggregateStatus);
+      statuses.forEach((status, sub) => {
+        h.observations.push({
+          runId: run.runId,
+          timestamp: run.timestamp,
+          status,
+          attempt: run.attempt,
+          sub,
+          final: sub === statuses.length - 1,
+          ...aggregateStatus === void 0 ? {} : { aggregateStatus, reportedFlaky },
+          commitSha: run.commitSha,
+          message: r.message,
+          durationMs: sub === durationIndex ? r.durationMs ?? void 0 : void 0
+        });
+      });
+    }
+  }
+  return [...byId.values()];
+}
+function collapsePerAttempt(observations) {
+  const perAttempt = /* @__PURE__ */ new Map();
+  let row = [];
+  for (const o of observations) {
+    if (o.sub === 0) row = [];
+    if (o.status !== "skip") row.push(o);
+    if (o.final && row.length > 0) {
+      perAttempt.set(`${o.runId}\0${o.attempt}`, row);
+    }
+  }
+  return [...perAttempt.values()].flat();
+}
+function collapsePerRun(collapsed) {
+  const perRun = /* @__PURE__ */ new Map();
+  for (const o of collapsed) {
+    perRun.set(o.runId, o.aggregateStatus === void 0 ? o : { ...o, status: o.aggregateStatus });
+  }
+  return [...perRun.values()];
+}
+function countSameShaFlips(collapsed) {
+  const perSha = /* @__PURE__ */ new Map();
+  for (const o of collapsed) {
+    if (!o.commitSha) continue;
+    const entry = perSha.get(o.commitSha) ?? { hasPass: false, hasFail: false };
+    if (isFail(o.status)) entry.hasFail = true;
+    else entry.hasPass = true;
+    perSha.set(o.commitSha, entry);
+  }
+  let flips = 0;
+  for (const e of perSha.values()) {
+    if (e.hasPass && e.hasFail) flips++;
+  }
+  return flips;
+}
+function countRetryRescues(collapsed) {
+  let rescues = 0;
+  for (let i = 1; i < collapsed.length; i++) {
+    const prev = collapsed[i - 1];
+    const cur = collapsed[i];
+    const consecutive = cur.attempt === prev.attempt && cur.sub === prev.sub + 1 || prev.final && cur.attempt === prev.attempt + 1 && cur.sub === 0;
+    if (prev.runId === cur.runId && consecutive && isFail(prev.status) && !isFail(cur.status)) {
+      rescues++;
+    }
+  }
+  return rescues;
+}
+function directionChanges(collapsed) {
+  const visits = [];
+  for (const o of collapsed) {
+    const state = o.commitSha !== void 0 ? `sha:${o.commitSha}` : `run:${o.runId}`;
+    const fail = isFail(o.status);
+    const last = visits[visits.length - 1];
+    if (!last || last.state !== state) visits.push({ state, fail, since: o.timestamp });
+    else if (last.fail !== fail) {
+      last.fail = fail;
+      last.since = o.timestamp;
+    }
+  }
+  let changes = 0;
+  let lastChangeAt;
+  for (let i = 1; i < visits.length; i++) {
+    if (visits[i].fail !== visits[i - 1].fail) {
+      changes++;
+      lastChangeAt = visits[i].since;
+    }
+  }
+  return { changes, lastChangeAt };
+}
+function trailingConsecutiveFails(perRun) {
+  let n = 0;
+  for (let i = perRun.length - 1; i >= 0; i--) {
+    if (isFail(perRun[i].status)) n++;
+    else break;
+  }
+  return n;
+}
+function recencyMultiplier(lastChangeAt) {
+  if (lastChangeAt === void 0) return 0.3;
+  const ts = Date.parse(lastChangeAt);
+  if (Number.isNaN(ts)) return 1;
+  const ageDays = (Date.now() - ts) / 864e5;
+  if (ageDays <= 14) return 1;
+  if (ageDays <= 30) return 0.6;
+  return 0.3;
+}
+function flakeScore(opts) {
+  let score = opts.confirmed ? 50 : 0;
+  score += Math.min(40, opts.retryRescues * 40);
+  score += Math.min(24, opts.directionChanges * 8 * recencyMultiplier(opts.lastChangeAt));
+  if (opts.runsObserved >= 10) score += 10;
+  return Math.min(100, Math.round(score));
+}
+function classify(opts) {
+  const { perRun, cfg } = opts;
+  if (!opts.seenRecently) return "gone";
+  if (perRun.length === 0) return "skipped";
+  if (opts.confirmed) return "flaky-confirmed";
+  if (opts.retryRescues > 0) return "flaky-retry";
+  if (opts.directionChanges >= 2 && perRun.length >= cfg.minRuns && opts.bothFamilies)
+    return "flaky-suspected";
+  const lastWindow = perRun.slice(-RECENT_WINDOW);
+  if (lastWindow.every((o) => isFail(o.status)) && perRun.length >= cfg.minRuns) return "failing";
+  const last = perRun[perRun.length - 1];
+  if (isFail(last.status)) return "new-failure";
+  return "passing";
+}
+function confidenceFor(classification, perRun, executions, cfg) {
+  switch (classification) {
+    case "flaky-confirmed":
+    case "flaky-retry":
+      return 100;
+    case "flaky-suspected":
+      return Math.min(70, Math.round(35 * perRun.length / Math.max(1, cfg.minRuns)));
+    case "failing":
+      return Math.min(95, 25 + 5 * trailingConsecutiveFails(perRun));
+    case "new-failure":
+      return Math.min(50, 10 + 5 * executions.filter((o) => isFail(o.status)).length);
+    default:
+      return 100;
+  }
+}
+var SLOW_RELATIVE_FLOOR_MS = 100;
+function classifyAll(runs, cfg, warn) {
+  if (runs.length === 0) return [];
+  const sorted = groupRuns(runs).flatMap((group) => group.records);
+  const runOrder = [];
+  for (const r of sorted) if (runOrder[runOrder.length - 1] !== r.runId) runOrder.push(r.runId);
+  const recentRunIds = new Set(runOrder.slice(-GONE_AFTER_RUNS));
+  const histories = collectHistories(sorted, warn);
+  const verdicts = histories.map((h) => {
+    const collapsed = collapsePerAttempt(h.observations);
+    const perRun = collapsePerRun(collapsed);
+    const lastObs = h.observations[h.observations.length - 1];
+    const sameShaFlips = countSameShaFlips(collapsed);
+    const retryRescues = countRetryRescues(collapsed);
+    const confirmed = sameShaFlips > 0 || retryRescues === 0 && collapsed.some((o) => o.reportedFlaky);
+    const dc = directionChanges(collapsed);
+    const seenRecently = h.observations.some((o) => recentRunIds.has(o.runId));
+    const bothFamilies = collapsed.some((o) => isFail(o.status)) && collapsed.some((o) => !isFail(o.status));
+    const classification = classify({
+      seenRecently,
+      perRun,
+      bothFamilies,
+      confirmed,
+      retryRescues,
+      directionChanges: dc.changes,
+      cfg
+    });
+    const lastFail = [...collapsed].reverse().find((o) => isFail(o.status));
+    const score = bothFamilies ? flakeScore({
+      confirmed,
+      retryRescues,
+      directionChanges: dc.changes,
+      runsObserved: perRun.length,
+      lastChangeAt: dc.lastChangeAt
+    }) : 0;
+    const { medianMs, p95Ms } = durationStats(collapsed);
+    const passes = collapsed.filter((o) => !isFail(o.status)).length;
+    const tags = [];
+    if (!seenRecently) tags.push("long-unseen");
+    const firstHalf = perRun.slice(0, Math.floor(perRun.length / 2));
+    const lastWindow = perRun.slice(-RECENT_WINDOW);
+    if (firstHalf.some((o) => isFail(o.status)) && lastWindow.length > 0 && lastWindow.every((o) => !isFail(o.status))) {
+      tags.push("recently-fixed");
+    }
+    return {
+      testId: h.testId,
+      suite: h.suite,
+      name: h.name,
+      ...h.file === void 0 ? {} : { file: h.file },
+      ...h.reportScope === void 0 ? {} : { reportScope: h.reportScope },
+      classification,
+      tags,
+      flakeScore: score,
+      confidence: confidenceFor(classification, perRun, collapsed, cfg),
+      // over executions (retry attempts included), so a rescued run reads 50%
+      passRate: collapsed.length === 0 ? 0 : passes / collapsed.length,
+      runsObserved: perRun.length,
+      lastStatus: lastObs.aggregateStatus ?? lastObs.status,
+      lastSeen: lastObs.timestamp,
+      lastMessage: lastFail?.message,
+      medianDurationMs: medianMs,
+      p95DurationMs: p95Ms,
+      sameShaFlips,
+      retryRescues,
+      directionChanges: dc.changes
+    };
+  });
+  const perSuite = /* @__PURE__ */ new Map();
+  for (const v of verdicts) {
+    if (v.medianDurationMs != null) {
+      const list = perSuite.get(v.suite) ?? [];
+      list.push(v.medianDurationMs);
+      perSuite.set(v.suite, list);
+    }
+  }
+  const suiteMedians = /* @__PURE__ */ new Map();
+  for (const [suite, values] of perSuite) {
+    const m = median(values);
+    if (m != null) suiteMedians.set(suite, m);
+  }
+  for (const v of verdicts) {
+    const suiteMedianMs = suiteMedians.get(v.suite);
+    const slowAbsolute = v.medianDurationMs != null && cfg.slowThresholdMs != null && v.medianDurationMs > cfg.slowThresholdMs;
+    const slowRelative = v.p95DurationMs != null && suiteMedianMs != null && v.p95DurationMs >= SLOW_RELATIVE_FLOOR_MS && v.p95DurationMs > cfg.slowMultiplier * suiteMedianMs;
+    if (slowAbsolute || slowRelative) v.tags.push("slow");
+  }
+  return verdicts;
 }
 
 // src/util/redact.ts
@@ -5713,48 +5821,6 @@ import {
 import { tmpdir } from "os";
 import path10 from "path";
 
-// src/util/read-text.ts
-import { readFileSync as readFileSync5 } from "fs";
-import { gunzipSync } from "zlib";
-function decodeText(buf) {
-  if (buf.length >= 2 && buf[0] === 31 && buf[1] === 139) {
-    try {
-      return decodeText(gunzipSync(buf, { maxOutputLength: 512 * 1024 * 1024 }));
-    } catch {
-    }
-  }
-  if (buf.length >= 3 && buf[0] === 239 && buf[1] === 187 && buf[2] === 191) {
-    return buf.subarray(3).toString("utf8");
-  }
-  if (buf.length >= 2 && buf[0] === 255 && buf[1] === 254) {
-    return buf.subarray(2).toString("utf16le");
-  }
-  if (buf.length >= 2 && buf[0] === 254 && buf[1] === 255) {
-    return swap16(buf.subarray(2)).toString("utf16le");
-  }
-  const probe = Math.min(buf.length, 512) & ~1;
-  if (probe >= 4) {
-    let evenNul = 0;
-    let oddNul = 0;
-    for (let i = 0; i < probe; i += 2) {
-      if (buf[i] === 0) evenNul++;
-      if (buf[i + 1] === 0) oddNul++;
-    }
-    const pairs = probe / 2;
-    if (oddNul > pairs * 0.4 && evenNul === 0) return buf.toString("utf16le");
-    if (evenNul > pairs * 0.4 && oddNul === 0) return swap16(buf).toString("utf16le");
-  }
-  return buf.toString("utf8");
-}
-function swap16(buf) {
-  const out = Buffer.from(buf.subarray(0, buf.length & ~1));
-  out.swap16();
-  return out;
-}
-function readTextFile(file) {
-  return decodeText(readFileSync5(file));
-}
-
 // src/runner/git-state.ts
 import { spawnSync as spawnSync2 } from "child_process";
 import { createHash as createHash5 } from "crypto";
@@ -6261,35 +6327,29 @@ Runner.prototype.grep = function (pattern, invert) {
       }
       exitCodes.push(code);
       const after = snapshotReports(cwd, cfg, snapshot);
+      const changedFiles = [];
       for (const [file, stamp] of after) {
         const prev = snapshot.get(file);
         if (prev !== void 0 && prev.mtimeMs === stamp.mtimeMs && prev.size === stamp.size && prev.sha === stamp.sha) {
           continue;
         }
-        let content;
-        try {
-          content = readTextFile(file);
-        } catch (err) {
-          console.warn(`flakefinder: cannot read report ${file}: ${err.message}`);
-          continue;
+        changedFiles.push(file);
+      }
+      const batch = ingestReports(changedFiles, {
+        cwd,
+        reportScopes: cfg.reportScopes,
+        runId,
+        attempt,
+        source: "live",
+        commitSha
+      });
+      for (const diagnostic of batch.diagnostics) {
+        if (diagnostic.kind !== "empty") {
+          console.warn(`flakefinder: ${reportDiagnosticMessage(diagnostic, true)}`);
         }
-        const parser = detectParser(content);
-        if (!parser) {
-          console.warn(`flakefinder: ${unrecognizedReason(content)} \u2014 skipped ${file}`);
-          continue;
-        }
-        const { results, warnings } = parseReport(parser, content, file, cwd, cfg.reportScopes);
-        for (const w of warnings) console.warn(`flakefinder: ${parser.name}: ${w}`);
-        attempts.push({
-          runId,
-          timestamp: (/* @__PURE__ */ new Date()).toISOString(),
-          source: "live",
-          parsedFrom: parser.name,
-          ...parser.name === "junit" ? { reportFile: testFileScope(file, cwd) } : {},
-          attempt,
-          commitSha,
-          results
-        });
+      }
+      for (const { file, record } of batch.reports) {
+        attempts.push(record);
         usedReportFiles.add(file);
       }
       snapshot = after;
@@ -6884,7 +6944,6 @@ async function main(argv) {
       exitCode = 2;
       return;
     }
-    validateReportScopes(targets, g.cwd, cfg.reportScopes);
     let runId = randomUUID2();
     if (opts.runId != null) {
       if (!RUN_ID_RE.test(opts.runId)) {
@@ -6897,41 +6956,21 @@ async function main(argv) {
       runId = opts.runId;
     }
     const store = storeFor(g, cfg);
-    let total = 0;
-    let used = 0;
-    let warnings = 0;
-    for (const file of targets) {
-      let content;
-      try {
-        content = readTextFile(file);
-      } catch (err) {
-        console.warn(`flakefinder: cannot read ${file}: ${err.message}`);
-        warnings++;
-        continue;
-      }
-      const parser = detectParser(content);
-      if (!parser) {
-        console.warn(`flakefinder: ${unrecognizedReason(content)} \u2014 skipped ${file}`);
-        warnings++;
-        continue;
-      }
-      const parsed = parseReport(parser, content, file, g.cwd, cfg.reportScopes);
-      warnings += parsed.warnings.length;
-      for (const w of parsed.warnings) console.warn(`flakefinder: ${w}`);
-      const record = {
-        runId,
-        timestamp: (/* @__PURE__ */ new Date()).toISOString(),
-        source: opts.source,
-        parsedFrom: parser.name,
-        ...parser.name === "junit" ? { reportFile: testFileScope(file, g.cwd) } : {},
-        attempt,
-        commitSha: gitSha(g.cwd),
-        results: parsed.results
-      };
-      store.append(record);
-      total += parsed.results.length;
-      used++;
+    const batch = ingestReports(targets, {
+      cwd: g.cwd,
+      reportScopes: cfg.reportScopes,
+      runId,
+      attempt,
+      source: opts.source,
+      commitSha: gitSha(g.cwd)
+    });
+    const diagnostics = batch.diagnostics.filter((diagnostic) => diagnostic.kind !== "empty");
+    let warnings = diagnostics.length;
+    for (const diagnostic of diagnostics) {
+      console.warn(`flakefinder: ${reportDiagnosticMessage(diagnostic)}`);
     }
+    for (const { record } of batch.reports) store.append(record);
+    const used = batch.reports.length;
     if (used === 0) {
       console.error(
         `flakefinder: none of the ${targets.length} report file(s) could be read and parsed \u2014 nothing ingested`
@@ -6949,7 +6988,7 @@ async function main(argv) {
       }
     );
     console.log(
-      `ingested ${total} test result(s) from ${used}/${targets.length} file(s) (${warnings} warning(s)) \u2192 ${store.path}`
+      `ingested ${batch.observations} test result(s) from ${used}/${targets.length} file(s) (${warnings} warning(s)) \u2192 ${store.path}`
     );
   });
   program.command("report").description("show flake verdicts from accumulated history").option("--format <fmt>", "table | json | md", "table").option("--flakes-only", "problem classes only").option("--all", "include passing/skipped/gone entries").option("--threshold <n>", "minimum score for suspected flakes", void 0).action((opts) => {
@@ -7156,40 +7195,20 @@ async function main(argv) {
     }
     const store = storeFor(g, cfg);
     const runId = randomUUID2();
-    validateReportScopes(targets, g.cwd, cfg.reportScopes);
-    const commitSha = ciCommitSha(g.cwd);
-    let ingestedFiles = 0;
-    for (const file of targets) {
-      let content;
-      try {
-        content = readTextFile(file);
-      } catch (err) {
-        console.warn(`flakefinder: cannot read ${file}: ${err.message}`);
-        continue;
-      }
-      const parser = detectParser(content);
-      if (!parser) {
-        console.warn(`flakefinder: ${unrecognizedReason(content)} \u2014 skipped ${file}`);
-        continue;
-      }
-      const parsed = parseReport(parser, content, file, g.cwd, cfg.reportScopes);
-      for (const w of parsed.warnings) console.warn(`flakefinder: ${w}`);
-      if (parsed.results.length === 0) {
-        console.warn(`flakefinder: ${parser.name}: no test results in ${file}`);
-        continue;
-      }
-      store.append({
-        runId,
-        timestamp: (/* @__PURE__ */ new Date()).toISOString(),
-        source: "action",
-        parsedFrom: parser.name,
-        ...parser.name === "junit" ? { reportFile: testFileScope(file, g.cwd) } : {},
-        attempt: 1,
-        commitSha,
-        results: parsed.results
-      });
-      ingestedFiles++;
+    const batch = ingestReports(targets, {
+      cwd: g.cwd,
+      reportScopes: cfg.reportScopes,
+      runId,
+      attempt: 1,
+      source: "action",
+      commitSha: ciCommitSha(g.cwd)
+    });
+    for (const diagnostic of batch.diagnostics) {
+      console.warn(`flakefinder: ${reportDiagnosticMessage(diagnostic)}`);
     }
+    const usable = batch.reports.filter(({ record }) => record.results.length > 0);
+    for (const { record } of usable) store.append(record);
+    const ingestedFiles = usable.length;
     if (opts.failOnNewFlakes && ingestedFiles === 0) {
       console.error("flakefinder ci: no usable report data for the new-flakes gate");
       exitCode = 2;
