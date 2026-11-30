@@ -51,6 +51,6 @@ describe('ingestReports decodes UTF-16 reports (PAR-9)', () => {
     const out = ingestReports([file], resolveConfig({}), path.join(dir, '.ff'), {});
     expect(out.ingestedFiles).toEqual([file]);
     expect(out.warnings).toEqual([]);
-    expect(out.verdicts).toHaveLength(2);
+    expect(out.store.runs()[0]?.results).toHaveLength(2);
   });
 });

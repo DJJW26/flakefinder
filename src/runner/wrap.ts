@@ -710,7 +710,7 @@ export async function runLive(
 
   const store = new HistoryStore(storeDir, opts.onStoreWarning);
   const observed = attempts.filter((record) => record.results.length > 0);
-  for (const record of observed) store.append(record);
+  store.appendBatch(observed);
   if (observed.length > 0) store.prune(cfg.maxRuns);
 
   const all = classifyAll(store.runs(), cfg, (message) => console.warn(`flakefinder: ${message}`));

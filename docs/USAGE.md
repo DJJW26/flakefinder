@@ -231,7 +231,9 @@ $ npx flakefinder ingest [files…] [--attempt <n>] [--source <live|report|actio
 
 Parses report files into the history store without running anything. With no
 file arguments it uses the configured `reports` globs. The parser is detected
-per file from content.
+per file from content. A recognized report with no test results produces a
+warning and can still exit successfully. It adds no history record and does
+not count toward retention or recency.
 
 - `--attempt <n>` — attempt number to record (default 1; an integer
   1–1000000). Useful for reconstructing a retry sequence from CI artifacts.

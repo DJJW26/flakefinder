@@ -14,6 +14,7 @@ import { hostname, tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { RunRecord } from '../types.js';
+import * as atomicRename from '../util/atomic-rename.js';
 import { breakStaleLock, HistoryStore, lastRuns, snapshotPath } from './history-store.js';
 
 vi.mock('node:fs', async (importOriginal) => {
@@ -683,6 +684,25 @@ describe('maxRuns counts runs, not records (QA CLI-15)', () => {
     expect(lastRuns(recs, 3)).toBe(recs);
     expect(lastRuns(recs, 1).map((r) => r.runId)).toEqual(['c']);
   });
+});
+
+it('preserves history when the batch replacement is interrupted and can retry it', () => {
+  const store = tmpStore();
+  const original = record('original', 'pass');
+  const batch = [record('new', 'fail'), { ...record('new', 'pass'), attempt: 2 }];
+  store.append(original);
+  const previous = readFileSync(store.path);
+  const rename = vi.spyOn(atomicRename, 'renameOverSync').mockImplementationOnce(() => {
+    throw new Error('interrupted replacement');
+  });
+  try {
+    expect(() => store.appendBatch(batch)).toThrow('interrupted replacement');
+    expect(readFileSync(store.path)).toEqual(previous);
+  } finally {
+    rename.mockRestore();
+  }
+  store.appendBatch(batch);
+  expect(store.runs()).toEqual([original, ...batch]);
 });
 
 it('retains evidence instead of empty runs when pruning', () => {

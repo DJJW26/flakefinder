@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import {
   closeSync,
+  copyFileSync,
   existsSync,
   fstatSync,
   linkSync,
@@ -318,9 +319,9 @@ export class HistoryStore {
   }
 
   /** Append one complete line even if a prior write ended before its newline. */
-  private appendLine(run: RunRecord): void {
-    const line = JSON.stringify(run);
-    const fd = openSync(this.path, 'a+');
+  private appendLines(file: string, runs: readonly RunRecord[]): boolean {
+    const lines = runs.map((run) => JSON.stringify(run)).join('\n');
+    const fd = openSync(file, 'a+');
     try {
       const size = fstatSync(fd).size;
       let prefix = '';
@@ -331,8 +332,8 @@ export class HistoryStore {
         readSync(fd, tail, 0, 1, size - 1);
         if (tail[0] !== 0x0a) prefix = '\n';
       }
-      writeFileSync(fd, `${prefix}${line}\n`, 'utf8');
-      if (size === 0) this.formatVersion = STORE_FORMAT_VERSION;
+      writeFileSync(fd, `${prefix}${lines}\n`, 'utf8');
+      return size === 0;
     } finally {
       closeSync(fd);
     }
@@ -475,21 +476,53 @@ export class HistoryStore {
    * file yet, the record simply becomes part of the next (lazy) read.
    */
   append(run: RunRecord): void {
+    this.withWriteLock(() => {
+      this.writeRecords([run], this.path);
+      if (this.loaded) this.records.push(run);
+    });
+  }
+
+  /** Commit all report records together so a failed write can be retried as a batch. */
+  appendBatch(runs: readonly RunRecord[]): void {
+    if (runs.length === 0) return;
+    this.withWriteLock(() => {
+      const staged = `${this.path}.batch-${uniqueSuffix()}`;
+      try {
+        if (existsSync(this.path)) copyFileSync(this.path, staged);
+        this.writeRecords(runs, staged);
+        renameOverSync(staged, this.path);
+        this.loaded = false;
+        this.records = [];
+        this.formatVersion = null;
+        this.unreadable = null;
+      } finally {
+        rmSync(staged, { force: true });
+      }
+    });
+  }
+
+  /** Serialize snapshot changes with history writes for this store. */
+  withWriteLock<T>(update: () => T): T {
     this.ensureStoreDir(); // the lock file lives in the store dir — it must exist first
     this.assertWritableFile();
     this.acquireLock();
     try {
-      try {
-        this.appendLine(run);
-      } catch (err) {
-        const e = err as NodeJS.ErrnoException;
-        throw new Error(
-          `cannot write history store ${this.path} (${e.code ?? 'error'}) — check it is a writable regular file`,
-        );
-      }
-      if (this.loaded) this.records.push(run);
+      return update();
     } finally {
       this.releaseLock();
+    }
+  }
+
+  private writeRecords(runs: readonly RunRecord[], file: string): void {
+    try {
+      if (this.appendLines(file, runs) && file === this.path) {
+        this.formatVersion = STORE_FORMAT_VERSION;
+      }
+    } catch (err) {
+      const e = err as NodeJS.ErrnoException;
+      throw new Error(
+        `cannot write history store ${this.path} (${e.code ?? 'error'}) — check it is a writable regular file`,
+      );
     }
   }
 

@@ -129331,6 +129331,288 @@ function summarizeRuns(records, limit) {
   });
 }
 
+// src/engine/stats.ts
+function median(values) {
+  if (values.length === 0) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid];
+}
+function p95(values) {
+  return percentile(values, 95);
+}
+function percentile(values, p) {
+  if (values.length === 0) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil(p / 100 * sorted.length) - 1));
+  return sorted[idx];
+}
+function durationStats(obs) {
+  const vals = obs.map((o) => o.durationMs).filter((v) => typeof v === "number");
+  return { medianMs: median(vals), p95Ms: p95(vals) };
+}
+
+// src/engine/classify.ts
+var GONE_AFTER_RUNS = 30;
+var RECENT_WINDOW = 5;
+var FAIL_FAMILY = /* @__PURE__ */ new Set(["fail", "error"]);
+function isFail(status) {
+  return FAIL_FAMILY.has(status);
+}
+var STATUSES = /* @__PURE__ */ new Set(["pass", "fail", "skip", "error"]);
+function executionStatuses(r) {
+  if (!Array.isArray(r.attempts)) return [r.status];
+  const statuses = r.attempts.filter((s) => STATUSES.has(s));
+  if (r.reportedOutcome && statuses.length > 0) return statuses;
+  if (statuses[statuses.length - 1] !== r.status) statuses.push(r.status);
+  return statuses.length < 2 ? [r.status] : statuses;
+}
+function collectHistories(sortedRuns, warn) {
+  const byId = /* @__PURE__ */ new Map();
+  for (const run of reconcileReportResults(sortedRuns, warn)) {
+    for (const r of run.results) {
+      let h = byId.get(r.testId);
+      if (!h) {
+        h = { testId: r.testId, suite: r.suite, name: r.name, observations: [] };
+        if (r.file !== void 0) h.file = r.file;
+        if (r.reportScope !== void 0) h.reportScope = r.reportScope;
+        byId.set(r.testId, h);
+      }
+      h.suite = r.suite;
+      h.name = r.name;
+      const statuses = executionStatuses(r);
+      const aggregateStatus = r.reportedOutcome ? r.status : void 0;
+      const reportedFlaky = r.reportedOutcome === "flaky" && statuses.includes("pass") && statuses.some(isFail);
+      const durationIndex = aggregateStatus === void 0 ? statuses.length - 1 : statuses.lastIndexOf(aggregateStatus);
+      statuses.forEach((status, sub) => {
+        h.observations.push({
+          runId: run.runId,
+          timestamp: run.timestamp,
+          status,
+          attempt: run.attempt,
+          sub,
+          final: sub === statuses.length - 1,
+          ...aggregateStatus === void 0 ? {} : { aggregateStatus, reportedFlaky },
+          commitSha: run.commitSha,
+          message: r.message,
+          durationMs: sub === durationIndex ? r.durationMs ?? void 0 : void 0
+        });
+      });
+    }
+  }
+  return [...byId.values()];
+}
+function collapsePerAttempt(observations) {
+  const perAttempt = /* @__PURE__ */ new Map();
+  let row = [];
+  for (const o of observations) {
+    if (o.sub === 0) row = [];
+    if (o.status !== "skip") row.push(o);
+    if (o.final && row.length > 0) {
+      perAttempt.set(`${o.runId}\0${o.attempt}`, row);
+    }
+  }
+  return [...perAttempt.values()].flat();
+}
+function collapsePerRun(collapsed) {
+  const perRun = /* @__PURE__ */ new Map();
+  for (const o of collapsed) {
+    perRun.set(o.runId, o.aggregateStatus === void 0 ? o : { ...o, status: o.aggregateStatus });
+  }
+  return [...perRun.values()];
+}
+function countSameShaFlips(collapsed) {
+  const perSha = /* @__PURE__ */ new Map();
+  for (const o of collapsed) {
+    if (!o.commitSha) continue;
+    const entry = perSha.get(o.commitSha) ?? { hasPass: false, hasFail: false };
+    if (isFail(o.status)) entry.hasFail = true;
+    else entry.hasPass = true;
+    perSha.set(o.commitSha, entry);
+  }
+  let flips = 0;
+  for (const e of perSha.values()) {
+    if (e.hasPass && e.hasFail) flips++;
+  }
+  return flips;
+}
+function countRetryRescues(collapsed) {
+  let rescues = 0;
+  for (let i = 1; i < collapsed.length; i++) {
+    const prev = collapsed[i - 1];
+    const cur = collapsed[i];
+    const consecutive = cur.attempt === prev.attempt && cur.sub === prev.sub + 1 || prev.final && cur.attempt === prev.attempt + 1 && cur.sub === 0;
+    if (prev.runId === cur.runId && consecutive && isFail(prev.status) && !isFail(cur.status)) {
+      rescues++;
+    }
+  }
+  return rescues;
+}
+function directionChanges(collapsed) {
+  const visits = [];
+  for (const o of collapsed) {
+    const state3 = o.commitSha !== void 0 ? `sha:${o.commitSha}` : `run:${o.runId}`;
+    const fail = isFail(o.status);
+    const last = visits[visits.length - 1];
+    if (!last || last.state !== state3) visits.push({ state: state3, fail, since: o.timestamp });
+    else if (last.fail !== fail) {
+      last.fail = fail;
+      last.since = o.timestamp;
+    }
+  }
+  let changes = 0;
+  let lastChangeAt;
+  for (let i = 1; i < visits.length; i++) {
+    if (visits[i].fail !== visits[i - 1].fail) {
+      changes++;
+      lastChangeAt = visits[i].since;
+    }
+  }
+  return { changes, lastChangeAt };
+}
+function trailingConsecutiveFails(perRun) {
+  let n = 0;
+  for (let i = perRun.length - 1; i >= 0; i--) {
+    if (isFail(perRun[i].status)) n++;
+    else break;
+  }
+  return n;
+}
+function recencyMultiplier(lastChangeAt, now) {
+  if (lastChangeAt === void 0) return 0.3;
+  const ts = Date.parse(lastChangeAt);
+  if (Number.isNaN(ts)) return 1;
+  const ageDays = (now - ts) / 864e5;
+  if (ageDays <= 14) return 1;
+  if (ageDays <= 30) return 0.6;
+  return 0.3;
+}
+function flakeScore(opts) {
+  let score = opts.confirmed ? 50 : 0;
+  score += Math.min(40, opts.retryRescues * 40);
+  score += Math.min(24, opts.directionChanges * 8 * recencyMultiplier(opts.lastChangeAt, opts.now));
+  if (opts.runsObserved >= 10) score += 10;
+  return Math.min(100, Math.round(score));
+}
+function classify(opts) {
+  const { perRun, cfg } = opts;
+  if (!opts.seenRecently) return "gone";
+  if (perRun.length === 0) return "skipped";
+  if (opts.confirmed) return "flaky-confirmed";
+  if (opts.retryRescues > 0) return "flaky-retry";
+  if (opts.directionChanges >= 2 && perRun.length >= cfg.minRuns && opts.bothFamilies)
+    return "flaky-suspected";
+  const lastWindow = perRun.slice(-RECENT_WINDOW);
+  if (lastWindow.every((o) => isFail(o.status)) && perRun.length >= cfg.minRuns) return "failing";
+  const last = perRun[perRun.length - 1];
+  if (isFail(last.status)) return "new-failure";
+  return "passing";
+}
+function confidenceFor(classification, perRun, executions, cfg) {
+  switch (classification) {
+    case "flaky-confirmed":
+    case "flaky-retry":
+      return 100;
+    case "flaky-suspected":
+      return Math.min(70, Math.round(35 * perRun.length / Math.max(1, cfg.minRuns)));
+    case "failing":
+      return Math.min(95, 25 + 5 * trailingConsecutiveFails(perRun));
+    case "new-failure":
+      return Math.min(50, 10 + 5 * executions.filter((o) => isFail(o.status)).length);
+    default:
+      return 100;
+  }
+}
+var SLOW_RELATIVE_FLOOR_MS = 100;
+function classifyAll(runs, cfg, warn, now = Date.now()) {
+  if (runs.length === 0) return [];
+  const groups = groupRuns(runs);
+  const sorted = groups.flatMap((group) => group.records);
+  const runOrder = groups.filter((group) => group.records.some((record) => record.results.length > 0)).map((group) => group.start.runId);
+  const recentRunIds = new Set(runOrder.slice(-GONE_AFTER_RUNS));
+  const histories = collectHistories(sorted, warn);
+  const verdicts = histories.map((h) => {
+    const collapsed = collapsePerAttempt(h.observations);
+    const perRun = collapsePerRun(collapsed);
+    const lastObs = h.observations[h.observations.length - 1];
+    const sameShaFlips = countSameShaFlips(collapsed);
+    const retryRescues = countRetryRescues(collapsed);
+    const confirmed = sameShaFlips > 0 || retryRescues === 0 && collapsed.some((o) => o.reportedFlaky);
+    const dc = directionChanges(collapsed);
+    const seenRecently = h.observations.some((o) => recentRunIds.has(o.runId));
+    const bothFamilies = collapsed.some((o) => isFail(o.status)) && collapsed.some((o) => !isFail(o.status));
+    const classification = classify({
+      seenRecently,
+      perRun,
+      bothFamilies,
+      confirmed,
+      retryRescues,
+      directionChanges: dc.changes,
+      cfg
+    });
+    const lastFail = [...collapsed].reverse().find((o) => isFail(o.status));
+    const score = bothFamilies ? flakeScore({
+      confirmed,
+      retryRescues,
+      directionChanges: dc.changes,
+      runsObserved: perRun.length,
+      lastChangeAt: dc.lastChangeAt,
+      now
+    }) : 0;
+    const { medianMs, p95Ms } = durationStats(collapsed);
+    const passes = collapsed.filter((o) => !isFail(o.status)).length;
+    const tags3 = [];
+    if (!seenRecently) tags3.push("long-unseen");
+    const firstHalf = perRun.slice(0, Math.floor(perRun.length / 2));
+    const lastWindow = perRun.slice(-RECENT_WINDOW);
+    if (firstHalf.some((o) => isFail(o.status)) && lastWindow.length > 0 && lastWindow.every((o) => !isFail(o.status))) {
+      tags3.push("recently-fixed");
+    }
+    return {
+      testId: h.testId,
+      suite: h.suite,
+      name: h.name,
+      ...h.file === void 0 ? {} : { file: h.file },
+      ...h.reportScope === void 0 ? {} : { reportScope: h.reportScope },
+      classification,
+      tags: tags3,
+      flakeScore: score,
+      confidence: confidenceFor(classification, perRun, collapsed, cfg),
+      // over executions (retry attempts included), so a rescued run reads 50%
+      passRate: collapsed.length === 0 ? 0 : passes / collapsed.length,
+      runsObserved: perRun.length,
+      lastStatus: lastObs.aggregateStatus ?? lastObs.status,
+      lastSeen: lastObs.timestamp,
+      lastMessage: lastFail?.message,
+      medianDurationMs: medianMs,
+      p95DurationMs: p95Ms,
+      sameShaFlips,
+      retryRescues,
+      directionChanges: dc.changes
+    };
+  });
+  const perSuite = /* @__PURE__ */ new Map();
+  for (const v of verdicts) {
+    if (v.medianDurationMs != null) {
+      const list = perSuite.get(v.suite) ?? [];
+      list.push(v.medianDurationMs);
+      perSuite.set(v.suite, list);
+    }
+  }
+  const suiteMedians = /* @__PURE__ */ new Map();
+  for (const [suite, values] of perSuite) {
+    const m = median(values);
+    if (m != null) suiteMedians.set(suite, m);
+  }
+  for (const v of verdicts) {
+    const suiteMedianMs = suiteMedians.get(v.suite);
+    const slowAbsolute = v.medianDurationMs != null && cfg.slowThresholdMs != null && v.medianDurationMs > cfg.slowThresholdMs;
+    const slowRelative = v.p95DurationMs != null && suiteMedianMs != null && v.p95DurationMs >= SLOW_RELATIVE_FLOOR_MS && v.p95DurationMs > cfg.slowMultiplier * suiteMedianMs;
+    if (slowAbsolute || slowRelative) v.tags.push("slow");
+  }
+  return verdicts;
+}
+
 // src/parsers/index.ts
 var import_node_crypto6 = require("crypto");
 var import_node_path5 = __toESM(require("path"), 1);
@@ -132889,11 +133171,10 @@ function buildPrComment(verdicts, previous, opts = {}) {
   return [...head, ...body3, ...footer].join("\n");
 }
 
-// src/store/history-store.ts
-var import_node_crypto7 = require("crypto");
-var import_node_fs8 = require("fs");
-var import_node_os5 = require("os");
-var import_node_path6 = __toESM(require("path"), 1);
+// src/store/baseline-store.ts
+var import_node_crypto8 = require("crypto");
+var import_node_fs9 = require("fs");
+var import_node_path7 = __toESM(require("path"), 1);
 
 // src/util/atomic-rename.ts
 var import_node_fs7 = require("fs");
@@ -132922,6 +133203,10 @@ function renameOverSync(from, to, opts = {}) {
 }
 
 // src/store/history-store.ts
+var import_node_crypto7 = require("crypto");
+var import_node_fs8 = require("fs");
+var import_node_os5 = require("os");
+var import_node_path6 = __toESM(require("path"), 1);
 function snapshotPath(storeDir) {
   return import_node_path6.default.join(storeDir, "verdicts-snapshot.json");
 }
@@ -133124,9 +133409,9 @@ var HistoryStore = class _HistoryStore {
     this.records.push(parsed);
   }
   /** Append one complete line even if a prior write ended before its newline. */
-  appendLine(run) {
-    const line = JSON.stringify(run);
-    const fd = (0, import_node_fs8.openSync)(this.path, "a+");
+  appendLines(file, runs) {
+    const lines = runs.map((run) => JSON.stringify(run)).join("\n");
+    const fd = (0, import_node_fs8.openSync)(file, "a+");
     try {
       const size = (0, import_node_fs8.fstatSync)(fd).size;
       let prefix3 = "";
@@ -133138,9 +133423,9 @@ var HistoryStore = class _HistoryStore {
         (0, import_node_fs8.readSync)(fd, tail, 0, 1, size - 1);
         if (tail[0] !== 10) prefix3 = "\n";
       }
-      (0, import_node_fs8.writeFileSync)(fd, `${prefix3}${line}
+      (0, import_node_fs8.writeFileSync)(fd, `${prefix3}${lines}
 `, "utf8");
-      if (size === 0) this.formatVersion = STORE_FORMAT_VERSION;
+      return size === 0;
     } finally {
       (0, import_node_fs8.closeSync)(fd);
     }
@@ -133265,21 +133550,50 @@ var HistoryStore = class _HistoryStore {
    * file yet, the record simply becomes part of the next (lazy) read.
    */
   append(run) {
+    this.withWriteLock(() => {
+      this.writeRecords([run], this.path);
+      if (this.loaded) this.records.push(run);
+    });
+  }
+  /** Commit all report records together so a failed write can be retried as a batch. */
+  appendBatch(runs) {
+    if (runs.length === 0) return;
+    this.withWriteLock(() => {
+      const staged = `${this.path}.batch-${uniqueSuffix()}`;
+      try {
+        if ((0, import_node_fs8.existsSync)(this.path)) (0, import_node_fs8.copyFileSync)(this.path, staged);
+        this.writeRecords(runs, staged);
+        renameOverSync(staged, this.path);
+        this.loaded = false;
+        this.records = [];
+        this.formatVersion = null;
+        this.unreadable = null;
+      } finally {
+        (0, import_node_fs8.rmSync)(staged, { force: true });
+      }
+    });
+  }
+  /** Serialize snapshot changes with history writes for this store. */
+  withWriteLock(update5) {
     this.ensureStoreDir();
     this.assertWritableFile();
     this.acquireLock();
     try {
-      try {
-        this.appendLine(run);
-      } catch (err) {
-        const e = err;
-        throw new Error(
-          `cannot write history store ${this.path} (${e.code ?? "error"}) \u2014 check it is a writable regular file`
-        );
-      }
-      if (this.loaded) this.records.push(run);
+      return update5();
     } finally {
       this.releaseLock();
+    }
+  }
+  writeRecords(runs, file) {
+    try {
+      if (this.appendLines(file, runs) && file === this.path) {
+        this.formatVersion = STORE_FORMAT_VERSION;
+      }
+    } catch (err) {
+      const e = err;
+      throw new Error(
+        `cannot write history store ${this.path} (${e.code ?? "error"}) \u2014 check it is a writable regular file`
+      );
     }
   }
   /**
@@ -133356,28 +133670,23 @@ var HistoryStore = class _HistoryStore {
   }
 };
 
-// src/action/baseline.ts
-var import_node_crypto8 = require("crypto");
-var import_node_fs9 = require("fs");
-var import_node_path7 = __toESM(require("path"), 1);
-var CACHE_KEY_PREFIX = "flakefinder-history-";
-function cacheLeg(job, scope) {
-  return (0, import_node_crypto8.createHash)("sha256").update(`${job}\0${scope.workingDirectory}\0${scope.historyKey}`).digest("hex").slice(0, 8);
-}
-function cacheKeys(gh, scope = { workingDirectory: ".", historyKey: "" }) {
-  const leg = cacheLeg(gh.job, scope);
-  const parts = [gh.sha, gh.runId, gh.runAttempt].filter((p) => p !== "");
-  return {
-    leg,
-    saveKey: `${CACHE_KEY_PREFIX}${leg}-${parts.join("-")}`,
-    restoreKeys: [
-      ...gh.runId && Number(gh.runAttempt) > 1 ? [`${CACHE_KEY_PREFIX}${leg}-${gh.sha}-${gh.runId}-`] : [],
-      `${CACHE_KEY_PREFIX}${leg}-`
-    ]
-  };
-}
+// src/store/baseline-store.ts
 function baselinePath(storeDir) {
   return import_node_path7.default.join(storeDir, "action-baseline.json");
+}
+function validBaselineEntry(value) {
+  if (!value || typeof value !== "object") return false;
+  const entry = value;
+  return typeof entry.runId === "string" && (entry.previous === null || usableVerdicts(entry.previous));
+}
+function writeJsonAtomically(file, value) {
+  const temporary = `${file}.tmp-${(0, import_node_crypto8.randomUUID)()}`;
+  try {
+    (0, import_node_fs9.writeFileSync)(temporary, JSON.stringify(value), { encoding: "utf8", flag: "wx" });
+    renameOverSync(temporary, file);
+  } finally {
+    (0, import_node_fs9.rmSync)(temporary, { force: true });
+  }
 }
 function readJson(file) {
   if (!(0, import_node_fs9.existsSync)(file)) return null;
@@ -133400,14 +133709,16 @@ function resolveBaseline(storeDir, runId, file = baselinePath(storeDir)) {
   const rec = recorded?.ok ? recorded.value : null;
   if (recorded && (!rec || typeof rec !== "object" || typeof rec.runId !== "string")) {
     warnings.push("recorded baseline unreadable; treating this as a first run");
-  } else if (runId !== "" && rec !== null && typeof rec === "object" && rec.runId === runId) {
-    if (rec.previous === null || usableVerdicts(rec.previous)) {
+  } else if (runId !== "" && rec?.runId === runId) {
+    if (validBaselineEntry(rec)) {
       previous = rec.previous;
       source = "earlier-attempt";
     } else {
       warnings.push("recorded baseline unreadable; treating this as a first run");
     }
   } else {
+    const earlier = runId !== "" && Array.isArray(rec?.recent) ? rec.recent.find((entry) => validBaselineEntry(entry) && entry.runId === runId) : void 0;
+    if (earlier) return { previous: earlier.previous, source: "earlier-attempt", warnings };
     const snap = readJson(snapshotPath(storeDir));
     if (snap?.ok && usableVerdicts(snap.value)) {
       previous = snap.value;
@@ -133418,11 +133729,97 @@ function resolveBaseline(storeDir, runId, file = baselinePath(storeDir)) {
   }
   return { previous, source, warnings };
 }
-function recordBaseline(storeDir, runId, previous, file = baselinePath(storeDir)) {
+function recordBaseline(storeDir, runId, previous, file = baselinePath(storeDir), keepRecent = 0) {
   if (runId === "") return;
   (0, import_node_fs9.mkdirSync)(import_node_path7.default.dirname(file), { recursive: true });
   const record = { runId, previous };
-  (0, import_node_fs9.writeFileSync)(file, JSON.stringify(record), "utf8");
+  if (keepRecent > 0) {
+    const saved = readJson(file);
+    if (saved?.ok && validBaselineEntry(saved.value)) {
+      const prior = saved.value;
+      const recent = [
+        prior,
+        ...Array.isArray(prior.recent) ? prior.recent.filter(validBaselineEntry) : []
+      ];
+      record.recent = recent.filter((entry) => entry.runId !== runId).slice(0, keepRecent).map((entry) => ({
+        runId: entry.runId,
+        previous: entry.previous?.map(({ testId, classification, flakeScore: flakeScore2 }) => ({
+          testId,
+          classification,
+          flakeScore: flakeScore2
+        })) ?? null
+      }));
+    }
+  }
+  writeJsonAtomically(file, record);
+}
+function readLegacySnapshot(file, warnings) {
+  if (!(0, import_node_fs9.existsSync)(file)) return null;
+  let parsed;
+  try {
+    parsed = JSON.parse((0, import_node_fs9.readFileSync)(file, "utf8"));
+  } catch (err) {
+    warnings.push(
+      `ignoring unreadable verdict snapshot ${file} (${err.message}) \u2014 no baseline this run, every current flake counts as new; it is rewritten below`
+    );
+    return null;
+  }
+  if (!Array.isArray(parsed)) {
+    warnings.push(
+      `ignoring verdict snapshot ${file}: expected an array \u2014 no baseline this run, every current flake counts as new; it is rewritten below`
+    );
+    return null;
+  }
+  return parsed.filter(
+    (v) => typeof v === "object" && v !== null && typeof v.testId === "string" && typeof v.classification === "string" && Number.isFinite(v.flakeScore)
+  );
+}
+function pruneWorkflowBaselines(dir2, maxRuns) {
+  const baselines = (0, import_node_fs9.readdirSync)(dir2, { withFileTypes: true }).filter((entry) => entry.isFile() && /^\d+\.json$/.test(entry.name)).map((entry) => entry.name).sort((a, b) => b.length - a.length || b.localeCompare(a));
+  for (const name of baselines.slice(maxRuns)) (0, import_node_fs9.rmSync)(import_node_path7.default.join(dir2, name), { force: true });
+}
+function updateVerdictState(options, classify2) {
+  const { storeDir, runId, source, maxRuns } = options;
+  const store = new HistoryStore(storeDir);
+  return store.withWriteLock(() => {
+    const snapshot3 = snapshotPath(storeDir);
+    const cliDirectory = import_node_path7.default.join(storeDir, "ci-baselines");
+    const recordedFile = source === "action" ? baselinePath(storeDir) : /^\d+$/.test(runId) ? import_node_path7.default.join(cliDirectory, `${runId}.json`) : void 0;
+    const warnings = [];
+    const baseline = recordedFile ? resolveBaseline(storeDir, runId, recordedFile) : { previous: readLegacySnapshot(snapshot3, warnings), source: "none", warnings };
+    const verdicts = classify2(store);
+    if (recordedFile && baseline.source !== "earlier-attempt") {
+      recordBaseline(
+        storeDir,
+        runId,
+        baseline.previous,
+        recordedFile,
+        source === "action" ? maxRuns - 1 : 0
+      );
+      if (source === "cli") pruneWorkflowBaselines(cliDirectory, maxRuns);
+    }
+    writeJsonAtomically(snapshot3, verdicts);
+    return { baseline, verdicts };
+  });
+}
+
+// src/action/baseline.ts
+var import_node_crypto9 = require("crypto");
+var CACHE_KEY_PREFIX = "flakefinder-history-";
+function cacheLeg(job, scope) {
+  return (0, import_node_crypto9.createHash)("sha256").update(`${job}\0${scope.workingDirectory}\0${scope.historyKey}`).digest("hex").slice(0, 8);
+}
+function cacheKeys(gh, scope = { workingDirectory: ".", historyKey: "" }) {
+  const leg = cacheLeg(gh.job, scope);
+  const parts = [gh.sha, gh.runId, gh.runAttempt].filter((p) => p !== "");
+  return {
+    leg,
+    saveKey: `${CACHE_KEY_PREFIX}${leg}-${parts.join("-")}`,
+    restoreKeys: [
+      ...gh.runId && Number(gh.runAttempt) > 1 ? [`${CACHE_KEY_PREFIX}${leg}-${gh.sha}-${gh.runId}-`] : [],
+      `${CACHE_KEY_PREFIX}${leg}-`
+    ]
+  };
 }
 
 // src/action/diff.ts
@@ -133611,7 +134008,7 @@ async function saveHistory(api, log3, storeDir, saveKey) {
 }
 
 // src/action/ingest.ts
-var import_node_crypto9 = require("crypto");
+var import_node_crypto10 = require("crypto");
 
 // src/util/read-text.ts
 var import_node_fs12 = require("fs");
@@ -133721,295 +134118,13 @@ function ingestReports(files, { cwd, reportScopes, ...context5 }) {
   return { reports, diagnostics, observations };
 }
 
-// src/engine/stats.ts
-function median(values) {
-  if (values.length === 0) return null;
-  const sorted = [...values].sort((a, b) => a - b);
-  const mid = Math.floor(sorted.length / 2);
-  return sorted.length % 2 === 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid];
-}
-function p95(values) {
-  return percentile(values, 95);
-}
-function percentile(values, p) {
-  if (values.length === 0) return null;
-  const sorted = [...values].sort((a, b) => a - b);
-  const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil(p / 100 * sorted.length) - 1));
-  return sorted[idx];
-}
-function durationStats(obs) {
-  const vals = obs.map((o) => o.durationMs).filter((v) => typeof v === "number");
-  return { medianMs: median(vals), p95Ms: p95(vals) };
-}
-
-// src/engine/classify.ts
-var GONE_AFTER_RUNS = 30;
-var RECENT_WINDOW = 5;
-var FAIL_FAMILY = /* @__PURE__ */ new Set(["fail", "error"]);
-function isFail(status) {
-  return FAIL_FAMILY.has(status);
-}
-var STATUSES = /* @__PURE__ */ new Set(["pass", "fail", "skip", "error"]);
-function executionStatuses(r) {
-  if (!Array.isArray(r.attempts)) return [r.status];
-  const statuses = r.attempts.filter((s) => STATUSES.has(s));
-  if (r.reportedOutcome && statuses.length > 0) return statuses;
-  if (statuses[statuses.length - 1] !== r.status) statuses.push(r.status);
-  return statuses.length < 2 ? [r.status] : statuses;
-}
-function collectHistories(sortedRuns, warn) {
-  const byId = /* @__PURE__ */ new Map();
-  for (const run of reconcileReportResults(sortedRuns, warn)) {
-    for (const r of run.results) {
-      let h = byId.get(r.testId);
-      if (!h) {
-        h = { testId: r.testId, suite: r.suite, name: r.name, observations: [] };
-        if (r.file !== void 0) h.file = r.file;
-        if (r.reportScope !== void 0) h.reportScope = r.reportScope;
-        byId.set(r.testId, h);
-      }
-      h.suite = r.suite;
-      h.name = r.name;
-      const statuses = executionStatuses(r);
-      const aggregateStatus = r.reportedOutcome ? r.status : void 0;
-      const reportedFlaky = r.reportedOutcome === "flaky" && statuses.includes("pass") && statuses.some(isFail);
-      const durationIndex = aggregateStatus === void 0 ? statuses.length - 1 : statuses.lastIndexOf(aggregateStatus);
-      statuses.forEach((status, sub) => {
-        h.observations.push({
-          runId: run.runId,
-          timestamp: run.timestamp,
-          status,
-          attempt: run.attempt,
-          sub,
-          final: sub === statuses.length - 1,
-          ...aggregateStatus === void 0 ? {} : { aggregateStatus, reportedFlaky },
-          commitSha: run.commitSha,
-          message: r.message,
-          durationMs: sub === durationIndex ? r.durationMs ?? void 0 : void 0
-        });
-      });
-    }
-  }
-  return [...byId.values()];
-}
-function collapsePerAttempt(observations) {
-  const perAttempt = /* @__PURE__ */ new Map();
-  let row = [];
-  for (const o of observations) {
-    if (o.sub === 0) row = [];
-    if (o.status !== "skip") row.push(o);
-    if (o.final && row.length > 0) {
-      perAttempt.set(`${o.runId}\0${o.attempt}`, row);
-    }
-  }
-  return [...perAttempt.values()].flat();
-}
-function collapsePerRun(collapsed) {
-  const perRun = /* @__PURE__ */ new Map();
-  for (const o of collapsed) {
-    perRun.set(o.runId, o.aggregateStatus === void 0 ? o : { ...o, status: o.aggregateStatus });
-  }
-  return [...perRun.values()];
-}
-function countSameShaFlips(collapsed) {
-  const perSha = /* @__PURE__ */ new Map();
-  for (const o of collapsed) {
-    if (!o.commitSha) continue;
-    const entry = perSha.get(o.commitSha) ?? { hasPass: false, hasFail: false };
-    if (isFail(o.status)) entry.hasFail = true;
-    else entry.hasPass = true;
-    perSha.set(o.commitSha, entry);
-  }
-  let flips = 0;
-  for (const e of perSha.values()) {
-    if (e.hasPass && e.hasFail) flips++;
-  }
-  return flips;
-}
-function countRetryRescues(collapsed) {
-  let rescues = 0;
-  for (let i = 1; i < collapsed.length; i++) {
-    const prev = collapsed[i - 1];
-    const cur = collapsed[i];
-    const consecutive = cur.attempt === prev.attempt && cur.sub === prev.sub + 1 || prev.final && cur.attempt === prev.attempt + 1 && cur.sub === 0;
-    if (prev.runId === cur.runId && consecutive && isFail(prev.status) && !isFail(cur.status)) {
-      rescues++;
-    }
-  }
-  return rescues;
-}
-function directionChanges(collapsed) {
-  const visits = [];
-  for (const o of collapsed) {
-    const state3 = o.commitSha !== void 0 ? `sha:${o.commitSha}` : `run:${o.runId}`;
-    const fail = isFail(o.status);
-    const last = visits[visits.length - 1];
-    if (!last || last.state !== state3) visits.push({ state: state3, fail, since: o.timestamp });
-    else if (last.fail !== fail) {
-      last.fail = fail;
-      last.since = o.timestamp;
-    }
-  }
-  let changes = 0;
-  let lastChangeAt;
-  for (let i = 1; i < visits.length; i++) {
-    if (visits[i].fail !== visits[i - 1].fail) {
-      changes++;
-      lastChangeAt = visits[i].since;
-    }
-  }
-  return { changes, lastChangeAt };
-}
-function trailingConsecutiveFails(perRun) {
-  let n = 0;
-  for (let i = perRun.length - 1; i >= 0; i--) {
-    if (isFail(perRun[i].status)) n++;
-    else break;
-  }
-  return n;
-}
-function recencyMultiplier(lastChangeAt, now) {
-  if (lastChangeAt === void 0) return 0.3;
-  const ts = Date.parse(lastChangeAt);
-  if (Number.isNaN(ts)) return 1;
-  const ageDays = (now - ts) / 864e5;
-  if (ageDays <= 14) return 1;
-  if (ageDays <= 30) return 0.6;
-  return 0.3;
-}
-function flakeScore(opts) {
-  let score = opts.confirmed ? 50 : 0;
-  score += Math.min(40, opts.retryRescues * 40);
-  score += Math.min(24, opts.directionChanges * 8 * recencyMultiplier(opts.lastChangeAt, opts.now));
-  if (opts.runsObserved >= 10) score += 10;
-  return Math.min(100, Math.round(score));
-}
-function classify(opts) {
-  const { perRun, cfg } = opts;
-  if (!opts.seenRecently) return "gone";
-  if (perRun.length === 0) return "skipped";
-  if (opts.confirmed) return "flaky-confirmed";
-  if (opts.retryRescues > 0) return "flaky-retry";
-  if (opts.directionChanges >= 2 && perRun.length >= cfg.minRuns && opts.bothFamilies)
-    return "flaky-suspected";
-  const lastWindow = perRun.slice(-RECENT_WINDOW);
-  if (lastWindow.every((o) => isFail(o.status)) && perRun.length >= cfg.minRuns) return "failing";
-  const last = perRun[perRun.length - 1];
-  if (isFail(last.status)) return "new-failure";
-  return "passing";
-}
-function confidenceFor(classification, perRun, executions, cfg) {
-  switch (classification) {
-    case "flaky-confirmed":
-    case "flaky-retry":
-      return 100;
-    case "flaky-suspected":
-      return Math.min(70, Math.round(35 * perRun.length / Math.max(1, cfg.minRuns)));
-    case "failing":
-      return Math.min(95, 25 + 5 * trailingConsecutiveFails(perRun));
-    case "new-failure":
-      return Math.min(50, 10 + 5 * executions.filter((o) => isFail(o.status)).length);
-    default:
-      return 100;
-  }
-}
-var SLOW_RELATIVE_FLOOR_MS = 100;
-function classifyAll(runs, cfg, warn, now = Date.now()) {
-  if (runs.length === 0) return [];
-  const groups = groupRuns(runs);
-  const sorted = groups.flatMap((group) => group.records);
-  const runOrder = groups.filter((group) => group.records.some((record) => record.results.length > 0)).map((group) => group.start.runId);
-  const recentRunIds = new Set(runOrder.slice(-GONE_AFTER_RUNS));
-  const histories = collectHistories(sorted, warn);
-  const verdicts = histories.map((h) => {
-    const collapsed = collapsePerAttempt(h.observations);
-    const perRun = collapsePerRun(collapsed);
-    const lastObs = h.observations[h.observations.length - 1];
-    const sameShaFlips = countSameShaFlips(collapsed);
-    const retryRescues = countRetryRescues(collapsed);
-    const confirmed = sameShaFlips > 0 || retryRescues === 0 && collapsed.some((o) => o.reportedFlaky);
-    const dc = directionChanges(collapsed);
-    const seenRecently = h.observations.some((o) => recentRunIds.has(o.runId));
-    const bothFamilies = collapsed.some((o) => isFail(o.status)) && collapsed.some((o) => !isFail(o.status));
-    const classification = classify({
-      seenRecently,
-      perRun,
-      bothFamilies,
-      confirmed,
-      retryRescues,
-      directionChanges: dc.changes,
-      cfg
-    });
-    const lastFail = [...collapsed].reverse().find((o) => isFail(o.status));
-    const score = bothFamilies ? flakeScore({
-      confirmed,
-      retryRescues,
-      directionChanges: dc.changes,
-      runsObserved: perRun.length,
-      lastChangeAt: dc.lastChangeAt,
-      now
-    }) : 0;
-    const { medianMs, p95Ms } = durationStats(collapsed);
-    const passes = collapsed.filter((o) => !isFail(o.status)).length;
-    const tags3 = [];
-    if (!seenRecently) tags3.push("long-unseen");
-    const firstHalf = perRun.slice(0, Math.floor(perRun.length / 2));
-    const lastWindow = perRun.slice(-RECENT_WINDOW);
-    if (firstHalf.some((o) => isFail(o.status)) && lastWindow.length > 0 && lastWindow.every((o) => !isFail(o.status))) {
-      tags3.push("recently-fixed");
-    }
-    return {
-      testId: h.testId,
-      suite: h.suite,
-      name: h.name,
-      ...h.file === void 0 ? {} : { file: h.file },
-      ...h.reportScope === void 0 ? {} : { reportScope: h.reportScope },
-      classification,
-      tags: tags3,
-      flakeScore: score,
-      confidence: confidenceFor(classification, perRun, collapsed, cfg),
-      // over executions (retry attempts included), so a rescued run reads 50%
-      passRate: collapsed.length === 0 ? 0 : passes / collapsed.length,
-      runsObserved: perRun.length,
-      lastStatus: lastObs.aggregateStatus ?? lastObs.status,
-      lastSeen: lastObs.timestamp,
-      lastMessage: lastFail?.message,
-      medianDurationMs: medianMs,
-      p95DurationMs: p95Ms,
-      sameShaFlips,
-      retryRescues,
-      directionChanges: dc.changes
-    };
-  });
-  const perSuite = /* @__PURE__ */ new Map();
-  for (const v of verdicts) {
-    if (v.medianDurationMs != null) {
-      const list = perSuite.get(v.suite) ?? [];
-      list.push(v.medianDurationMs);
-      perSuite.set(v.suite, list);
-    }
-  }
-  const suiteMedians = /* @__PURE__ */ new Map();
-  for (const [suite, values] of perSuite) {
-    const m = median(values);
-    if (m != null) suiteMedians.set(suite, m);
-  }
-  for (const v of verdicts) {
-    const suiteMedianMs = suiteMedians.get(v.suite);
-    const slowAbsolute = v.medianDurationMs != null && cfg.slowThresholdMs != null && v.medianDurationMs > cfg.slowThresholdMs;
-    const slowRelative = v.p95DurationMs != null && suiteMedianMs != null && v.p95DurationMs >= SLOW_RELATIVE_FLOOR_MS && v.p95DurationMs > cfg.slowMultiplier * suiteMedianMs;
-    if (slowAbsolute || slowRelative) v.tags.push("slow");
-  }
-  return verdicts;
-}
-
 // src/action/ingest.ts
 function ingestReports2(files, cfg, storeDir, ctx) {
   const store = new HistoryStore(storeDir);
   const batch = ingestReports(files, {
     cwd: ctx.cwd ?? process.cwd(),
     reportScopes: cfg.reportScopes,
-    runId: (0, import_node_crypto9.randomUUID)(),
+    runId: (0, import_node_crypto10.randomUUID)(),
     attempt: 1,
     source: "action",
     commitSha: ctx.commitSha,
@@ -134017,15 +134132,10 @@ function ingestReports2(files, cfg, storeDir, ctx) {
     ciRunId: ctx.ciRunId
   });
   const warnings = batch.diagnostics.map((diagnostic) => reportDiagnosticMessage(diagnostic));
-  const ingestedFiles = [];
-  for (const { file, record } of batch.reports) {
-    if (record.results.length === 0) continue;
-    store.append(record);
-    ingestedFiles.push(file);
-  }
-  if (ingestedFiles.length > 0) store.prune(cfg.maxRuns);
-  const verdicts = classifyAll(store.runs(), cfg, (message) => warnings.push(message));
-  return { store, verdicts, ingestedFiles, warnings: [...warnings, ...store.warnings] };
+  const usable = batch.reports.filter(({ record }) => record.results.length > 0);
+  store.appendBatch(usable.map(({ record }) => record));
+  if (usable.length > 0) store.prune(cfg.maxRuns);
+  return { store, ingestedFiles: usable.map(({ file }) => file), warnings };
 }
 
 // src/action/inputs.ts
@@ -134209,12 +134319,6 @@ async function runAction(deps) {
   const storeDir = scoped ? import_node_path11.default.join(storeRoot, "action-streams", leg) : storeRoot;
   const useCache = cacheUsable(deps.cache, core);
   if (useCache) await restoreHistory(deps.cache, core, storeDir, saveKey, restoreKeys);
-  const baseline = resolveBaseline(storeDir, gh.runId);
-  for (const w of baseline.warnings) core.warning(w);
-  if (baseline.source === "earlier-attempt") {
-    core.info("re-run detected: comparing against the baseline of this run\u2019s first attempt");
-  }
-  const previous = baseline.previous;
   const outcome = ingestReports2(files, cfg, storeDir, {
     cwd,
     commitSha: gh.sha,
@@ -134234,11 +134338,21 @@ async function runAction(deps) {
     );
     return;
   }
-  const verdicts = outcome.verdicts;
+  const { baseline, verdicts } = updateVerdictState(
+    { storeDir, runId: gh.runId, source: "action", maxRuns: cfg.maxRuns },
+    (store) => {
+      const result = classifyAll(store.runs(), cfg, (message) => core.warning(message));
+      for (const warning2 of /* @__PURE__ */ new Set([...outcome.store.warnings, ...store.warnings]))
+        core.warning(warning2);
+      return result;
+    }
+  );
+  for (const warning2 of baseline.warnings) core.warning(warning2);
+  if (baseline.source === "earlier-attempt") {
+    core.info("re-run detected: comparing against the baseline of this run\u2019s first attempt");
+  }
+  const previous = baseline.previous;
   const newFlakes = computeNewFlakes(verdicts, previous);
-  (0, import_node_fs14.mkdirSync)(storeDir, { recursive: true });
-  if (baseline.source !== "earlier-attempt") recordBaseline(storeDir, gh.runId, previous);
-  (0, import_node_fs14.writeFileSync)(snapshotPath(storeDir), JSON.stringify(verdicts), "utf8");
   if (useCache) await saveHistory(deps.cache, core, storeDir, saveKey);
   const flakyCount = verdicts.filter(isFlakyVerdict).length;
   const failingCount = verdicts.filter(

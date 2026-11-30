@@ -1,10 +1,10 @@
 import { isFlakyVerdict } from '../engine/classification.js';
-import type { TestVerdict } from '../types.js';
+import type { BaselineVerdict, TestVerdict } from '../types.js';
 
 /** Flaky now, and not flaky in the previous snapshot. Null previous → all flaky are new. */
 export function computeNewFlakes(
   current: TestVerdict[],
-  previous: TestVerdict[] | null,
+  previous: BaselineVerdict[] | null,
 ): TestVerdict[] {
   const prevFlaky = new Set((previous ?? []).filter((v) => isFlakyVerdict(v)).map((v) => v.testId));
   return current.filter((v) => isFlakyVerdict(v) && !prevFlaky.has(v.testId));

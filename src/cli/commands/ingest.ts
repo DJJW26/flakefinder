@@ -82,9 +82,9 @@ export function registerIngest(
       for (const diagnostic of diagnostics) {
         console.warn(`flakefinder: ${reportDiagnosticMessage(diagnostic)}`);
       }
-      for (const { record } of batch.reports) {
-        if (record.results.length > 0) store.append(record);
-      }
+      store.appendBatch(
+        batch.reports.map(({ record }) => record).filter((record) => record.results.length > 0),
+      );
       const used = batch.reports.length;
       if (used === 0) {
         // nothing was recorded: every file was missing, empty or unparseable —

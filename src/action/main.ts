@@ -1,15 +1,16 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { loadConfig, resolveConfig } from '../config.js';
 import { isFlakyVerdict } from '../engine/classification.js';
+import { classifyAll } from '../engine/classify.js';
 import { summarizeRuns } from '../engine/runs.js';
 import { validateReportScopes } from '../parsers/index.js';
 import { renderDashboard } from '../report/html.js';
 import { renderJson } from '../report/json.js';
 import { buildPrComment } from '../report/markdown.js';
-import { snapshotPath } from '../store/history-store.js';
+import { updateVerdictState } from '../store/baseline-store.js';
 import { FLAKEFINDER_VERSION } from '../types.js';
-import { cacheKeys, recordBaseline, resolveBaseline } from './baseline.js';
+import { cacheKeys } from './baseline.js';
 import { computeNewFlakes } from './diff.js';
 import { githubEnv, upsertPrComment } from './github.js';
 import { type CacheApi, cacheUsable, restoreHistory, saveHistory } from './history-cache.js';
@@ -106,15 +107,6 @@ export async function runAction(deps: ActionDeps): Promise<void> {
   const useCache = cacheUsable(deps.cache, core);
   if (useCache) await restoreHistory(deps.cache, core, storeDir, saveKey, restoreKeys);
 
-  // 2. pick the "previous verdicts" baseline BEFORE ingesting today's runs —
-  // never this run's own earlier attempt (re-runs must not bypass the gate)
-  const baseline = resolveBaseline(storeDir, gh.runId);
-  for (const w of baseline.warnings) core.warning(w);
-  if (baseline.source === 'earlier-attempt') {
-    core.info('re-run detected: comparing against the baseline of this run’s first attempt');
-  }
-  const previous = baseline.previous;
-
   // 3. ingest report files
   const outcome = ingestReports(files, cfg, storeDir, {
     cwd,
@@ -135,16 +127,21 @@ export async function runAction(deps: ActionDeps): Promise<void> {
     );
     return;
   }
-  const verdicts = outcome.verdicts;
-
-  // 4. new-flake diff, fresh snapshot
+  const { baseline, verdicts } = updateVerdictState(
+    { storeDir, runId: gh.runId, source: 'action', maxRuns: cfg.maxRuns },
+    (store) => {
+      const result = classifyAll(store.runs(), cfg, (message) => core.warning(message));
+      for (const warning of new Set([...outcome.store.warnings, ...store.warnings]))
+        core.warning(warning);
+      return result;
+    },
+  );
+  for (const warning of baseline.warnings) core.warning(warning);
+  if (baseline.source === 'earlier-attempt') {
+    core.info('re-run detected: comparing against the baseline of this run’s first attempt');
+  }
+  const previous = baseline.previous;
   const newFlakes = computeNewFlakes(verdicts, previous);
-  // the store dir only exists once something was appended — a first run whose
-  // matched reports all failed to parse must not die with ENOENT here
-  mkdirSync(storeDir, { recursive: true });
-  // Save the original comparison before advancing the snapshot a retry might read.
-  if (baseline.source !== 'earlier-attempt') recordBaseline(storeDir, gh.runId, previous);
-  writeFileSync(snapshotPath(storeDir), JSON.stringify(verdicts), 'utf8');
 
   // 5. save history cache under this attempt's own key
   if (useCache) await saveHistory(deps.cache, core, storeDir, saveKey);

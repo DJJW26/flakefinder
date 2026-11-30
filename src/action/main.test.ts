@@ -5,7 +5,7 @@ import { create } from '@actions/glob';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PR_COMMENT_MARKER } from '../report/markdown.js';
 import { snapshotPath } from '../store/history-store.js';
-import * as baseline from './baseline.js';
+import * as atomicRename from '../util/atomic-rename.js';
 import type { CacheApi } from './history-cache.js';
 import { type ActionDeps, inputFromEnv, runAction } from './main.js';
 
@@ -175,9 +175,14 @@ describe('runAction (QA ACT-14)', () => {
     await runAction(deps(ws, { ...env, GITHUB_RUN_ID: '10' }).deps);
     writeFileSync(report, junit('fail'));
     const first = deps(ws, { ...env, GITHUB_RUN_ID: '11', GITHUB_RUN_ATTEMPT: '1' });
-    const write = vi.spyOn(baseline, 'recordBaseline').mockImplementationOnce(() => {
-      throw new Error('interrupted baseline write');
-    });
+    const rename = atomicRename.renameOverSync;
+    const write = vi
+      .spyOn(atomicRename, 'renameOverSync')
+      .mockImplementation((from, to, options) => {
+        if (path.basename(to) === 'action-baseline.json')
+          throw new Error('interrupted baseline write');
+        rename(from, to, options);
+      });
     try {
       await expect(runAction(first.deps)).rejects.toThrow('interrupted baseline write');
     } finally {
@@ -189,6 +194,30 @@ describe('runAction (QA ACT-14)', () => {
 
     expect(retry.rec.outputs['new-flaky-count']).toBe(1);
     expect(retry.rec.failed).toEqual([expect.stringContaining('1 NEW flaky test(s)')]);
+  });
+
+  it('uses the original baseline when a different run finishes before the retry', async () => {
+    const ws = workspace();
+    const report = path.join(ws, 'junit.xml');
+    const env = { INPUT_REPORTS: 'junit.xml', 'INPUT_FAIL-ON-NEW-FLAKES': 'true' };
+    const invoke = async (runId: string, attempt = '1') => {
+      const { deps: d, rec } = deps(ws, {
+        ...env,
+        GITHUB_RUN_ID: runId,
+        GITHUB_RUN_ATTEMPT: attempt,
+      });
+      await runAction(d);
+      return rec;
+    };
+
+    writeFileSync(report, junit('pass'));
+    expect((await invoke('10')).failed).toEqual([]);
+    writeFileSync(report, junit('fail'));
+    expect((await invoke('11')).outputs['new-flaky-count']).toBe(1);
+    expect((await invoke('12')).outputs['new-flaky-count']).toBe(0);
+    const retry = await invoke('11', '2');
+    expect(retry.outputs['new-flaky-count']).toBe(1);
+    expect(retry.failed).toEqual([expect.stringContaining('1 NEW flaky test(s)')]);
   });
 
   it('push event: ingests, sets outputs, writes report + summary + dashboard, no comment', async () => {

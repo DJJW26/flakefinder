@@ -182,6 +182,9 @@ export interface QuarantineEntry {
   flakeScore: number;
 }
 
+/** The fields used to compare a previous CI snapshot. */
+export type BaselineVerdict = Pick<TestVerdict, 'testId' | 'classification' | 'flakeScore'>;
+
 /** One column in the dashboard's runs strip chart. */
 export interface DashboardRun {
   runId: string;

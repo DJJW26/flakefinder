@@ -1,8 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { Command } from 'commander';
-import { recordBaseline, resolveBaseline } from '../../action/baseline.js';
 import { computeNewFlakes } from '../../action/diff.js';
 import { ingestReports, reportDiagnosticMessage } from '../../application/ingest-reports.js';
 import { discoverReportFiles } from '../../application/report-discovery.js';
@@ -13,10 +12,9 @@ import { renderJson } from '../../report/json.js';
 import { buildPrComment } from '../../report/markdown.js';
 import { renderTerminal } from '../../report/terminal.js';
 import { escapeControlChars } from '../../report/text.js';
-import { snapshotPath } from '../../store/history-store.js';
-import type { TestVerdict } from '../../types.js';
+import { updateVerdictState } from '../../store/baseline-store.js';
 import { redact } from '../../util/redact.js';
-import { type Globals, gitSha, printStoreWarnings, resolveCfg, storeFor } from '../context.js';
+import { type Globals, gitSha, resolveCfg, storeFor } from '../context.js';
 
 const SHA_RE = /^[0-9a-f]{7,64}$/i;
 
@@ -35,47 +33,6 @@ function ciCommitSha(
     if (v && SHA_RE.test(v)) return v.toLowerCase();
   }
   return gitSha(cwd);
-}
-
-/**
- * The previous verdict snapshot for the new-flake diff, or null when there is
- * none. A corrupt or wrongly-shaped snapshot is ignored WITH a warning (QA
- * CLI-29): silently treating it as "no baseline" made every flake NEW, and a
- * non-array crashed the diff with a TypeError. Entries that are not
- * verdict-shaped are dropped.
- */
-function readSnapshot(file: string): TestVerdict[] | null {
-  if (!existsSync(file)) return null;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(readFileSync(file, 'utf8'));
-  } catch (err) {
-    console.warn(
-      `flakefinder: ignoring unreadable verdict snapshot ${file} (${(err as Error).message}) — no baseline this run, every current flake counts as new; it is rewritten below`,
-    );
-    return null;
-  }
-  if (!Array.isArray(parsed)) {
-    console.warn(
-      `flakefinder: ignoring verdict snapshot ${file}: expected an array — no baseline this run, every current flake counts as new; it is rewritten below`,
-    );
-    return null;
-  }
-  return parsed.filter(
-    (v): v is TestVerdict =>
-      typeof v === 'object' &&
-      v !== null &&
-      typeof (v as TestVerdict).testId === 'string' &&
-      typeof (v as TestVerdict).classification === 'string',
-  );
-}
-
-function pruneWorkflowBaselines(dir: string, maxRuns: number): void {
-  const baselines = readdirSync(dir, { withFileTypes: true })
-    .filter((entry) => entry.isFile() && /^\d+\.json$/.test(entry.name))
-    .map((entry) => entry.name)
-    .sort((a, b) => b.length - a.length || b.localeCompare(a));
-  for (const name of baselines.slice(maxRuns)) rmSync(path.join(dir, name), { force: true });
 }
 
 function ghEscape(s: string): string {
@@ -121,7 +78,7 @@ export function registerCi(
         console.warn(`flakefinder: ${reportDiagnosticMessage(diagnostic)}`);
       }
       const usable = batch.reports.filter(({ record }) => record.results.length > 0);
-      for (const { record } of usable) store.append(record);
+      store.appendBatch(usable.map(({ record }) => record));
       const ingestedFiles = usable.length;
       if (opts.failOnNewFlakes && ingestedFiles === 0) {
         console.error('flakefinder ci: no usable report data for the new-flakes gate');
@@ -129,10 +86,23 @@ export function registerCi(
         return;
       }
       if (ingestedFiles > 0) store.prune(cfg.maxRuns);
-      const verdicts = classifyAll(store.runs(), cfg, (message) =>
-        console.warn(`flakefinder: ${message}`),
+      const { baseline, verdicts } = updateVerdictState(
+        {
+          storeDir: path.resolve(g.cwd, cfg.storeDir),
+          runId: process.env.GITHUB_RUN_ID?.trim() ?? '',
+          source: 'cli',
+          maxRuns: cfg.maxRuns,
+        },
+        (fresh) => {
+          const result = classifyAll(fresh.runs(), cfg, (message) =>
+            console.warn(`flakefinder: ${message}`),
+          );
+          for (const warning of new Set([...store.warnings, ...fresh.warnings])) {
+            console.warn(`flakefinder: ${warning}`);
+          }
+          return result;
+        },
       );
-      printStoreWarnings(store);
 
       console.log(renderTerminal(verdicts, { color: false, flakesOnly: false }));
 
@@ -146,24 +116,9 @@ export function registerCi(
       writeFileSync(reportPath, renderJson(verdicts, cfg), 'utf8');
       console.log(`json report → ${reportPath}`);
 
-      const storeDir = path.resolve(g.cwd, cfg.storeDir);
-      const snap = snapshotPath(storeDir);
-      const workflowRunId = process.env.GITHUB_RUN_ID?.trim() ?? '';
-      const baselineDir = path.join(storeDir, 'ci-baselines');
-      const baselineFile = /^\d+$/.test(workflowRunId)
-        ? path.join(baselineDir, `${workflowRunId}.json`)
-        : null;
-      const baseline = baselineFile ? resolveBaseline(storeDir, workflowRunId, baselineFile) : null;
-      for (const warning of baseline?.warnings ?? []) console.warn(`flakefinder: ${warning}`);
-      const previous = baseline ? baseline.previous : readSnapshot(snap);
+      for (const warning of baseline.warnings) console.warn(`flakefinder: ${warning}`);
+      const previous = baseline.previous;
       const newFlakes = computeNewFlakes(verdicts, previous);
-      // nothing parsed on a first run → no store dir yet (QA ACT-5 / CLI-7)
-      mkdirSync(path.dirname(snap), { recursive: true });
-      if (baselineFile && baseline?.source !== 'earlier-attempt') {
-        recordBaseline(storeDir, workflowRunId, previous, baselineFile);
-        pruneWorkflowBaselines(baselineDir, cfg.maxRuns);
-      }
-      writeFileSync(snap, JSON.stringify(verdicts), 'utf8');
 
       // GitLab MR note (D4): activates only on GitLab CI with the user's vars set
       const gl = gitlabEnvFromProcess();

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 // src/cli/index.ts
-import { existsSync as existsSync9, mkdirSync as mkdirSync4, statSync as statSync7, writeFileSync as writeFileSync7 } from "fs";
+import { existsSync as existsSync8, mkdirSync as mkdirSync3, statSync as statSync7, writeFileSync as writeFileSync7 } from "fs";
 import path18 from "path";
 import { Command } from "commander";
 
@@ -880,6 +880,7 @@ function deselectedNodeIds(args) {
 import { createHash, randomBytes } from "crypto";
 import {
   closeSync,
+  copyFileSync,
   existsSync as existsSync3,
   fstatSync,
   linkSync as linkSync2,
@@ -1095,9 +1096,9 @@ var HistoryStore = class _HistoryStore {
     this.records.push(parsed);
   }
   /** Append one complete line even if a prior write ended before its newline. */
-  appendLine(run) {
-    const line = JSON.stringify(run);
-    const fd = openSync(this.path, "a+");
+  appendLines(file, runs) {
+    const lines = runs.map((run) => JSON.stringify(run)).join("\n");
+    const fd = openSync(file, "a+");
     try {
       const size = fstatSync(fd).size;
       let prefix = "";
@@ -1109,9 +1110,9 @@ var HistoryStore = class _HistoryStore {
         readSync(fd, tail, 0, 1, size - 1);
         if (tail[0] !== 10) prefix = "\n";
       }
-      writeFileSync2(fd, `${prefix}${line}
+      writeFileSync2(fd, `${prefix}${lines}
 `, "utf8");
-      if (size === 0) this.formatVersion = STORE_FORMAT_VERSION;
+      return size === 0;
     } finally {
       closeSync(fd);
     }
@@ -1236,21 +1237,50 @@ var HistoryStore = class _HistoryStore {
    * file yet, the record simply becomes part of the next (lazy) read.
    */
   append(run) {
+    this.withWriteLock(() => {
+      this.writeRecords([run], this.path);
+      if (this.loaded) this.records.push(run);
+    });
+  }
+  /** Commit all report records together so a failed write can be retried as a batch. */
+  appendBatch(runs) {
+    if (runs.length === 0) return;
+    this.withWriteLock(() => {
+      const staged = `${this.path}.batch-${uniqueSuffix()}`;
+      try {
+        if (existsSync3(this.path)) copyFileSync(this.path, staged);
+        this.writeRecords(runs, staged);
+        renameOverSync(staged, this.path);
+        this.loaded = false;
+        this.records = [];
+        this.formatVersion = null;
+        this.unreadable = null;
+      } finally {
+        rmSync2(staged, { force: true });
+      }
+    });
+  }
+  /** Serialize snapshot changes with history writes for this store. */
+  withWriteLock(update) {
     this.ensureStoreDir();
     this.assertWritableFile();
     this.acquireLock();
     try {
-      try {
-        this.appendLine(run);
-      } catch (err) {
-        const e = err;
-        throw new Error(
-          `cannot write history store ${this.path} (${e.code ?? "error"}) \u2014 check it is a writable regular file`
-        );
-      }
-      if (this.loaded) this.records.push(run);
+      return update();
     } finally {
       this.releaseLock();
+    }
+  }
+  writeRecords(runs, file) {
+    try {
+      if (this.appendLines(file, runs) && file === this.path) {
+        this.formatVersion = STORE_FORMAT_VERSION;
+      }
+    } catch (err) {
+      const e = err;
+      throw new Error(
+        `cannot write history store ${this.path} (${e.code ?? "error"}) \u2014 check it is a writable regular file`
+      );
     }
   }
   /**
@@ -3775,62 +3805,9 @@ function shouldColor(flag, stream, env = process.env) {
 }
 
 // src/cli/commands/ci.ts
-import { randomUUID } from "crypto";
-import { existsSync as existsSync6, mkdirSync as mkdirSync3, readdirSync as readdirSync2, readFileSync as readFileSync7, rmSync as rmSync3, writeFileSync as writeFileSync4 } from "fs";
+import { randomUUID as randomUUID2 } from "crypto";
+import { writeFileSync as writeFileSync4 } from "fs";
 import path12 from "path";
-
-// src/action/baseline.ts
-import { createHash as createHash2 } from "crypto";
-import { existsSync as existsSync5, mkdirSync as mkdirSync2, readFileSync as readFileSync5, writeFileSync as writeFileSync3 } from "fs";
-import path8 from "path";
-function baselinePath(storeDir) {
-  return path8.join(storeDir, "action-baseline.json");
-}
-function readJson(file) {
-  if (!existsSync5(file)) return null;
-  try {
-    return { ok: true, value: JSON.parse(readFileSync5(file, "utf8")) };
-  } catch {
-    return { ok: false };
-  }
-}
-function usableVerdicts(value) {
-  return Array.isArray(value) && value.every(
-    (v) => v !== null && typeof v === "object" && typeof v.testId === "string" && typeof v.classification === "string" && Number.isFinite(v.flakeScore)
-  );
-}
-function resolveBaseline(storeDir, runId, file = baselinePath(storeDir)) {
-  const warnings = [];
-  let previous = null;
-  let source = "none";
-  const recorded = readJson(file);
-  const rec = recorded?.ok ? recorded.value : null;
-  if (recorded && (!rec || typeof rec !== "object" || typeof rec.runId !== "string")) {
-    warnings.push("recorded baseline unreadable; treating this as a first run");
-  } else if (runId !== "" && rec !== null && typeof rec === "object" && rec.runId === runId) {
-    if (rec.previous === null || usableVerdicts(rec.previous)) {
-      previous = rec.previous;
-      source = "earlier-attempt";
-    } else {
-      warnings.push("recorded baseline unreadable; treating this as a first run");
-    }
-  } else {
-    const snap = readJson(snapshotPath(storeDir));
-    if (snap?.ok && usableVerdicts(snap.value)) {
-      previous = snap.value;
-      source = "snapshot";
-    } else if (snap !== null) {
-      warnings.push("previous verdict snapshot unreadable \u2014 treating this as a first run");
-    }
-  }
-  return { previous, source, warnings };
-}
-function recordBaseline(storeDir, runId, previous, file = baselinePath(storeDir)) {
-  if (runId === "") return;
-  mkdirSync2(path8.dirname(file), { recursive: true });
-  const record = { runId, previous };
-  writeFileSync3(file, JSON.stringify(record), "utf8");
-}
 
 // src/action/diff.ts
 function computeNewFlakes(current, previous) {
@@ -3839,23 +3816,23 @@ function computeNewFlakes(current, previous) {
 }
 
 // src/parsers/index.ts
-import { createHash as createHash4 } from "crypto";
-import path10 from "path";
+import { createHash as createHash3 } from "crypto";
+import path9 from "path";
 
 // src/util/test-id.ts
-import { createHash as createHash3 } from "crypto";
+import { createHash as createHash2 } from "crypto";
 import { realpathSync as realpathSync2 } from "fs";
-import path9 from "path";
+import path8 from "path";
 function testFileScope(file, cwd) {
   const normalized = file.replace(/\\/g, "/");
   const windows = /^(?:[a-z]:\/|\/\/)/i.test(normalized);
-  const paths = windows ? path9.win32 : path9.posix;
+  const paths = windows ? path8.win32 : path8.posix;
   const root = cwd?.replace(/\\/g, "/");
   const withinWorkspace = (relative) => relative !== "" && relative !== ".." && !relative.startsWith("../") && !paths.isAbsolute(relative);
   if (root && windows === /^(?:[a-z]:\/|\/\/)/i.test(root) && paths.isAbsolute(normalized)) {
     const relative = paths.relative(root, normalized).replace(/\\/g, "/");
     if (withinWorkspace(relative)) return relative;
-    if (paths === path9) {
+    if (paths === path8) {
       try {
         const parent = realpathSync2.native(paths.dirname(normalized));
         const physical = paths.join(parent, paths.basename(normalized));
@@ -3870,7 +3847,7 @@ function testFileScope(file, cwd) {
 function makeTestId(suite, name, file) {
   const norm = (s) => s.trim().replace(/\s+/g, " ");
   const legacy = `${norm(suite)}\0${norm(name)}`;
-  return createHash3("sha256").update(file === void 0 ? legacy : JSON.stringify(["file", file, norm(suite), norm(name)])).digest("hex").slice(0, 16);
+  return createHash2("sha256").update(file === void 0 ? legacy : JSON.stringify(["file", file, norm(suite), norm(name)])).digest("hex").slice(0, 16);
 }
 
 // src/parsers/internal.ts
@@ -5600,7 +5577,7 @@ function detectParser(content) {
   return null;
 }
 function reportScope(file, cwd, scopes) {
-  const relative = path10.relative(cwd, file);
+  const relative = path9.relative(cwd, file);
   const matching = new Set(
     Object.entries(scopes).filter(([glob]) => matchesReportGlob(relative, glob)).map(([, scope]) => scope)
   );
@@ -5618,7 +5595,7 @@ function parseReport(parser, content, file, cwd, scopes = {}) {
   if (scope !== void 0) {
     for (const result of parsed.results) {
       result.reportScope = scope;
-      result.testId = createHash4("sha256").update(JSON.stringify(["report-scope", scope, result.testId])).digest("hex").slice(0, 16);
+      result.testId = createHash3("sha256").update(JSON.stringify(["report-scope", scope, result.testId])).digest("hex").slice(0, 16);
     }
   }
   if (!parser.reconcileFilelessRows) return parsed;
@@ -5674,7 +5651,7 @@ function unrecognizedReason(content) {
 }
 
 // src/util/read-text.ts
-import { readFileSync as readFileSync6 } from "fs";
+import { readFileSync as readFileSync5 } from "fs";
 import { gunzipSync } from "zlib";
 function decodeText(buf) {
   if (buf.length >= 2 && buf[0] === 31 && buf[1] === 139) {
@@ -5712,7 +5689,7 @@ function swap16(buf) {
   return out;
 }
 function readTextFile(file) {
-  return decodeText(readFileSync6(file));
+  return decodeText(readFileSync5(file));
 }
 
 // src/application/ingest-reports.ts
@@ -5866,6 +5843,142 @@ async function findOwnNote(call, headers, notesUrl, myId, warn) {
   return void 0;
 }
 
+// src/store/baseline-store.ts
+import { randomUUID } from "crypto";
+import { existsSync as existsSync5, mkdirSync as mkdirSync2, readdirSync as readdirSync2, readFileSync as readFileSync6, rmSync as rmSync3, writeFileSync as writeFileSync3 } from "fs";
+import path10 from "path";
+function baselinePath(storeDir) {
+  return path10.join(storeDir, "action-baseline.json");
+}
+function validBaselineEntry(value) {
+  if (!value || typeof value !== "object") return false;
+  const entry = value;
+  return typeof entry.runId === "string" && (entry.previous === null || usableVerdicts(entry.previous));
+}
+function writeJsonAtomically(file, value) {
+  const temporary = `${file}.tmp-${randomUUID()}`;
+  try {
+    writeFileSync3(temporary, JSON.stringify(value), { encoding: "utf8", flag: "wx" });
+    renameOverSync(temporary, file);
+  } finally {
+    rmSync3(temporary, { force: true });
+  }
+}
+function readJson(file) {
+  if (!existsSync5(file)) return null;
+  try {
+    return { ok: true, value: JSON.parse(readFileSync6(file, "utf8")) };
+  } catch {
+    return { ok: false };
+  }
+}
+function usableVerdicts(value) {
+  return Array.isArray(value) && value.every(
+    (v) => v !== null && typeof v === "object" && typeof v.testId === "string" && typeof v.classification === "string" && Number.isFinite(v.flakeScore)
+  );
+}
+function resolveBaseline(storeDir, runId, file = baselinePath(storeDir)) {
+  const warnings = [];
+  let previous = null;
+  let source = "none";
+  const recorded = readJson(file);
+  const rec = recorded?.ok ? recorded.value : null;
+  if (recorded && (!rec || typeof rec !== "object" || typeof rec.runId !== "string")) {
+    warnings.push("recorded baseline unreadable; treating this as a first run");
+  } else if (runId !== "" && rec?.runId === runId) {
+    if (validBaselineEntry(rec)) {
+      previous = rec.previous;
+      source = "earlier-attempt";
+    } else {
+      warnings.push("recorded baseline unreadable; treating this as a first run");
+    }
+  } else {
+    const earlier = runId !== "" && Array.isArray(rec?.recent) ? rec.recent.find((entry) => validBaselineEntry(entry) && entry.runId === runId) : void 0;
+    if (earlier) return { previous: earlier.previous, source: "earlier-attempt", warnings };
+    const snap = readJson(snapshotPath(storeDir));
+    if (snap?.ok && usableVerdicts(snap.value)) {
+      previous = snap.value;
+      source = "snapshot";
+    } else if (snap !== null) {
+      warnings.push("previous verdict snapshot unreadable \u2014 treating this as a first run");
+    }
+  }
+  return { previous, source, warnings };
+}
+function recordBaseline(storeDir, runId, previous, file = baselinePath(storeDir), keepRecent = 0) {
+  if (runId === "") return;
+  mkdirSync2(path10.dirname(file), { recursive: true });
+  const record = { runId, previous };
+  if (keepRecent > 0) {
+    const saved = readJson(file);
+    if (saved?.ok && validBaselineEntry(saved.value)) {
+      const prior = saved.value;
+      const recent = [
+        prior,
+        ...Array.isArray(prior.recent) ? prior.recent.filter(validBaselineEntry) : []
+      ];
+      record.recent = recent.filter((entry) => entry.runId !== runId).slice(0, keepRecent).map((entry) => ({
+        runId: entry.runId,
+        previous: entry.previous?.map(({ testId, classification, flakeScore: flakeScore2 }) => ({
+          testId,
+          classification,
+          flakeScore: flakeScore2
+        })) ?? null
+      }));
+    }
+  }
+  writeJsonAtomically(file, record);
+}
+function readLegacySnapshot(file, warnings) {
+  if (!existsSync5(file)) return null;
+  let parsed;
+  try {
+    parsed = JSON.parse(readFileSync6(file, "utf8"));
+  } catch (err) {
+    warnings.push(
+      `ignoring unreadable verdict snapshot ${file} (${err.message}) \u2014 no baseline this run, every current flake counts as new; it is rewritten below`
+    );
+    return null;
+  }
+  if (!Array.isArray(parsed)) {
+    warnings.push(
+      `ignoring verdict snapshot ${file}: expected an array \u2014 no baseline this run, every current flake counts as new; it is rewritten below`
+    );
+    return null;
+  }
+  return parsed.filter(
+    (v) => typeof v === "object" && v !== null && typeof v.testId === "string" && typeof v.classification === "string" && Number.isFinite(v.flakeScore)
+  );
+}
+function pruneWorkflowBaselines(dir, maxRuns) {
+  const baselines = readdirSync2(dir, { withFileTypes: true }).filter((entry) => entry.isFile() && /^\d+\.json$/.test(entry.name)).map((entry) => entry.name).sort((a, b) => b.length - a.length || b.localeCompare(a));
+  for (const name of baselines.slice(maxRuns)) rmSync3(path10.join(dir, name), { force: true });
+}
+function updateVerdictState(options, classify2) {
+  const { storeDir, runId, source, maxRuns } = options;
+  const store = new HistoryStore(storeDir);
+  return store.withWriteLock(() => {
+    const snapshot = snapshotPath(storeDir);
+    const cliDirectory = path10.join(storeDir, "ci-baselines");
+    const recordedFile = source === "action" ? baselinePath(storeDir) : /^\d+$/.test(runId) ? path10.join(cliDirectory, `${runId}.json`) : void 0;
+    const warnings = [];
+    const baseline = recordedFile ? resolveBaseline(storeDir, runId, recordedFile) : { previous: readLegacySnapshot(snapshot, warnings), source: "none", warnings };
+    const verdicts = classify2(store);
+    if (recordedFile && baseline.source !== "earlier-attempt") {
+      recordBaseline(
+        storeDir,
+        runId,
+        baseline.previous,
+        recordedFile,
+        source === "action" ? maxRuns - 1 : 0
+      );
+      if (source === "cli") pruneWorkflowBaselines(cliDirectory, maxRuns);
+    }
+    writeJsonAtomically(snapshot, verdicts);
+    return { baseline, verdicts };
+  });
+}
+
 // src/cli/context.ts
 import { spawnSync as spawnSync2 } from "child_process";
 import path11 from "path";
@@ -5903,31 +6016,6 @@ function ciCommitSha(cwd, env = process.env) {
   }
   return gitSha(cwd);
 }
-function readSnapshot(file) {
-  if (!existsSync6(file)) return null;
-  let parsed;
-  try {
-    parsed = JSON.parse(readFileSync7(file, "utf8"));
-  } catch (err) {
-    console.warn(
-      `flakefinder: ignoring unreadable verdict snapshot ${file} (${err.message}) \u2014 no baseline this run, every current flake counts as new; it is rewritten below`
-    );
-    return null;
-  }
-  if (!Array.isArray(parsed)) {
-    console.warn(
-      `flakefinder: ignoring verdict snapshot ${file}: expected an array \u2014 no baseline this run, every current flake counts as new; it is rewritten below`
-    );
-    return null;
-  }
-  return parsed.filter(
-    (v) => typeof v === "object" && v !== null && typeof v.testId === "string" && typeof v.classification === "string"
-  );
-}
-function pruneWorkflowBaselines(dir, maxRuns) {
-  const baselines = readdirSync2(dir, { withFileTypes: true }).filter((entry) => entry.isFile() && /^\d+\.json$/.test(entry.name)).map((entry) => entry.name).sort((a, b) => b.length - a.length || b.localeCompare(a));
-  for (const name of baselines.slice(maxRuns)) rmSync3(path12.join(dir, name), { force: true });
-}
 function ghEscape(s) {
   return s.replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
 }
@@ -5949,7 +6037,7 @@ function registerCi(program, globals, setExitCode) {
       return;
     }
     const store = storeFor(g, cfg);
-    const runId = randomUUID();
+    const runId = randomUUID2();
     const batch = ingestReports(targets, {
       cwd: g.cwd,
       reportScopes: cfg.reportScopes,
@@ -5962,7 +6050,7 @@ function registerCi(program, globals, setExitCode) {
       console.warn(`flakefinder: ${reportDiagnosticMessage(diagnostic)}`);
     }
     const usable = batch.reports.filter(({ record }) => record.results.length > 0);
-    for (const { record } of usable) store.append(record);
+    store.appendBatch(usable.map(({ record }) => record));
     const ingestedFiles = usable.length;
     if (opts.failOnNewFlakes && ingestedFiles === 0) {
       console.error("flakefinder ci: no usable report data for the new-flakes gate");
@@ -5970,12 +6058,25 @@ function registerCi(program, globals, setExitCode) {
       return;
     }
     if (ingestedFiles > 0) store.prune(cfg.maxRuns);
-    const verdicts = classifyAll(
-      store.runs(),
-      cfg,
-      (message) => console.warn(`flakefinder: ${message}`)
+    const { baseline, verdicts } = updateVerdictState(
+      {
+        storeDir: path12.resolve(g.cwd, cfg.storeDir),
+        runId: process.env.GITHUB_RUN_ID?.trim() ?? "",
+        source: "cli",
+        maxRuns: cfg.maxRuns
+      },
+      (fresh) => {
+        const result = classifyAll(
+          fresh.runs(),
+          cfg,
+          (message) => console.warn(`flakefinder: ${message}`)
+        );
+        for (const warning of /* @__PURE__ */ new Set([...store.warnings, ...fresh.warnings])) {
+          console.warn(`flakefinder: ${warning}`);
+        }
+        return result;
+      }
     );
-    printStoreWarnings(store);
     console.log(renderTerminal(verdicts, { color: false, flakesOnly: false }));
     for (const v of verdicts.filter(isFlakyVerdict)) {
       console.log(
@@ -5985,21 +6086,9 @@ function registerCi(program, globals, setExitCode) {
     const reportPath = path12.resolve(g.cwd, "flakefinder-report.json");
     writeFileSync4(reportPath, renderJson(verdicts, cfg), "utf8");
     console.log(`json report \u2192 ${reportPath}`);
-    const storeDir = path12.resolve(g.cwd, cfg.storeDir);
-    const snap = snapshotPath(storeDir);
-    const workflowRunId = process.env.GITHUB_RUN_ID?.trim() ?? "";
-    const baselineDir = path12.join(storeDir, "ci-baselines");
-    const baselineFile = /^\d+$/.test(workflowRunId) ? path12.join(baselineDir, `${workflowRunId}.json`) : null;
-    const baseline = baselineFile ? resolveBaseline(storeDir, workflowRunId, baselineFile) : null;
-    for (const warning of baseline?.warnings ?? []) console.warn(`flakefinder: ${warning}`);
-    const previous = baseline ? baseline.previous : readSnapshot(snap);
+    for (const warning of baseline.warnings) console.warn(`flakefinder: ${warning}`);
+    const previous = baseline.previous;
     const newFlakes = computeNewFlakes(verdicts, previous);
-    mkdirSync3(path12.dirname(snap), { recursive: true });
-    if (baselineFile && baseline?.source !== "earlier-attempt") {
-      recordBaseline(storeDir, workflowRunId, previous, baselineFile);
-      pruneWorkflowBaselines(baselineDir, cfg.maxRuns);
-    }
-    writeFileSync4(snap, JSON.stringify(verdicts), "utf8");
     const gl = gitlabEnvFromProcess();
     if (gl) {
       try {
@@ -6027,7 +6116,7 @@ function registerCi(program, globals, setExitCode) {
 }
 
 // src/cli/commands/ingest.ts
-import { randomUUID as randomUUID2 } from "crypto";
+import { randomUUID as randomUUID3 } from "crypto";
 var RUN_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 function registerIngest(program, globals, setExitCode) {
   program.command("ingest").description("parse report files into the history store").argument("[files...]", "report files (omit to use configured globs)").option("--attempt <n>", "attempt number to record", "1").option("--source <source>", "live | report | action", "report").option(
@@ -6054,7 +6143,7 @@ function registerIngest(program, globals, setExitCode) {
       setExitCode(2);
       return;
     }
-    let runId = randomUUID2();
+    let runId = randomUUID3();
     if (opts.runId != null) {
       if (!RUN_ID_RE.test(opts.runId)) {
         console.error(
@@ -6079,9 +6168,9 @@ function registerIngest(program, globals, setExitCode) {
     for (const diagnostic of diagnostics) {
       console.warn(`flakefinder: ${reportDiagnosticMessage(diagnostic)}`);
     }
-    for (const { record } of batch.reports) {
-      if (record.results.length > 0) store.append(record);
-    }
+    store.appendBatch(
+      batch.reports.map(({ record }) => record).filter((record) => record.results.length > 0)
+    );
     const used = batch.reports.length;
     if (used === 0) {
       console.error(
@@ -6213,13 +6302,13 @@ function registerQuarantine(program, globals, setExitCode) {
 
 // src/runner/wrap.ts
 import { spawn, spawnSync as spawnSync4 } from "child_process";
-import { createHash as createHash6, randomUUID as randomUUID3 } from "crypto";
-import { existsSync as existsSync8, readFileSync as readFileSync8, statSync as statSync6 } from "fs";
+import { createHash as createHash5, randomUUID as randomUUID4 } from "crypto";
+import { existsSync as existsSync7, readFileSync as readFileSync7, statSync as statSync6 } from "fs";
 import path17 from "path";
 
 // src/runner/git-state.ts
 import { spawnSync as spawnSync3 } from "child_process";
-import { createHash as createHash5 } from "crypto";
+import { createHash as createHash4 } from "crypto";
 import { closeSync as closeSync2, lstatSync, openSync as openSync2, readlinkSync, readSync as readSync2, realpathSync as realpathSync3 } from "fs";
 import path14 from "path";
 var GIT_TIMEOUT_MS = 15e3;
@@ -6263,7 +6352,7 @@ function detectCodeState(cwd, exclude = []) {
   const isExcluded = (abs) => excluded.some((e) => abs === e || abs.startsWith(e + path14.sep));
   const dirtyFiles = parsePorcelainZ(status).filter((rel) => !isExcluded(path14.join(root, rel))).sort();
   if (dirtyFiles.length === 0) return { commitSha: head, dirtyFiles };
-  const h = createHash5("sha256");
+  const h = createHash4("sha256");
   const buffer = Buffer.allocUnsafe(128 * 1024);
   for (const rel of dirtyFiles) {
     const abs = path14.join(root, rel);
@@ -6336,7 +6425,7 @@ Runner.prototype.grep = function (pattern, invert) {
 }
 
 // src/runner/pytest-adapter.ts
-import { existsSync as existsSync7, mkdtempSync as mkdtempSync2, statSync as statSync5, writeFileSync as writeFileSync6 } from "fs";
+import { existsSync as existsSync6, mkdtempSync as mkdtempSync2, statSync as statSync5, writeFileSync as writeFileSync6 } from "fs";
 import { tmpdir as tmpdir2 } from "os";
 import path16 from "path";
 function setUpExactDeselect(flags) {
@@ -6410,7 +6499,7 @@ function pytestCacheDisabled(command, cwd, env = process.env) {
       if (file === "pytest.ini" || file === ".pytest.ini") return false;
     }
     const parent = path16.dirname(dir);
-    if (parent === dir || existsSync7(path16.join(dir, ".git"))) return false;
+    if (parent === dir || existsSync6(path16.join(dir, ".git"))) return false;
     dir = parent;
   }
 }
@@ -6466,7 +6555,7 @@ function statOf(file) {
 }
 function shaOf(file) {
   try {
-    return createHash6("sha256").update(readFileSync8(file)).digest("hex");
+    return createHash5("sha256").update(readFileSync7(file)).digest("hex");
   } catch {
     return null;
   }
@@ -6724,7 +6813,7 @@ function spawnCommand(command, cwd, timeoutSeconds, currentChild, env = process.
 }
 async function runLive(command, cfg, opts) {
   const cwd = path17.resolve(opts.cwd);
-  const runId = randomUUID3();
+  const runId = randomUUID4();
   const storeDir = path17.resolve(cwd, cfg.storeDir);
   const { commitSha, dirtyFiles, uncertain } = detectCodeState(cwd, [
     ...[
@@ -6892,7 +6981,7 @@ async function runLive(command, cfg, opts) {
   }
   const store = new HistoryStore(storeDir, opts.onStoreWarning);
   const observed = attempts.filter((record) => record.results.length > 0);
-  for (const record of observed) store.append(record);
+  store.appendBatch(observed);
   if (observed.length > 0) store.prune(cfg.maxRuns);
   const all = classifyAll(store.runs(), cfg, (message) => console.warn(`flakefinder: ${message}`));
   const invocationIds = new Set(attempts.flatMap((r) => r.results.map((t) => t.testId)));
@@ -7027,7 +7116,7 @@ function isBatchCommand(cmd, cwd, env = process.env) {
   for (const dir of dirs) {
     for (const ext of exts) {
       const candidate = dir ? path17.join(dir, cmd + ext) : path17.resolve(cwd, cmd + ext);
-      if (existsSync8(candidate)) return /^\.(?:cmd|bat)$/i.test(ext);
+      if (existsSync7(candidate)) return /^\.(?:cmd|bat)$/i.test(ext);
     }
   }
   return false;
@@ -7245,7 +7334,7 @@ async function main(argv) {
       return;
     }
     const configPath = path18.join(g.cwd, CONFIG_FILE_NAME);
-    if (existsSync9(configPath) && !opts.force) {
+    if (existsSync8(configPath) && !opts.force) {
       console.error(`flakefinder: ${configPath} already exists (use --force to overwrite)`);
       exitCode = 2;
       return;
@@ -7333,7 +7422,7 @@ ${runnerCatalog[runner].hint}`
     });
     const out = path18.resolve(g.cwd, opts.out);
     try {
-      mkdirSync4(path18.dirname(out), { recursive: true });
+      mkdirSync3(path18.dirname(out), { recursive: true });
       writeFileSync7(out, html, "utf8");
     } catch (err) {
       const e = err;

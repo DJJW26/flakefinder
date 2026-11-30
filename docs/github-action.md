@@ -91,8 +91,9 @@ this run's verdicts against a **baseline**: the verdict snapshot of the
 A re-run prefers the cache from an earlier attempt of the same workflow
 run. That cache records the original comparison in
 `action-baseline.json`, so a flake flagged by the first
-attempt can still fail the gate on a later attempt. A new workflow run
-compares against the latest snapshot for its stream.
+attempt can still fail the gate on a later attempt. The Action retains
+recent comparisons per stream, up to the configured history limit. A new
+workflow run compares against the latest snapshot for its stream.
 
 ### Matrix builds and `history-key`
 

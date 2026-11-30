@@ -1,5 +1,5 @@
 import { isFlakyVerdict } from '../engine/classification.js';
-import type { TestVerdict } from '../types.js';
+import type { BaselineVerdict, TestVerdict } from '../types.js';
 import { redact } from '../util/redact.js';
 import { escapeControlChars, truncateCodePoints } from './text.js';
 
@@ -156,7 +156,7 @@ export interface PrCommentOptions {
  */
 export function buildPrComment(
   verdicts: TestVerdict[],
-  previous: TestVerdict[] | null,
+  previous: BaselineVerdict[] | null,
   opts: PrCommentOptions = {},
 ): string {
   const maxRows = opts.maxRows ?? PR_COMMENT_MAX_ROWS;
