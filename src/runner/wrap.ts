@@ -7,6 +7,7 @@ import { discoverReportFiles } from '../application/report-discovery.js';
 import { detectRunner } from '../config.js';
 import { isFlakyVerdict } from '../engine/classification.js';
 import { classifyAll } from '../engine/classify.js';
+import { executedOutcome } from '../engine/evidence.js';
 import {
   ambiguousQuarantineName,
   exclusionArgs,
@@ -733,7 +734,10 @@ export async function runLive(
   for (const record of reconcileReportResults(
     [...attempts].sort((a, b) => a.attempt - b.attempt),
   )) {
-    for (const t of record.results) if (t.status !== 'skip') lastRealStatus.set(t.testId, t.status);
+    for (const test of record.results) {
+      const status = executedOutcome(test);
+      if (status !== undefined && status !== 'skip') lastRealStatus.set(test.testId, status);
+    }
   }
   // Deterministic failure = the test's last real execution failed and nothing
   // proved it flaky. The final attempt ingesting nothing (stale or deleted

@@ -4,7 +4,10 @@
 
 - Redact recognized credential patterns in JSON report configuration,
   including report globs, scope labels, and paths.
-
+- Preserve Go repeat order and the failing aggregate. Use the same effective
+  run outcome in scoring, dashboard totals, and the live gate.
+- Commit CI history and new-flake comparisons under one stream lock so
+  overlapping writers use their own history revision.
 - Group the HTML dashboard by logical run ID and count only runs with test
   results in the history check in `doctor`.
 - Warn on recognized empty reports without saving empty history. Earlier

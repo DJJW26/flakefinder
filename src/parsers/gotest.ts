@@ -9,16 +9,15 @@
  * terminal action) for a test that already finished starts a new run, and each run keeps its
  * own status, elapsed and output. One result per (Package, Test) is emitted, aggregated over
  * its runs, because the engine collapses same-testId rows within a report (last one wins):
- * - any run failed → 'fail', from the FIRST failing run (its output and duration). When other
+ * - any run failed → 'fail', with output from the first failure and duration from the last.
+ *   When other
  *   runs passed, the message starts with "flaky: failed k of n runs in this report" and one
  *   warning per file lists those tests. A failure is never erased by a later pass.
  * - otherwise the LAST run decides ('pass', or 'skip').
- * durationMs = round(elapsed * 1000) from the reported run's terminal event when present,
- * else null (older Go versions only put elapsed on package-level events).
+ * Duration comes from the selected run's terminal event, or is null if unavailable.
  *
- * `attempts` (when a test ran more than once) lists every run's status; because the reported
- * status is 'fail' if any run failed, the failing runs are listed last when the final run
- * passed (see runAttempts), so the last attempt always equals the status.
+ * `attempts` retains the actual order. The independent repeat marker tells the engine
+ * to use the aggregate separately and to count retries only across live attempts.
  *
  * Messages are built from the reported run's 'output' events: ANSI SGR codes, blank lines and
  * go's framing lines (`=== RUN`, `=== PAUSE`/`CONT`/`NAME`, `--- PASS:`/`FAIL:`/`SKIP:`)
@@ -94,19 +93,6 @@ function isBenchmark(test: string): boolean {
 function hasBenchResult(outputs: string[]): boolean {
   // the result line may be split across output events — test the joined text
   return /^Benchmark\S*\s+\d+\s+[\d.]+ \S+\/op\b/m.test(outputs.join(''));
-}
-
-/**
- * `attempts` for a test run several times (`-count=N`): every run's status in
- * order. The runs are independent repeats, not retries, and the reported
- * status is 'fail' when ANY run failed — so when the last run did not fail,
- * the failing runs are moved to the end (otherwise in order) to keep the
- * contract that the last attempt equals the result's status.
- */
-function runAttempts(runs: RunState[], status: TestStatus): TestStatus[] {
-  const statuses = runs.map((r) => r.status!);
-  if (statuses[statuses.length - 1] === status) return statuses;
-  return [...statuses.filter((s) => s !== status), ...statuses.filter((s) => s === status)];
 }
 
 function isFailFamily(status: TestStatus): boolean {
@@ -310,6 +296,7 @@ export const goTestParser: ReportParser = {
         if (output !== undefined) result.message = `${result.message}\n${output}`;
         if (acc.runs.length > 1) {
           // earlier -count runs finished; the crashed one is the last attempt
+          result.independentRepeats = true;
           result.attempts = [...acc.runs.slice(0, -1).map((r) => r.status!), 'error'];
         }
         rows.push({ acc, result, dangling: true, flaky: false });
@@ -322,7 +309,7 @@ export const goTestParser: ReportParser = {
         suite: acc.pkg,
         name: acc.test,
         status: reported.status!,
-        durationMs: reported.durationMs,
+        durationMs: (failed.at(-1) ?? last).durationMs,
       };
       // a pass carries no message: its output is t.Log noise, not a reason
       let message = reported.status === 'pass' ? undefined : messageFromOutputs(reported.outputs);
@@ -332,7 +319,10 @@ export const goTestParser: ReportParser = {
         message = message !== undefined ? `${note}\n${message}` : note;
       }
       if (message !== undefined) result.message = message;
-      if (acc.runs.length > 1) result.attempts = runAttempts(acc.runs, result.status);
+      if (acc.runs.length > 1) {
+        result.independentRepeats = true;
+        result.attempts = acc.runs.map((run) => run.status!);
+      }
       rows.push({ acc, result, dangling: false, flaky: isFlaky });
     }
 

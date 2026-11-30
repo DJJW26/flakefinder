@@ -163,6 +163,7 @@ function isTestResult(result: unknown): boolean {
     isOptionalString(result.file) &&
     isOptionalString(result.playwrightProject) &&
     isOptionalString(result.reportScope) &&
+    (result.independentRepeats === undefined || result.independentRepeats === true) &&
     (result.reportedOutcome === undefined ||
       result.reportedOutcome === 'expected' ||
       result.reportedOutcome === 'unexpected' ||
@@ -485,24 +486,43 @@ export class HistoryStore {
   /** Commit all report records together so a failed write can be retried as a batch. */
   appendBatch(runs: readonly RunRecord[]): void {
     if (runs.length === 0) return;
-    this.withWriteLock(() => {
-      const staged = `${this.path}.batch-${uniqueSuffix()}`;
-      try {
-        if (existsSync(this.path)) copyFileSync(this.path, staged);
-        this.writeRecords(runs, staged);
-        renameOverSync(staged, this.path);
-        this.loaded = false;
-        this.records = [];
-        this.formatVersion = null;
-        this.unreadable = null;
-      } finally {
-        rmSync(staged, { force: true });
+    this.withWriteLock(() => this.appendBatchLocked(runs));
+  }
+
+  /** Commit reports and read their resulting history without admitting another writer. */
+  withBatch<Prepared, Result>(
+    runs: readonly RunRecord[],
+    maxRuns: number,
+    prepare: () => Prepared,
+    finalize: (prepared: Prepared) => Result,
+  ): Result {
+    return this.withWriteLock(() => {
+      const prepared = prepare();
+      if (runs.length > 0) {
+        this.appendBatchLocked(runs);
+        this.pruneLocked(maxRuns);
       }
+      return finalize(prepared);
     });
   }
 
+  private appendBatchLocked(runs: readonly RunRecord[]): void {
+    const staged = `${this.path}.batch-${uniqueSuffix()}`;
+    try {
+      if (existsSync(this.path)) copyFileSync(this.path, staged);
+      this.writeRecords(runs, staged);
+      renameOverSync(staged, this.path);
+      this.loaded = false;
+      this.records = [];
+      this.formatVersion = null;
+      this.unreadable = null;
+    } finally {
+      rmSync(staged, { force: true });
+    }
+  }
+
   /** Serialize snapshot changes with history writes for this store. */
-  withWriteLock<T>(update: () => T): T {
+  private withWriteLock<T>(update: () => T): T {
     this.ensureStoreDir(); // the lock file lives in the store dir — it must exist first
     this.assertWritableFile();
     this.acquireLock();
@@ -552,49 +572,53 @@ export class HistoryStore {
       return;
     }
     try {
-      // fresh read under the lock — the on-disk state may include other
-      // processes' appends made after our load. A separate instance parses
-      // it with the same (line-indexed, single-copy) loader.
-      const fresh = new HistoryStore(path.dirname(this.path), this.onWarning);
-      const source = fresh.runs();
-      if (fresh.unreadable !== null) {
-        if (this.loaded) {
-          // keep the in-memory view, but do not rewrite from it
-          this.warn(`history store unreadable during prune — not pruned: ${this.path}`);
-        } else {
-          this.adopt(fresh);
-        }
-        return;
-      }
-      if (fresh.formatVersion !== null && fresh.formatVersion > STORE_FORMAT_VERSION) {
-        // The current decoder can omit newer records. Rewriting its output could lose data.
-        this.adopt(fresh);
-        this.warn(
-          `history prune skipped for newer store format v${fresh.formatVersion}: ${this.path}`,
-        );
-        return;
-      }
-      const keep = lastRuns(source, maxRuns);
-      if (keep.length === source.length) {
-        this.adopt(fresh);
-        return;
-      }
-      const version = STORE_FORMAT_VERSION;
-      const tmp = `${this.path}.tmp`;
-      const fd = openSync(tmp, 'w');
-      try {
-        writeFileSync(fd, `${JSON.stringify({ version })}\n`, 'utf8');
-        for (const r of keep) writeFileSync(fd, `${JSON.stringify(r)}\n`, 'utf8');
-      } finally {
-        closeSync(fd);
-      }
-      renameOverSync(tmp, this.path);
-      this.adopt(fresh);
-      this.records = keep;
-      this.formatVersion = version;
+      this.pruneLocked(maxRuns);
     } finally {
       this.releaseLock();
     }
+  }
+
+  private pruneLocked(maxRuns: number): void {
+    // fresh read under the lock — the on-disk state may include other
+    // processes' appends made after our load. A separate instance parses
+    // it with the same (line-indexed, single-copy) loader.
+    const fresh = new HistoryStore(path.dirname(this.path), this.onWarning);
+    const source = fresh.runs();
+    if (fresh.unreadable !== null) {
+      if (this.loaded) {
+        // keep the in-memory view, but do not rewrite from it
+        this.warn(`history store unreadable during prune — not pruned: ${this.path}`);
+      } else {
+        this.adopt(fresh);
+      }
+      return;
+    }
+    if (fresh.formatVersion !== null && fresh.formatVersion > STORE_FORMAT_VERSION) {
+      // The current decoder can omit newer records. Rewriting its output could lose data.
+      this.adopt(fresh);
+      this.warn(
+        `history prune skipped for newer store format v${fresh.formatVersion}: ${this.path}`,
+      );
+      return;
+    }
+    const keep = lastRuns(source, maxRuns);
+    if (keep.length === source.length) {
+      this.adopt(fresh);
+      return;
+    }
+    const version = STORE_FORMAT_VERSION;
+    const tmp = `${this.path}.tmp`;
+    const fd = openSync(tmp, 'w');
+    try {
+      writeFileSync(fd, `${JSON.stringify({ version })}\n`, 'utf8');
+      for (const r of keep) writeFileSync(fd, `${JSON.stringify(r)}\n`, 'utf8');
+    } finally {
+      closeSync(fd);
+    }
+    renameOverSync(tmp, this.path);
+    this.adopt(fresh);
+    this.records = keep;
+    this.formatVersion = version;
   }
 
   /** Resync this instance's view to a fresh read of the same store. */

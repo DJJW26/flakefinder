@@ -985,7 +985,7 @@ function isOptionalString(value) {
   return value === void 0 || typeof value === "string";
 }
 function isTestResult(result) {
-  return isJsonObject(result) && typeof result.testId === "string" && typeof result.suite === "string" && typeof result.name === "string" && isTestStatus(result.status) && (result.durationMs === null || Number.isFinite(result.durationMs)) && isOptionalString(result.message) && isOptionalString(result.stack) && isOptionalString(result.file) && isOptionalString(result.playwrightProject) && isOptionalString(result.reportScope) && (result.reportedOutcome === void 0 || result.reportedOutcome === "expected" || result.reportedOutcome === "unexpected" || result.reportedOutcome === "flaky" || result.reportedOutcome === "skipped") && (result.attempts === void 0 || Array.isArray(result.attempts) && result.attempts.every(isTestStatus));
+  return isJsonObject(result) && typeof result.testId === "string" && typeof result.suite === "string" && typeof result.name === "string" && isTestStatus(result.status) && (result.durationMs === null || Number.isFinite(result.durationMs)) && isOptionalString(result.message) && isOptionalString(result.stack) && isOptionalString(result.file) && isOptionalString(result.playwrightProject) && isOptionalString(result.reportScope) && (result.independentRepeats === void 0 || result.independentRepeats === true) && (result.reportedOutcome === void 0 || result.reportedOutcome === "expected" || result.reportedOutcome === "unexpected" || result.reportedOutcome === "flaky" || result.reportedOutcome === "skipped") && (result.attempts === void 0 || Array.isArray(result.attempts) && result.attempts.every(isTestStatus));
 }
 function hasValidRunData(record) {
   return typeof record.runId === "string" && typeof record.timestamp === "string" && // Older or hand-authored history can omit execution metadata.
@@ -1245,20 +1245,32 @@ var HistoryStore = class _HistoryStore {
   /** Commit all report records together so a failed write can be retried as a batch. */
   appendBatch(runs) {
     if (runs.length === 0) return;
-    this.withWriteLock(() => {
-      const staged = `${this.path}.batch-${uniqueSuffix()}`;
-      try {
-        if (existsSync3(this.path)) copyFileSync(this.path, staged);
-        this.writeRecords(runs, staged);
-        renameOverSync(staged, this.path);
-        this.loaded = false;
-        this.records = [];
-        this.formatVersion = null;
-        this.unreadable = null;
-      } finally {
-        rmSync2(staged, { force: true });
+    this.withWriteLock(() => this.appendBatchLocked(runs));
+  }
+  /** Commit reports and read their resulting history without admitting another writer. */
+  withBatch(runs, maxRuns, prepare, finalize) {
+    return this.withWriteLock(() => {
+      const prepared = prepare();
+      if (runs.length > 0) {
+        this.appendBatchLocked(runs);
+        this.pruneLocked(maxRuns);
       }
+      return finalize(prepared);
     });
+  }
+  appendBatchLocked(runs) {
+    const staged = `${this.path}.batch-${uniqueSuffix()}`;
+    try {
+      if (existsSync3(this.path)) copyFileSync(this.path, staged);
+      this.writeRecords(runs, staged);
+      renameOverSync(staged, this.path);
+      this.loaded = false;
+      this.records = [];
+      this.formatVersion = null;
+      this.unreadable = null;
+    } finally {
+      rmSync2(staged, { force: true });
+    }
   }
   /** Serialize snapshot changes with history writes for this store. */
   withWriteLock(update) {
@@ -1306,46 +1318,49 @@ var HistoryStore = class _HistoryStore {
       return;
     }
     try {
-      const fresh = new _HistoryStore(path6.dirname(this.path), this.onWarning);
-      const source = fresh.runs();
-      if (fresh.unreadable !== null) {
-        if (this.loaded) {
-          this.warn(`history store unreadable during prune \u2014 not pruned: ${this.path}`);
-        } else {
-          this.adopt(fresh);
-        }
-        return;
-      }
-      if (fresh.formatVersion !== null && fresh.formatVersion > STORE_FORMAT_VERSION) {
-        this.adopt(fresh);
-        this.warn(
-          `history prune skipped for newer store format v${fresh.formatVersion}: ${this.path}`
-        );
-        return;
-      }
-      const keep = lastRuns(source, maxRuns);
-      if (keep.length === source.length) {
-        this.adopt(fresh);
-        return;
-      }
-      const version = STORE_FORMAT_VERSION;
-      const tmp = `${this.path}.tmp`;
-      const fd = openSync(tmp, "w");
-      try {
-        writeFileSync2(fd, `${JSON.stringify({ version })}
-`, "utf8");
-        for (const r of keep) writeFileSync2(fd, `${JSON.stringify(r)}
-`, "utf8");
-      } finally {
-        closeSync(fd);
-      }
-      renameOverSync(tmp, this.path);
-      this.adopt(fresh);
-      this.records = keep;
-      this.formatVersion = version;
+      this.pruneLocked(maxRuns);
     } finally {
       this.releaseLock();
     }
+  }
+  pruneLocked(maxRuns) {
+    const fresh = new _HistoryStore(path6.dirname(this.path), this.onWarning);
+    const source = fresh.runs();
+    if (fresh.unreadable !== null) {
+      if (this.loaded) {
+        this.warn(`history store unreadable during prune \u2014 not pruned: ${this.path}`);
+      } else {
+        this.adopt(fresh);
+      }
+      return;
+    }
+    if (fresh.formatVersion !== null && fresh.formatVersion > STORE_FORMAT_VERSION) {
+      this.adopt(fresh);
+      this.warn(
+        `history prune skipped for newer store format v${fresh.formatVersion}: ${this.path}`
+      );
+      return;
+    }
+    const keep = lastRuns(source, maxRuns);
+    if (keep.length === source.length) {
+      this.adopt(fresh);
+      return;
+    }
+    const version = STORE_FORMAT_VERSION;
+    const tmp = `${this.path}.tmp`;
+    const fd = openSync(tmp, "w");
+    try {
+      writeFileSync2(fd, `${JSON.stringify({ version })}
+`, "utf8");
+      for (const r of keep) writeFileSync2(fd, `${JSON.stringify(r)}
+`, "utf8");
+    } finally {
+      closeSync(fd);
+    }
+    renameOverSync(tmp, this.path);
+    this.adopt(fresh);
+    this.records = keep;
+    this.formatVersion = version;
   }
   /** Resync this instance's view to a fresh read of the same store. */
   adopt(fresh) {
@@ -1587,6 +1602,33 @@ function reconcileReportResults(records, warn) {
   });
 }
 
+// src/engine/evidence.ts
+var STATUSES = /* @__PURE__ */ new Set(["pass", "fail", "skip", "error"]);
+function executionStatuses(r) {
+  if (!Array.isArray(r.attempts)) return [r.status];
+  const statuses = r.attempts.filter((s) => STATUSES.has(s));
+  if ((r.reportedOutcome || r.independentRepeats) && statuses.length > 0) return statuses;
+  if (statuses[statuses.length - 1] !== r.status) statuses.push(r.status);
+  return statuses.length < 2 ? [r.status] : statuses;
+}
+function reportedAggregate(result) {
+  if (result.reportedOutcome || result.independentRepeats && result.status !== "skip") {
+    return result.status;
+  }
+  return void 0;
+}
+function effectiveRunStatus(execution, aggregateStatus) {
+  return aggregateStatus ?? execution;
+}
+function executedOutcome(result) {
+  const executions = executionStatuses(result);
+  for (let i = executions.length - 1; i >= 0; i--) {
+    const status = executions[i];
+    if (status !== "skip") return effectiveRunStatus(status, reportedAggregate(result));
+  }
+  return void 0;
+}
+
 // src/engine/runs.ts
 function groupRuns(records) {
   const groups = /* @__PURE__ */ new Map();
@@ -1616,14 +1658,15 @@ function summarizeRuns(records, limit) {
     const outcomes = /* @__PURE__ */ new Map();
     for (const record of reconcileReportResults(group.records)) {
       for (const result of record.results) {
-        if (result.status !== "skip") outcomes.set(result.testId, result.status);
+        const status = executedOutcome(result);
+        if (status !== void 0) outcomes.set(result.testId, status);
       }
     }
     let passCount = 0;
     let failCount = 0;
     for (const status of outcomes.values()) {
       if (status === "pass") passCount++;
-      else failCount++;
+      else if (status !== "skip") failCount++;
     }
     return {
       runId: group.start.runId,
@@ -1663,14 +1706,6 @@ var FAIL_FAMILY = /* @__PURE__ */ new Set(["fail", "error"]);
 function isFail(status) {
   return FAIL_FAMILY.has(status);
 }
-var STATUSES = /* @__PURE__ */ new Set(["pass", "fail", "skip", "error"]);
-function executionStatuses(r) {
-  if (!Array.isArray(r.attempts)) return [r.status];
-  const statuses = r.attempts.filter((s) => STATUSES.has(s));
-  if (r.reportedOutcome && statuses.length > 0) return statuses;
-  if (statuses[statuses.length - 1] !== r.status) statuses.push(r.status);
-  return statuses.length < 2 ? [r.status] : statuses;
-}
 function collectHistories(sortedRuns, warn) {
   const byId = /* @__PURE__ */ new Map();
   for (const run of reconcileReportResults(sortedRuns, warn)) {
@@ -1685,9 +1720,14 @@ function collectHistories(sortedRuns, warn) {
       h.suite = r.suite;
       h.name = r.name;
       const statuses = executionStatuses(r);
-      const aggregateStatus = r.reportedOutcome ? r.status : void 0;
+      const aggregateStatus = reportedAggregate(r);
       const reportedFlaky = r.reportedOutcome === "flaky" && statuses.includes("pass") && statuses.some(isFail);
       const durationIndex = aggregateStatus === void 0 ? statuses.length - 1 : statuses.lastIndexOf(aggregateStatus);
+      const firstExecuted = r.independentRepeats ? statuses.findIndex((status) => status !== "skip") : -1;
+      let lastExecuted = statuses.length - 1;
+      if (r.independentRepeats) {
+        while (statuses[lastExecuted] === "skip") lastExecuted--;
+      }
       statuses.forEach((status, sub) => {
         h.observations.push({
           runId: run.runId,
@@ -1697,6 +1737,7 @@ function collectHistories(sortedRuns, warn) {
           sub,
           final: sub === statuses.length - 1,
           ...aggregateStatus === void 0 ? {} : { aggregateStatus, reportedFlaky },
+          ...r.independentRepeats ? { repeatBoundary: { first: sub === firstExecuted, last: sub === lastExecuted } } : {},
           commitSha: run.commitSha,
           message: r.message,
           durationMs: sub === durationIndex ? r.durationMs ?? void 0 : void 0
@@ -1721,7 +1762,8 @@ function collapsePerAttempt(observations) {
 function collapsePerRun(collapsed) {
   const perRun = /* @__PURE__ */ new Map();
   for (const o of collapsed) {
-    perRun.set(o.runId, o.aggregateStatus === void 0 ? o : { ...o, status: o.aggregateStatus });
+    const status = effectiveRunStatus(o.status, o.aggregateStatus);
+    perRun.set(o.runId, status === o.status ? o : { ...o, status });
   }
   return [...perRun.values()];
 }
@@ -1745,10 +1787,12 @@ function countRetryRescues(collapsed) {
   for (let i = 1; i < collapsed.length; i++) {
     const prev = collapsed[i - 1];
     const cur = collapsed[i];
-    const consecutive = cur.attempt === prev.attempt && cur.sub === prev.sub + 1 || prev.final && cur.attempt === prev.attempt + 1 && cur.sub === 0;
-    if (prev.runId === cur.runId && consecutive && isFail(prev.status) && !isFail(cur.status)) {
-      rescues++;
-    }
+    if (prev.runId !== cur.runId) continue;
+    const withinReport = !cur.repeatBoundary && cur.attempt === prev.attempt && cur.sub === prev.sub + 1;
+    const acrossAttempts = (prev.repeatBoundary?.last ?? prev.final) && cur.attempt === prev.attempt + 1 && (cur.repeatBoundary?.first ?? cur.sub === 0);
+    const before = prev.repeatBoundary ? effectiveRunStatus(prev.status, prev.aggregateStatus) : prev.status;
+    const after = cur.repeatBoundary ? effectiveRunStatus(cur.status, cur.aggregateStatus) : cur.status;
+    if ((withinReport || acrossAttempts) && isFail(before) && !isFail(after)) rescues++;
   }
   return rescues;
 }
@@ -1756,7 +1800,9 @@ function directionChanges(collapsed) {
   const visits = [];
   for (const o of collapsed) {
     const state = o.commitSha !== void 0 ? `sha:${o.commitSha}` : `run:${o.runId}`;
-    const fail = isFail(o.status);
+    const fail = isFail(
+      o.repeatBoundary ? effectiveRunStatus(o.status, o.aggregateStatus) : o.status
+    );
     const last = visits[visits.length - 1];
     if (!last || last.state !== state) visits.push({ state, fail, since: o.timestamp });
     else if (last.fail !== fail) {
@@ -3973,11 +4019,6 @@ function isBenchmark(test) {
 function hasBenchResult(outputs) {
   return /^Benchmark\S*\s+\d+\s+[\d.]+ \S+\/op\b/m.test(outputs.join(""));
 }
-function runAttempts(runs, status) {
-  const statuses = runs.map((r) => r.status);
-  if (statuses[statuses.length - 1] === status) return statuses;
-  return [...statuses.filter((s) => s !== status), ...statuses.filter((s) => s === status)];
-}
 function isFailFamily(status) {
   return status === "fail" || status === "error";
 }
@@ -4113,6 +4154,7 @@ var goTestParser = {
         if (output !== void 0) result2.message = `${result2.message}
 ${output}`;
         if (acc.runs.length > 1) {
+          result2.independentRepeats = true;
           result2.attempts = [...acc.runs.slice(0, -1).map((r) => r.status), "error"];
         }
         rows.push({ acc, result: result2, dangling: true, flaky: false });
@@ -4125,7 +4167,7 @@ ${output}`;
         suite: acc.pkg,
         name: acc.test,
         status: reported.status,
-        durationMs: reported.durationMs
+        durationMs: (failed.at(-1) ?? last).durationMs
       };
       let message = reported.status === "pass" ? void 0 : messageFromOutputs(reported.outputs);
       const isFlaky = failed.length > 0 && acc.runs.some((r) => r.status === "pass");
@@ -4135,7 +4177,10 @@ ${output}`;
 ${message}` : note;
       }
       if (message !== void 0) result.message = message;
-      if (acc.runs.length > 1) result.attempts = runAttempts(acc.runs, result.status);
+      if (acc.runs.length > 1) {
+        result.independentRepeats = true;
+        result.attempts = acc.runs.map((run) => run.status);
+      }
       rows.push({ acc, result, dangling: false, flaky: isFlaky });
     }
     const hasChildren = /* @__PURE__ */ new Set();
@@ -5992,29 +6037,37 @@ function pruneWorkflowBaselines(dir, maxRuns) {
   const baselines = readdirSync2(dir, { withFileTypes: true }).filter((entry) => entry.isFile() && /^\d+\.json$/.test(entry.name)).map((entry) => entry.name).sort((a, b) => b.length - a.length || b.localeCompare(a));
   for (const name of baselines.slice(maxRuns)) rmSync3(path10.join(dir, name), { force: true });
 }
-function updateVerdictState(options, classify2) {
+function updateVerdictState(options, records, classify2) {
   const { storeDir, runId, source, maxRuns } = options;
   const store = new HistoryStore(storeDir);
-  return store.withWriteLock(() => {
-    const snapshot = snapshotPath(storeDir);
-    const cliDirectory = path10.join(storeDir, "ci-baselines");
-    const recordedFile = source === "action" ? baselinePath(storeDir) : /^\d+$/.test(runId) ? path10.join(cliDirectory, `${runId}.json`) : void 0;
-    const warnings = [];
-    const baseline = recordedFile ? resolveBaseline(storeDir, runId, recordedFile) : { previous: readLegacySnapshot(snapshot, warnings), source: "none", warnings };
-    const verdicts = classify2(store);
-    if (recordedFile && baseline.source !== "earlier-attempt") {
-      recordBaseline(
-        storeDir,
-        runId,
-        baseline.previous,
-        recordedFile,
-        source === "action" ? maxRuns - 1 : 0
-      );
-      if (source === "cli") pruneWorkflowBaselines(cliDirectory, maxRuns);
+  const snapshot = snapshotPath(storeDir);
+  const cliDirectory = path10.join(storeDir, "ci-baselines");
+  return store.withBatch(
+    records,
+    maxRuns,
+    () => {
+      const recordedFile = source === "action" ? baselinePath(storeDir) : /^\d+$/.test(runId) ? path10.join(cliDirectory, `${runId}.json`) : void 0;
+      const warnings = [];
+      const baseline = recordedFile ? resolveBaseline(storeDir, runId, recordedFile) : { previous: readLegacySnapshot(snapshot, warnings), source: "none", warnings };
+      if (recordedFile && baseline.source !== "earlier-attempt") {
+        recordBaseline(
+          storeDir,
+          runId,
+          baseline.previous,
+          recordedFile,
+          source === "action" ? maxRuns - 1 : 0
+        );
+        if (source === "cli") pruneWorkflowBaselines(cliDirectory, maxRuns);
+      }
+      return baseline;
+    },
+    (baseline) => {
+      const history = store.runs();
+      const verdicts = classify2(history);
+      writeJsonAtomically(snapshot, verdicts);
+      return { baseline, verdicts, history, warnings: store.warnings };
     }
-    writeJsonAtomically(snapshot, verdicts);
-    return { baseline, verdicts };
-  });
+  );
 }
 
 // src/cli/context.ts
@@ -6074,7 +6127,6 @@ function registerCi(program, globals, setExitCode) {
       setExitCode(2);
       return;
     }
-    const store = storeFor(g, cfg);
     const runId = randomUUID2();
     const batch = ingestReports(targets, {
       cwd: g.cwd,
@@ -6088,33 +6140,23 @@ function registerCi(program, globals, setExitCode) {
       console.warn(`flakefinder: ${reportDiagnosticMessage(diagnostic)}`);
     }
     const usable = batch.reports.filter(({ record }) => record.results.length > 0);
-    store.appendBatch(usable.map(({ record }) => record));
     const ingestedFiles = usable.length;
     if (opts.failOnNewFlakes && ingestedFiles === 0) {
       console.error("flakefinder ci: no usable report data for the new-flakes gate");
       setExitCode(2);
       return;
     }
-    if (ingestedFiles > 0) store.prune(cfg.maxRuns);
-    const { baseline, verdicts } = updateVerdictState(
+    const { baseline, verdicts, warnings } = updateVerdictState(
       {
         storeDir: path12.resolve(g.cwd, cfg.storeDir),
         runId: process.env.GITHUB_RUN_ID?.trim() ?? "",
         source: "cli",
         maxRuns: cfg.maxRuns
       },
-      (fresh) => {
-        const result = classifyAll(
-          fresh.runs(),
-          cfg,
-          (message) => console.warn(`flakefinder: ${message}`)
-        );
-        for (const warning of /* @__PURE__ */ new Set([...store.warnings, ...fresh.warnings])) {
-          console.warn(`flakefinder: ${warning}`);
-        }
-        return result;
-      }
+      usable.map(({ record }) => record),
+      (history) => classifyAll(history, cfg, (message) => console.warn(`flakefinder: ${message}`))
     );
+    for (const warning of warnings) console.warn(`flakefinder: ${warning}`);
     console.log(renderTerminal(verdicts, { color: false, flakesOnly: false }));
     for (const v of verdicts.filter(isFlakyVerdict)) {
       console.log(
@@ -7035,7 +7077,10 @@ async function runLive(command, cfg, opts) {
   for (const record of reconcileReportResults(
     [...attempts].sort((a, b) => a.attempt - b.attempt)
   )) {
-    for (const t of record.results) if (t.status !== "skip") lastRealStatus.set(t.testId, t.status);
+    for (const test of record.results) {
+      const status = executedOutcome(test);
+      if (status !== void 0 && status !== "skip") lastRealStatus.set(test.testId, status);
+    }
   }
   const gated = verdicts.filter(
     (v) => lastRealStatus.has(v.testId) && !quarantinedIds.has(v.testId)

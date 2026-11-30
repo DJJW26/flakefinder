@@ -14,7 +14,7 @@ import { renderTerminal } from '../../report/terminal.js';
 import { escapeControlChars } from '../../report/text.js';
 import { updateVerdictState } from '../../store/baseline-store.js';
 import { redact } from '../../util/redact.js';
-import { type Globals, gitSha, resolveCfg, storeFor } from '../context.js';
+import { type Globals, gitSha, resolveCfg } from '../context.js';
 
 const SHA_RE = /^[0-9a-f]{7,64}$/i;
 
@@ -64,7 +64,6 @@ export function registerCi(
         setExitCode(2);
         return;
       }
-      const store = storeFor(g, cfg);
       const runId = randomUUID();
       const batch = ingestReports(targets, {
         cwd: g.cwd,
@@ -78,31 +77,24 @@ export function registerCi(
         console.warn(`flakefinder: ${reportDiagnosticMessage(diagnostic)}`);
       }
       const usable = batch.reports.filter(({ record }) => record.results.length > 0);
-      store.appendBatch(usable.map(({ record }) => record));
       const ingestedFiles = usable.length;
       if (opts.failOnNewFlakes && ingestedFiles === 0) {
         console.error('flakefinder ci: no usable report data for the new-flakes gate');
         setExitCode(2);
         return;
       }
-      if (ingestedFiles > 0) store.prune(cfg.maxRuns);
-      const { baseline, verdicts } = updateVerdictState(
+      const { baseline, verdicts, warnings } = updateVerdictState(
         {
           storeDir: path.resolve(g.cwd, cfg.storeDir),
           runId: process.env.GITHUB_RUN_ID?.trim() ?? '',
           source: 'cli',
           maxRuns: cfg.maxRuns,
         },
-        (fresh) => {
-          const result = classifyAll(fresh.runs(), cfg, (message) =>
-            console.warn(`flakefinder: ${message}`),
-          );
-          for (const warning of new Set([...store.warnings, ...fresh.warnings])) {
-            console.warn(`flakefinder: ${warning}`);
-          }
-          return result;
-        },
+        usable.map(({ record }) => record),
+        (history) =>
+          classifyAll(history, cfg, (message) => console.warn(`flakefinder: ${message}`)),
       );
+      for (const warning of warnings) console.warn(`flakefinder: ${warning}`);
 
       console.log(renderTerminal(verdicts, { color: false, flakesOnly: false }));
 

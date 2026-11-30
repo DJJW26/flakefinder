@@ -189,6 +189,12 @@ describe('runAction (QA ACT-14)', () => {
       write.mockRestore();
     }
 
+    writeFileSync(report, junit('pass'));
+    const interleaved = deps(ws, { ...env, GITHUB_RUN_ID: '12' });
+    await runAction(interleaved.deps);
+    expect(interleaved.rec.outputs['new-flaky-count']).toBe(0);
+
+    writeFileSync(report, junit('fail'));
     const retry = deps(ws, { ...env, GITHUB_RUN_ID: '11', GITHUB_RUN_ATTEMPT: '2' });
     await runAction(retry.deps);
 

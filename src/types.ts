@@ -38,6 +38,8 @@ export interface TestCaseResult {
    * supplied a separate aggregate outcome. Absent when the test ran once.
    */
   attempts?: TestStatus[];
+  /** Ordered, independent executions from one report, such as Go's -count. */
+  independentRepeats?: true;
   /** Playwright aggregate verdict when it differs from the chronological attempts. */
   reportedOutcome?: 'expected' | 'unexpected' | 'flaky' | 'skipped';
 }

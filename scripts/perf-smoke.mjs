@@ -1,16 +1,17 @@
 /**
  * Performance smoke (B5): regenerates a worst-case history store (300 runs ×
  * 500 tests = 150,000 observations, ~13 MB) and asserts the CLI's report and
- * dashboard paths stay well under their measured budgets (~270 ms locally;
- * ceilings are generous for CI variance). Failing this means a performance
+ * dashboard paths stay within generous CI budgets. The same populated store
+ * is used to time small and large CI writes, including two competing writers. Failing this means a performance
  * regression shipped — fail loudly.
  */
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const CLI = path.join(ROOT, 'dist', 'cli.js');
@@ -18,6 +19,33 @@ const RUNS = 300;
 const TESTS = 500;
 const BUDGET_REPORT_MS = 5_000;
 const BUDGET_HTML_MS = 5_000;
+const BUDGET_INGEST_MS = 5_000;
+const runCli = promisify(execFile);
+
+function reportWorkspace(parent, name, count, storeDir) {
+  const dir = path.join(parent, name);
+  mkdirSync(dir);
+  writeFileSync(
+    path.join(dir, 'flakefinder.config.json'),
+    JSON.stringify({ storeDir, reports: ['report-*.xml'] }),
+  );
+  for (let i = 0; i < count; i++) {
+    writeFileSync(
+      path.join(dir, `report-${i}.xml`),
+      `<testsuite name="perf"><testcase name="${name}-${i}"/></testsuite>`,
+    );
+  }
+  return dir;
+}
+
+async function runCi(dir, runId) {
+  const started = performance.now();
+  await runCli(process.execPath, [CLI, '--cwd', dir, 'ci', '--no-color'], {
+    timeout: BUDGET_INGEST_MS,
+    env: { ...process.env, GITHUB_RUN_ID: runId },
+  });
+  return performance.now() - started;
+}
 
 function timed(label, fn) {
   const t0 = performance.now();
@@ -85,6 +113,18 @@ try {
     TESTS,
     'Dashboard did not read the generated history',
   );
+
+  const one = reportWorkspace(dir, 'one-report', 1, storeDir);
+  const many = reportWorkspace(dir, 'many-reports', 32, storeDir);
+  console.log(`  ci with one report: ${(await runCi(one, '1')).toFixed(0)} ms`);
+  console.log(`  ci with 32 reports: ${(await runCi(many, '2')).toFixed(0)} ms`);
+  const concurrent = await Promise.allSettled([runCi(one, '3'), runCi(many, '4')]);
+  for (const result of concurrent) {
+    if (result.status === 'rejected') throw result.reason;
+  }
+  for (const [index, result] of concurrent.entries()) {
+    console.log(`  concurrent ci writer ${index + 1}: ${result.value.toFixed(0)} ms`);
+  }
 
   if (reportMs > BUDGET_REPORT_MS) {
     console.error(`FAIL: report took ${reportMs.toFixed(0)} ms (budget ${BUDGET_REPORT_MS})`);

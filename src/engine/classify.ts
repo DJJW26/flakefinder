@@ -3,13 +3,13 @@ import type {
   Observation,
   ResolvedConfig,
   RunRecord,
-  TestCaseResult,
   TestHistory,
   TestStatus,
   TestTag,
   TestVerdict,
 } from '../types.js';
 import { reconcileReportResults } from '../util/project-results.js';
+import { effectiveRunStatus, executionStatuses, reportedAggregate } from './evidence.js';
 import { groupRuns } from './runs.js';
 import { durationStats, median } from './stats.js';
 
@@ -35,6 +35,7 @@ interface Execution extends Observation {
   final: boolean;
   aggregateStatus?: TestStatus;
   reportedFlaky?: boolean;
+  repeatBoundary?: { first: boolean; last: boolean };
 }
 
 interface ExecutionHistory {
@@ -44,22 +45,6 @@ interface ExecutionHistory {
   file?: string;
   reportScope?: string;
   observations: Execution[];
-}
-
-const STATUSES: ReadonlySet<string> = new Set(['pass', 'fail', 'skip', 'error']);
-
-/**
- * The executions a result stands for, oldest first. In-report retries
- * (`attempts`, PLAN §5) expand into one execution each; the final one is
- * normally the result's `status`. An explicit aggregate outcome is tracked
- * separately so it cannot create a fictional retry execution.
- */
-function executionStatuses(r: TestCaseResult): TestStatus[] {
-  if (!Array.isArray(r.attempts)) return [r.status];
-  const statuses = r.attempts.filter((s): s is TestStatus => STATUSES.has(s as string));
-  if (r.reportedOutcome && statuses.length > 0) return statuses;
-  if (statuses[statuses.length - 1] !== r.status) statuses.push(r.status);
-  return statuses.length < 2 ? [r.status] : statuses;
 }
 
 function collectHistories(
@@ -79,11 +64,18 @@ function collectHistories(
       h.suite = r.suite;
       h.name = r.name;
       const statuses = executionStatuses(r);
-      const aggregateStatus = r.reportedOutcome ? r.status : undefined;
+      const aggregateStatus = reportedAggregate(r);
       const reportedFlaky =
         r.reportedOutcome === 'flaky' && statuses.includes('pass') && statuses.some(isFail);
       const durationIndex =
         aggregateStatus === undefined ? statuses.length - 1 : statuses.lastIndexOf(aggregateStatus);
+      const firstExecuted = r.independentRepeats
+        ? statuses.findIndex((status) => status !== 'skip')
+        : -1;
+      let lastExecuted = statuses.length - 1;
+      if (r.independentRepeats) {
+        while (statuses[lastExecuted] === 'skip') lastExecuted--;
+      }
       statuses.forEach((status, sub) => {
         h.observations.push({
           runId: run.runId,
@@ -93,6 +85,9 @@ function collectHistories(
           sub,
           final: sub === statuses.length - 1,
           ...(aggregateStatus === undefined ? {} : { aggregateStatus, reportedFlaky }),
+          ...(r.independentRepeats
+            ? { repeatBoundary: { first: sub === firstExecuted, last: sub === lastExecuted } }
+            : {}),
           commitSha: run.commitSha,
           message: r.message,
           durationMs: sub === durationIndex ? (r.durationMs ?? undefined) : undefined,
@@ -112,7 +107,14 @@ export function buildHistories(runs: RunRecord[]): TestHistory[] {
   return collectHistories(groupRuns(runs).flatMap((group) => group.records)).map((h) => ({
     ...h,
     observations: h.observations.map(
-      ({ sub: _sub, final: _final, aggregateStatus: _status, reportedFlaky: _flaky, ...o }) => o,
+      ({
+        sub: _sub,
+        final: _final,
+        aggregateStatus: _status,
+        reportedFlaky: _flaky,
+        repeatBoundary: _repeatBoundary,
+        ...o
+      }) => o,
     ),
   }));
 }
@@ -145,7 +147,8 @@ function collapsePerRun(collapsed: Execution[]): Execution[] {
   const perRun = new Map<string, Execution>();
   for (const o of collapsed) {
     // Groups are contiguous and attempts ascending.
-    perRun.set(o.runId, o.aggregateStatus === undefined ? o : { ...o, status: o.aggregateStatus });
+    const status = effectiveRunStatus(o.status, o.aggregateStatus);
+    perRun.set(o.runId, status === o.status ? o : { ...o, status });
   }
   return [...perRun.values()];
 }
@@ -176,12 +179,20 @@ function countRetryRescues(collapsed: Execution[]): number {
   for (let i = 1; i < collapsed.length; i++) {
     const prev = collapsed[i - 1]!;
     const cur = collapsed[i]!;
-    const consecutive =
-      (cur.attempt === prev.attempt && cur.sub === prev.sub + 1) ||
-      (prev.final && cur.attempt === prev.attempt + 1 && cur.sub === 0);
-    if (prev.runId === cur.runId && consecutive && isFail(prev.status) && !isFail(cur.status)) {
-      rescues++;
-    }
+    if (prev.runId !== cur.runId) continue;
+    const withinReport =
+      !cur.repeatBoundary && cur.attempt === prev.attempt && cur.sub === prev.sub + 1;
+    const acrossAttempts =
+      (prev.repeatBoundary?.last ?? prev.final) &&
+      cur.attempt === prev.attempt + 1 &&
+      (cur.repeatBoundary?.first ?? cur.sub === 0);
+    const before = prev.repeatBoundary
+      ? effectiveRunStatus(prev.status, prev.aggregateStatus)
+      : prev.status;
+    const after = cur.repeatBoundary
+      ? effectiveRunStatus(cur.status, cur.aggregateStatus)
+      : cur.status;
+    if ((withinReport || acrossAttempts) && isFail(before) && !isFail(after)) rescues++;
   }
   return rescues;
 }
@@ -203,7 +214,9 @@ function directionChanges(collapsed: Execution[]): {
   const visits: Array<{ state: string; fail: boolean; since: string }> = [];
   for (const o of collapsed) {
     const state = o.commitSha !== undefined ? `sha:${o.commitSha}` : `run:${o.runId}`;
-    const fail = isFail(o.status);
+    const fail = isFail(
+      o.repeatBoundary ? effectiveRunStatus(o.status, o.aggregateStatus) : o.status,
+    );
     const last = visits[visits.length - 1];
     if (!last || last.state !== state) visits.push({ state, fail, since: o.timestamp });
     else if (last.fail !== fail) {

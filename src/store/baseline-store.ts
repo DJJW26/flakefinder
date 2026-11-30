@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import type { BaselineVerdict, TestVerdict } from '../types.js';
+import type { BaselineVerdict, RunRecord, TestVerdict } from '../types.js';
 import { renameOverSync } from '../util/atomic-rename.js';
 import { HistoryStore, snapshotPath } from './history-store.js';
 
@@ -205,35 +205,45 @@ function pruneWorkflowBaselines(dir: string, maxRuns: number): void {
 /** Read the comparison, classify fresh history, and advance the snapshot under one lock. */
 export function updateVerdictState(
   options: { storeDir: string; runId: string; source: 'action' | 'cli'; maxRuns: number },
-  classify: (store: HistoryStore) => TestVerdict[],
-): { baseline: Baseline; verdicts: TestVerdict[] } {
+  records: readonly RunRecord[],
+  classify: (records: RunRecord[]) => TestVerdict[],
+): { baseline: Baseline; verdicts: TestVerdict[]; history: RunRecord[]; warnings: string[] } {
   const { storeDir, runId, source, maxRuns } = options;
   const store = new HistoryStore(storeDir);
-  return store.withWriteLock(() => {
-    const snapshot = snapshotPath(storeDir);
-    const cliDirectory = path.join(storeDir, 'ci-baselines');
-    const recordedFile =
-      source === 'action'
-        ? baselinePath(storeDir)
-        : /^\d+$/.test(runId)
-          ? path.join(cliDirectory, `${runId}.json`)
-          : undefined;
-    const warnings: string[] = [];
-    const baseline: Baseline = recordedFile
-      ? resolveBaseline(storeDir, runId, recordedFile)
-      : { previous: readLegacySnapshot(snapshot, warnings), source: 'none', warnings };
-    const verdicts = classify(store);
-    if (recordedFile && baseline.source !== 'earlier-attempt') {
-      recordBaseline(
-        storeDir,
-        runId,
-        baseline.previous,
-        recordedFile,
-        source === 'action' ? maxRuns - 1 : 0,
-      );
-      if (source === 'cli') pruneWorkflowBaselines(cliDirectory, maxRuns);
-    }
-    writeJsonAtomically(snapshot, verdicts);
-    return { baseline, verdicts };
-  });
+  const snapshot = snapshotPath(storeDir);
+  const cliDirectory = path.join(storeDir, 'ci-baselines');
+  return store.withBatch(
+    records,
+    maxRuns,
+    () => {
+      const recordedFile =
+        source === 'action'
+          ? baselinePath(storeDir)
+          : /^\d+$/.test(runId)
+            ? path.join(cliDirectory, `${runId}.json`)
+            : undefined;
+      const warnings: string[] = [];
+      const baseline: Baseline = recordedFile
+        ? resolveBaseline(storeDir, runId, recordedFile)
+        : { previous: readLegacySnapshot(snapshot, warnings), source: 'none', warnings };
+      // A failing baseline write must leave this batch invisible to other runs.
+      if (recordedFile && baseline.source !== 'earlier-attempt') {
+        recordBaseline(
+          storeDir,
+          runId,
+          baseline.previous,
+          recordedFile,
+          source === 'action' ? maxRuns - 1 : 0,
+        );
+        if (source === 'cli') pruneWorkflowBaselines(cliDirectory, maxRuns);
+      }
+      return baseline;
+    },
+    (baseline) => {
+      const history = store.runs();
+      const verdicts = classify(history);
+      writeJsonAtomically(snapshot, verdicts);
+      return { baseline, verdicts, history, warnings: store.warnings };
+    },
+  );
 }

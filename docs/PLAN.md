@@ -104,13 +104,19 @@ results do not count toward the 30-run lookback for `gone`.
 
 - **fail family** = status `fail` or `error`. Skips are excluded from flake math.
 - **Executions vs runs.** An *execution* is one (`runId`, `attempt`, in-report attempt) — a
-  live retry attempt, or one entry of a result's in-report `attempts` (the reporter retried
-  the test itself: jest/vitest/mocha retries, Surefire reruns, go `-count`, …). A result
+  live retry attempt, or one entry of a result's in-report `attempts` (Jest, Vitest, Mocha,
+  and Surefire retries, or independent Go `-count` repeats). A result
   with `attempts` expands into one execution per entry, oldest first.
   Results without `attempts` are one execution. A *run* has one `runId`
   and its outcome follows the final non-skip execution. If Playwright supplies
   a different aggregate verdict, use it for run-level outcomes and `lastStatus`.
-  The actual executions still supply evidence for rescues and pass rate.
+  Go repeats likewise retain their chronological executions separately from the
+  aggregate, which fails if any repeat fails. A final skipped repeat leaves
+  the last executed result in effect when there are no failures. Independent
+  Go repeats contribute to pass rate and same-SHA evidence. Only a transition
+  across live attempts can be a Go repeat rescue, using each attempt's
+  effective outcome. Older history without the repeat marker retains the
+  recorded order and scoring behavior.
   Retry attempts are evidence for `sameShaFlips` / `retryRescues`, but are NOT extra runs:
   `runsObserved`, `cfg.minRuns`, the 5-run `failing` / `recently-fixed` windows and the
   `+10` data bonus all count **runs** (one `-R 2` invocation that fails 3 times is 1 run →
@@ -125,7 +131,7 @@ results do not count toward the 30-run lookback for `gone`.
   executions WITHOUT a commitSha (no git repo) use their `runId`, so SHA-less histories
   still get statistical flip-flop detection while a run's own retries stay one state.
   Consecutive executions of the same state form one **visit** whose family is the latest
-  family seen in it. `directionChanges` = number of family changes between consecutive
+  family seen in it. For Go repeats use the aggregate family. `directionChanges` = number of family changes between consecutive
   visits. Returning to an earlier commit is a NEW visit: a revert A(pass) → B(fail) →
   A(pass) counts 2 changes (→ `flaky-suspected` at `minRuns` 3), as does alternating
   between branches whose commits differ in outcome.
@@ -183,7 +189,8 @@ Tags:
   suite; the 100 ms floor keeps 1 ms tests in a 0 ms-median suite from being "slow").
   Durations are per execution. Normally the final expanded attempt carries the
   reported duration. If the reporter supplies a separate aggregate status,
-  the last execution matching that status carries the duration. When no
+  the last execution matching that status carries the duration. Go repeats use
+  the same rule when they report an aggregate. When no
   execution matches the aggregate status, no duration is attributed.
 - `recently-fixed`: any run in the first half of the test's runs ended fail-family AND the
   last 5 runs all ended pass-family.

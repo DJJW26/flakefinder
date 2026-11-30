@@ -309,7 +309,8 @@ sparkline, and a copyable `quarantine add` command.
 
 **Unreleased:** The chart shows up to 50 run IDs with test results. Multiple
 reports and retries in a run share a column. For each test, the chart uses
-its latest reported outcome other than a skip.
+the same effective run outcome as scoring. A skipped execution cannot
+erase earlier evidence. Go and Playwright can supply a run-level aggregate.
 
 - `-o, --out <file>` — output path (default `flakefinder-report.html`);
   missing parent directories are created automatically. An empty path, a
@@ -515,6 +516,11 @@ table omits failure messages. **Unreleased:** JSON reports also redact
 recognized credential patterns in configured paths, report globs, and scope
 labels. Redacted glob keys get a numeric suffix when needed to keep distinct
 entries visible.
+
+**Unreleased:** Go `-count` executions remain in report order. A mixed Go
+batch still has a failing aggregate. Independent repeats supply same-commit
+evidence when a commit is known. Retry rescues require an actual retry
+between live attempts. Older stored reports retain their recorded order.
 
 ## The scoring model, explained for humans
 

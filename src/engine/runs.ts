@@ -1,5 +1,6 @@
 import type { DashboardRun, RunRecord, TestStatus } from '../types.js';
 import { reconcileReportResults } from '../util/project-results.js';
+import { executedOutcome } from './evidence.js';
 
 type RunGroup = { start: RunRecord; time: number; records: RunRecord[] };
 
@@ -37,14 +38,15 @@ export function summarizeRuns(records: RunRecord[], limit: number): DashboardRun
     const outcomes = new Map<string, TestStatus>();
     for (const record of reconcileReportResults(group.records)) {
       for (const result of record.results) {
-        if (result.status !== 'skip') outcomes.set(result.testId, result.status);
+        const status = executedOutcome(result);
+        if (status !== undefined) outcomes.set(result.testId, status);
       }
     }
     let passCount = 0;
     let failCount = 0;
     for (const status of outcomes.values()) {
       if (status === 'pass') passCount++;
-      else failCount++;
+      else if (status !== 'skip') failCount++;
     }
     return {
       runId: group.start.runId,

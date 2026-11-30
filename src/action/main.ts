@@ -9,6 +9,7 @@ import { renderDashboard } from '../report/html.js';
 import { renderJson } from '../report/json.js';
 import { buildPrComment } from '../report/markdown.js';
 import { updateVerdictState } from '../store/baseline-store.js';
+import { HistoryStore } from '../store/history-store.js';
 import { FLAKEFINDER_VERSION } from '../types.js';
 import { cacheKeys } from './baseline.js';
 import { computeNewFlakes } from './diff.js';
@@ -108,34 +109,34 @@ export async function runAction(deps: ActionDeps): Promise<void> {
   if (useCache) await restoreHistory(deps.cache, core, storeDir, saveKey, restoreKeys);
 
   // 3. ingest report files
-  const outcome = ingestReports(files, cfg, storeDir, {
+  const outcome = ingestReports(files, cfg, {
     cwd,
     commitSha: gh.sha,
     branch: gh.ref.replace('refs/heads/', ''),
     ciRunId: gh.runId,
   });
   for (const w of outcome.warnings) core.warning(w);
-  if (files.length === 0 && (inputs.failOnNewFlakes || outcome.store.runs().length === 0)) {
+  if (
+    files.length === 0 &&
+    (inputs.failOnNewFlakes || new HistoryStore(storeDir).runs().length === 0)
+  ) {
     core.setFailed(
       `flakefinder: no files matched ${patterns.join(', ')}. Ensure your test step runs BEFORE this step and writes reports.`,
     );
     return;
   }
-  if (inputs.failOnNewFlakes && outcome.ingestedFiles.length === 0) {
+  if (inputs.failOnNewFlakes && outcome.records.length === 0) {
     core.setFailed(
       'flakefinder: no usable report data for the new-flakes gate. Check the report warnings above.',
     );
     return;
   }
-  const { baseline, verdicts } = updateVerdictState(
+  const { baseline, verdicts, history, warnings } = updateVerdictState(
     { storeDir, runId: gh.runId, source: 'action', maxRuns: cfg.maxRuns },
-    (store) => {
-      const result = classifyAll(store.runs(), cfg, (message) => core.warning(message));
-      for (const warning of new Set([...outcome.store.warnings, ...store.warnings]))
-        core.warning(warning);
-      return result;
-    },
+    outcome.records,
+    (records) => classifyAll(records, cfg, (message) => core.warning(message)),
   );
+  for (const warning of warnings) core.warning(warning);
   for (const warning of baseline.warnings) core.warning(warning);
   if (baseline.source === 'earlier-attempt') {
     core.info('re-run detected: comparing against the baseline of this run’s first attempt');
@@ -166,7 +167,7 @@ export async function runAction(deps: ActionDeps): Promise<void> {
   let dashboardArtifact: string | undefined;
   if (inputs.uploadDashboard) {
     try {
-      const runs = summarizeRuns(outcome.store.runs(), 50);
+      const runs = summarizeRuns(history, 50);
       const html = renderDashboard({
         generatedAt: now().toISOString(),
         flakefinderVersion: FLAKEFINDER_VERSION,

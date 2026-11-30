@@ -3,8 +3,7 @@ import {
   ingestReports as readReports,
   reportDiagnosticMessage,
 } from '../application/ingest-reports.js';
-import { HistoryStore } from '../store/history-store.js';
-import type { ResolvedConfig } from '../types.js';
+import type { ResolvedConfig, RunRecord } from '../types.js';
 
 export interface IngestContext {
   cwd?: string;
@@ -14,23 +13,20 @@ export interface IngestContext {
 }
 
 export interface IngestOutcome {
-  store: HistoryStore;
-  ingestedFiles: string[];
+  records: RunRecord[];
   warnings: string[];
 }
 
 /**
  * Action-side ingest: expand report globs (already-resolved file list is
  * injected for testability), parse each file into one RunRecord per file
- * (shared runId, attempt 1), append + prune + classify.
+ * (shared runId, attempt 1). The caller commits the records with verdict state.
  */
 export function ingestReports(
   files: string[],
   cfg: ResolvedConfig,
-  storeDir: string,
   ctx: IngestContext,
 ): IngestOutcome {
-  const store = new HistoryStore(storeDir);
   const batch = readReports(files, {
     cwd: ctx.cwd ?? process.cwd(),
     reportScopes: cfg.reportScopes,
@@ -43,7 +39,5 @@ export function ingestReports(
   });
   const warnings = batch.diagnostics.map((diagnostic) => reportDiagnosticMessage(diagnostic));
   const usable = batch.reports.filter(({ record }) => record.results.length > 0);
-  store.appendBatch(usable.map(({ record }) => record));
-  if (usable.length > 0) store.prune(cfg.maxRuns);
-  return { store, ingestedFiles: usable.map(({ file }) => file), warnings };
+  return { records: usable.map(({ record }) => record), warnings };
 }

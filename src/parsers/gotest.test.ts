@@ -277,7 +277,11 @@ describe('go test -count=N (r5 #2)', () => {
     const { results } = goTestParser.parse(load('go-count2.jsonl'), 'go-count2.jsonl');
     const byName = new Map(results.map((r) => [r.name, r]));
     // TestFlaky: fail then pass — reported 'fail', so the failing run is listed last
-    expect(byName.get('TestFlaky')?.attempts).toEqual(['pass', 'fail']);
+    expect(byName.get('TestFlaky')).toMatchObject({
+      status: 'fail',
+      attempts: ['fail', 'pass'],
+      independentRepeats: true,
+    });
     expect(byName.get('TestStable')?.attempts).toEqual(['pass', 'pass']);
     const single = goTestParser.parse(load('go-test.jsonl'), 'go-test.jsonl').results;
     for (const r of single) expect(r).not.toHaveProperty('attempts');

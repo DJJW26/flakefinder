@@ -35,10 +35,9 @@ describe('ingestReports survives parser exceptions (R5 #13)', () => {
         },
       };
     });
-    const out = ingestReports([bad, good], resolveConfig({}), path.join(dir, '.ff'), {});
-    expect(out.ingestedFiles).toEqual([good]);
+    const out = ingestReports([bad, good], resolveConfig({}), {});
+    expect(out.records).toHaveLength(1);
     expect(out.warnings.some((w) => w.includes(bad) && w.includes('stack overflow'))).toBe(true);
-    expect(out.store.runs()).toHaveLength(1);
   });
 });
 
@@ -48,9 +47,9 @@ describe('ingestReports decodes UTF-16 reports (PAR-9)', () => {
     dirs.push(dir);
     const file = path.join(dir, 'utf16.xml');
     writeFileSync(file, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(JUNIT, 'utf16le')]));
-    const out = ingestReports([file], resolveConfig({}), path.join(dir, '.ff'), {});
-    expect(out.ingestedFiles).toEqual([file]);
+    const out = ingestReports([file], resolveConfig({}), {});
+    expect(out.records).toHaveLength(1);
     expect(out.warnings).toEqual([]);
-    expect(out.store.runs()[0]?.results).toHaveLength(2);
+    expect(out.records[0]?.results).toHaveLength(2);
   });
 });
