@@ -3450,12 +3450,50 @@ var FLAKEFINDER_VERSION = "1.2.1";
 
 // src/report/json.ts
 var JSON_SCHEMA_VERSION = 1;
+function redactScopes(scopes) {
+  const entries = Object.entries(scopes).map(([glob, scope]) => ({
+    glob,
+    safeGlob: redact(glob),
+    safeScope: redact(scope)
+  }));
+  const used = new Set(
+    entries.filter(({ glob, safeGlob }) => glob === safeGlob).map(({ glob }) => glob)
+  );
+  return Object.fromEntries(
+    entries.map(({ glob, safeGlob, safeScope }) => {
+      if (glob === safeGlob) return [glob, safeScope];
+      let key = safeGlob;
+      let suffix = 2;
+      while (used.has(key)) key = `${safeGlob}#${suffix++}`;
+      used.add(key);
+      return [key, safeScope];
+    })
+  );
+}
+function exportConfig(cfg) {
+  return {
+    reports: cfg.reports.map(redact),
+    storeDir: redact(cfg.storeDir),
+    maxRuns: cfg.maxRuns,
+    minRuns: cfg.minRuns,
+    liveRetries: cfg.liveRetries,
+    flakeScoreThreshold: cfg.flakeScoreThreshold,
+    slowThresholdMs: cfg.slowThresholdMs,
+    slowMultiplier: cfg.slowMultiplier,
+    quarantineFile: redact(cfg.quarantineFile),
+    runner: cfg.runner,
+    failOnFlakes: cfg.failOnFlakes,
+    retryMode: cfg.retryMode,
+    timeoutSeconds: cfg.timeoutSeconds,
+    ...cfg.reportScopes === void 0 ? {} : { reportScopes: redactScopes(cfg.reportScopes) }
+  };
+}
 function renderJson(verdicts, cfg) {
   const payload = {
     schemaVersion: JSON_SCHEMA_VERSION,
     generatedAt: (/* @__PURE__ */ new Date()).toISOString(),
     flakefinderVersion: FLAKEFINDER_VERSION,
-    config: cfg,
+    config: exportConfig(cfg),
     verdicts: verdicts.map((v) => {
       const name = redact(v.name);
       const suite = redact(v.suite);

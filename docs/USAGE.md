@@ -511,7 +511,10 @@ and dashboard outputs are scanned for credential shapes (GitHub/AWS/OpenAI/
 Slack/GitLab/npm tokens, JWTs, `Bearer`/`Basic` headers, `SECRET_KEY=…`-style
 assignments) and replaced with `[REDACTED]` markers in those outputs. JSON verdicts also redact recognized credentials in
 free-text fields. `history.jsonl` keeps the raw failure text. The terminal
-table omits failure messages.
+table omits failure messages. **Unreleased:** JSON reports also redact
+recognized credential patterns in configured paths, report globs, and scope
+labels. Redacted glob keys get a numeric suffix when needed to keep distinct
+entries visible.
 
 ## The scoring model, explained for humans
 

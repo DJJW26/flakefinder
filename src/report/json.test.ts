@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ResolvedConfig, TestVerdict } from '../types.js';
-import { JSON_SCHEMA_VERSION, renderJson } from './json.js';
+import { JSON_SCHEMA_VERSION, type JsonResult, renderJson } from './json.js';
 
 const cfg = {
   reports: [],
@@ -57,6 +57,44 @@ describe('renderJson redaction (review round)', () => {
     expect(out).not.toContain('ghp_0123456789');
     expect(out).not.toContain('AKIAIOSFODNN7EXAMPLE');
   });
+  it('redacts configured paths, globs and scope labels even without verdicts', () => {
+    const first = `npm_${'A'.repeat(32)}`;
+    const second = `npm_${'B'.repeat(32)}`;
+    const masked = 'runs/npm_[REDACTED].xml';
+    const config = {
+      ...cfg,
+      reports: [`runs/${first}.xml`, 'normal/**/*.xml'],
+      storeDir: `history/${first}`,
+      quarantineFile: `quarantine/${second}.json`,
+      reportScopes: {
+        [`runs/${first}.xml`]: second,
+        [`runs/${second}.xml`]: 'plain',
+        [masked]: 'already-masked',
+        [`${masked}#2`]: 'reserved',
+        ['__proto__']: 'prototype-glob',
+      },
+    };
+
+    const output = renderJson([], config);
+    const parsed = JSON.parse(output) as JsonResult;
+    expect(output).not.toContain(first);
+    expect(output).not.toContain(second);
+    expect(parsed.config).toEqual({
+      ...cfg,
+      reports: [masked, 'normal/**/*.xml'],
+      storeDir: 'history/npm_[REDACTED]',
+      quarantineFile: 'quarantine/npm_[REDACTED].json',
+      reportScopes: {
+        [`${masked}#3`]: 'npm_[REDACTED]',
+        [`${masked}#4`]: 'plain',
+        [masked]: 'already-masked',
+        [`${masked}#2`]: 'reserved',
+        ['__proto__']: 'prototype-glob',
+      },
+    });
+    expect(config.reports[0]).toContain(first);
+    expect(config.reportScopes[`runs/${first}.xml`]).toBe(second);
+  });
 });
 
 describe('schemaVersion (QA ACT-18)', () => {
@@ -71,6 +109,7 @@ describe('schemaVersion (QA ACT-18)', () => {
       'verdicts',
     ]);
     expect(parsed.schemaVersion).toBe(1);
+    expect(parsed.config).toEqual(cfg);
     expect((parsed.verdicts as unknown[]).length).toBe(1);
   });
 });
