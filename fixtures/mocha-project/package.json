@@ -1,0 +1,8 @@
+{
+  "name": "flakefinder-e2e-mocha",
+  "version": "0.0.0",
+  "private": true,
+  "devDependencies": {
+    "mocha": "12.0.3"
+  }
+}

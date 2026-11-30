@@ -1,0 +1,6 @@
+{
+  "runner": "mocha",
+  "reports": [
+    "report.json"
+  ]
+}

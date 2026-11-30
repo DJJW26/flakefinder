@@ -380,7 +380,7 @@ flakefinder/
 ├── action.yml               GitHub Action definition (inputs/outputs/runtime)
 ├── dist/                    COMMITTED build output (the Action runs from here)
 ├── docs/                    usage, architecture, project context, and releases
-├── fixtures/                real jest/pytest/go projects with deterministic flakes
+├── fixtures/                real Jest, Mocha, pytest, and Go projects with deterministic flakes
 ├── scripts/                 e2e harness, perf smoke, release automation
 ├── src/
 │   ├── types.ts             shared types

@@ -70,8 +70,8 @@ builtins and quoting rules when passing pipelines or redirects. CI uses
 Ubuntu and macOS for the POSIX side of this check. The original failing Linux distro
 and command are unknown. The reference fork is `arahe-dev/flakefinder`.
 
-The E2E runner uses real Jest, pytest, and Go fixtures. Use the strict
-mode that CI uses to require all three. Install the Go version from
+The E2E runner uses real Jest, Mocha, pytest, and Go fixtures. Use the strict
+mode that CI uses to require all four. Install the Go version from
 `fixtures/go-project/go.mod`, put Go and Python on `PATH`, and install the
 Python fixture requirements with
 `python -m pip install -r fixtures/pytest-project/requirements.txt`.

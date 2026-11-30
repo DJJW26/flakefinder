@@ -2,9 +2,10 @@
 /**
  * flakefinder end-to-end harness (Agent F).
  *
- * Exercises the built CLI against three real fixture projects:
+ * Exercises the built CLI against four real fixture projects:
  *
  *   - jest   (REQUIRED)  — npx jest via `run -R 2`, report, html, quarantine roundtrip
+ *   - mocha  (REQUIRED)  — targeted retries, native filters, and quarantine
  *   - pytest (skippable) — python -m pytest via `run -R 2`, report, html
  *   - go     (skippable) — `go test -json` with a shell redirect via `run -R 1`
  *
@@ -26,9 +27,11 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
+  writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -196,6 +199,93 @@ function jestSection(scratch) {
   });
 }
 
+/* ------------------------------------------------------------ mocha section */
+
+function mochaSection(scratch) {
+  console.log('\n=== mocha fixture (REQUIRED) ===');
+  const spaced = path.join(scratch, 'mocha workspace');
+  mkdirSync(spaced);
+  const cwd = copyFixture(spaced, 'mocha', [
+    'package.json',
+    'package-lock.json',
+    'fixture.test.cjs',
+    'flakefinder.quarantine.json',
+  ]);
+  const installed = step('mocha: npm ci', () => {
+    const result = npm(['ci', '--no-audit', '--no-fund'], cwd);
+    assert.equal(result.status, 0, `npm ci failed: ${tail(result)}`);
+  });
+  if (!installed) return;
+
+  const pluginScratch = path.join(cwd, 'plugin scratch');
+  mkdirSync(pluginScratch);
+  for (const filterSource of ['config file', 'environment']) {
+    step(`mocha: targeted retry and quarantine preserve the ${filterSource} filter`, () => {
+      for (const name of ['marker', 'calls.txt', 'report.json']) {
+        rmSync(path.join(cwd, name), { force: true });
+      }
+      const fromConfig = filterSource === 'config file';
+      const configFile = path.join(cwd, 'flakefinder.config.json');
+      const config = JSON.parse(readFileSync(configFile, 'utf8'));
+      writeFileSync(
+        configFile,
+        JSON.stringify({ ...config, storeDir: fromConfig ? 'config-history' : 'env-history' }),
+      );
+      writeFileSync(
+        path.join(cwd, '.mocharc.json'),
+        JSON.stringify(fromConfig ? { fgrep: 'outside', invert: true } : {}),
+      );
+      const result = cli(
+        [
+          'run',
+          '-R',
+          '1',
+          '--retry-mode',
+          'failed',
+          '--',
+          process.execPath,
+          'node_modules/mocha/bin/mocha.js',
+          'fixture.test.cjs',
+          '--reporter',
+          'json',
+          '--reporter-option',
+          'output=report.json',
+        ],
+        {
+          cwd,
+          timeout: 60_000,
+          env: {
+            ...process.env,
+            MOCHA_OPTIONS: fromConfig ? '' : '--fgrep outside --invert',
+            TMPDIR: pluginScratch,
+            TEMP: pluginScratch,
+            TMP: pluginScratch,
+          },
+        },
+      );
+      assert.equal(
+        result.status,
+        0,
+        `expected rescued flake, got ${result.status}: ${tail(result)}`,
+      );
+      const calls = readFileSync(path.join(cwd, 'calls.txt'), 'utf8').trim().split(/\r?\n/);
+      assert.deepEqual(calls, ['flaky', 'stable', 'flaky']);
+      const report = JSON.parse(readFileSync(path.join(cwd, 'report.json'), 'utf8'));
+      assert.deepEqual(
+        report.tests.map(({ fullTitle }) => fullTitle),
+        ['selection flaky test'],
+      );
+      assert.equal(report.stats.failures, 0);
+      const scored = cli(['report', '--format', 'json'], { cwd });
+      assert.equal(scored.status, 0, `report exited ${scored.status}: ${tail(scored)}`);
+      const verdict = JSON.parse(scored.stdout).verdicts.find(({ name }) => name === 'flaky test');
+      assert.equal(verdict?.classification, 'flaky-retry');
+      assert.equal(verdict?.retryRescues, 1);
+      assert.deepEqual(readdirSync(pluginScratch), [], 'temporary Mocha plugin was not cleaned up');
+    });
+  }
+}
+
 /* ----------------------------------------------------------- pytest section */
 
 function pytestSection(scratch) {
@@ -353,6 +443,7 @@ if (!existsSync(CLI)) {
   const scratch = mkdtempSync(path.join(tmpdir(), 'ff-e2e-'));
   try {
     jestSection(scratch);
+    mochaSection(scratch);
     pytestSection(scratch);
     goSection(scratch);
   } finally {

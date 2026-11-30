@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "testId": "mocha-quarantined",
+      "suite": "selection",
+      "name": "quarantined",
+      "reason": "E2E fixture",
+      "quarantinedAt": "2026-01-01T00:00:00Z",
+      "flakeScore": 70
+    }
+  ]
+}
