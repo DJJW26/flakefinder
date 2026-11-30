@@ -1,6 +1,6 @@
 {
   "name": "flakefinder",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "description": "Detect, track, and quarantine flaky tests — from your CLI and CI. History-aware flake scores, retries, HTML dashboard, GitHub Action.",
   "type": "module",
   "license": "MIT",

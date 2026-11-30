@@ -204,4 +204,4 @@ export interface DashboardData {
   runs: DashboardRun[];
 }
 
-export const FLAKEFINDER_VERSION = '1.2.1';
+export const FLAKEFINDER_VERSION = '1.2.2';
