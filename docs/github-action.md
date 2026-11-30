@@ -5,8 +5,10 @@ report files, updates a per-branch history cache, comments on PRs with new vs
 known flakes, uploads an HTML dashboard artifact, and can fail the job when
 *new* flakes appear.
 
-Examples pin the `v1.2.1` release. Notes marked **Unreleased** describe
-the current source build. [Release notes](../CHANGELOG.md#121)
+Examples pin the `v1.2.1` commit. To use behavior marked **Since 1.2.2**,
+pin the full commit SHA from the
+[`v1.2.2` release](https://github.com/DJJW26/flakefinder/releases/tag/v1.2.2).
+[Release notes](../CHANGELOG.md#122)
 
 ## Quick start
 
@@ -94,7 +96,7 @@ run. That cache records the original comparison in
 attempt can still fail the gate on a later attempt. A new workflow run
 compares against the latest snapshot for its stream.
 
-**Unreleased:** The Action retains recent comparisons per stream, up to
+**Since 1.2.2.** The Action retains recent comparisons per stream, up to
 `history-max-runs`, so a rerun can recover its original comparison even
 after another workflow run updates the stream.
 
@@ -185,7 +187,7 @@ preference (a toggle overrides it). Test names, suites and failure messages
 are redacted for credential shapes, and control/bidi characters are shown
 as visible escapes (`\u202e`) so a name can't be visually spoofed.
 
-**Unreleased:** The run chart groups reports and retries by logical run ID
+**Since 1.2.2.** The run chart groups reports and retries by logical run ID
 and shows up to 50 runs with test results.
 
 If you serve the file from a web server with a Content-Security-Policy,

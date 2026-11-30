@@ -55,7 +55,8 @@ node scripts/third-party-notices.mjs --check
 
 ## Verified repository snapshot
 
-Refs and npm metadata verified November 30, 2026.
+Refs and npm metadata verified November 30, 2026, before the audit branch
+was integrated for `1.2.2`.
 
 | Ref at snapshot | Commit or version | State |
 | --- | --- | --- |
@@ -64,9 +65,8 @@ Refs and npm metadata verified November 30, 2026.
 | npm `latest` | `1.2.1` | Verified with `npm view flakefinder dist-tags`. [npm package](https://www.npmjs.com/package/flakefinder) |
 | Local architecture branch | `39792c9` | Last code commit on `codex/architecture-run-summaries` before the docs refresh. Includes the remaining architecture changes and was verified on Windows with source tests, strict fixture E2E, and npm tarball installation. |
 
-The [Unreleased changelog](../CHANGELOG.md#unreleased) describes source
-build behavior beyond `v1.2.1`. npm Trusted Publishing is configured for
-the next release. Its first live publication is pending.
+The [`1.2.2` changelog](../CHANGELOG.md#122) describes the changes
+since `v1.2.1`. The release workflow uses npm Trusted Publishing.
 
 The Windows parity work was merged and its remote branch was deleted. The
 original failing Linux distribution and command are unknown. The release

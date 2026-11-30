@@ -5,7 +5,7 @@ strategy. Start with the [usage guide](USAGE.md) for command examples or the
 [project context](PROJECT_CONTEXT.md) for the codebase and build map.
 
 The architecture below follows the current source tree. For the published
-version, see the [release notes](../CHANGELOG.md#121) and the
+version, see the [release notes](../CHANGELOG.md#122) and the
 [Action guide](github-action.md).
 
 ## Table of contents

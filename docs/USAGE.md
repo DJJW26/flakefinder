@@ -5,9 +5,8 @@ behind the scores. For a shorter introduction see the
 [README](../README.md); for the GitHub Action see
 [GitHub Action guide](github-action.md).
 
-The published CLI is `1.2.1`. Notes marked **Unreleased** describe the
-current source build. See the [changelog](../CHANGELOG.md#unreleased) for
-changes after the [published release](../CHANGELOG.md#121).
+This guide covers flakefinder `1.2.2`. See the
+[release notes](../CHANGELOG.md#122) for changes since `1.2.1`.
 
 - [Installation](#installation)
 - [The 5-minute path](#the-5-minute-path)
@@ -137,7 +136,7 @@ as PowerShell 5.1's `>` writes them).
 Then it classifies and prints a terminal report restricted to the tests
 observed in this invocation.
 
-**Unreleased:** Content hashing also catches changes when size and
+**Since 1.2.2.** Content hashing also catches changes when size and
 modification time stay the same.
 
 **Uncommitted changes.** Each run is tagged with the code state it ran:
@@ -150,7 +149,7 @@ code state (fail on HEAD → pass on the dirty state), not a same-commit flip:
 it is not called `flaky-confirmed`. Re-running the *same* uncommitted edits
 still compares like with like, so a real flake on your edits is caught.
 
-**Unreleased:** If Git finds HEAD but Flakefinder cannot reliably inspect
+**Since 1.2.2.** If Git finds HEAD but Flakefinder cannot reliably inspect
 tracked changes, `run` warns and omits the code-state identifier. The history
 can still provide evidence across runs.
 
@@ -242,7 +241,7 @@ Parses report files into the history store without running anything. With no
 file arguments it uses the configured `reports` globs. The parser is detected
 per file from content.
 
-**Unreleased:** A recognized report with no test results produces a warning
+**Since 1.2.2.** A recognized report with no test results produces a warning
 and can still exit successfully. It adds no history record. Empty-only runs
 from earlier versions are excluded from retention and scoring recency.
 
@@ -307,7 +306,7 @@ strip chart (last 50 runs), a sortable/filterable tests table, and a detail
 drawer per test with its full observation timeline, failure message, duration
 sparkline, and a copyable `quarantine add` command.
 
-**Unreleased:** The chart shows up to 50 run IDs with test results. Multiple
+**Since 1.2.2.** The chart shows up to 50 run IDs with test results. Multiple
 reports and retries in a run share a column. For each test, the chart uses
 the same effective run outcome as scoring. A skipped execution cannot
 erase earlier evidence. Go and Playwright can supply a run-level aggregate.
@@ -331,7 +330,7 @@ files actually matching the globs, history size/freshness/corruption, git
 metadata availability, quarantine health. It checks exactly what the other
 commands would use: the `--config` file when one is given (a missing or
 invalid one is a FAIL), and the configured `storeDir` and `quarantineFile`.
-**Unreleased:** History counts use distinct run IDs with at least one test
+**Since 1.2.2.** History counts use distinct run IDs with at least one test
 result.
 Each line is `[ok]`/`[warn]`/`[FAIL]`/`[info]` with an actionable hint where
 relevant. Exit `1` when any check FAILed — safe to gate CI or a setup script
@@ -512,12 +511,12 @@ and dashboard outputs are scanned for credential shapes (GitHub/AWS/OpenAI/
 Slack/GitLab/npm tokens, JWTs, `Bearer`/`Basic` headers, `SECRET_KEY=…`-style
 assignments) and replaced with `[REDACTED]` markers in those outputs. JSON verdicts also redact recognized credentials in
 free-text fields. `history.jsonl` keeps the raw failure text. The terminal
-table omits failure messages. **Unreleased:** JSON reports also redact
+table omits failure messages. **Since 1.2.2.** JSON reports also redact
 recognized credential patterns in configured paths, report globs, and scope
 labels. Redacted glob keys get a numeric suffix when needed to keep distinct
 entries visible.
 
-**Unreleased:** Go `-count` executions remain in report order. A mixed Go
+**Since 1.2.2.** Go `-count` executions remain in report order. A mixed Go
 batch still has a failing aggregate. Independent repeats supply same-commit
 evidence when a commit is known. Retry rescues require an actual retry
 between live attempts. Older stored reports retain their recorded order.
@@ -757,7 +756,7 @@ safely; readers tolerate legacy header-less stores (v0.1.x files) unchanged.
 
 When a write exceeds `maxRuns` (default 300), pruning keeps the most recent
 run IDs and rewrites the store atomically. Records with the same run ID stay
-together. **Unreleased:** History writes commit a batch atomically, and
+together. **Since 1.2.2.** History writes commit a batch atomically, and
 pruning counts only run IDs backed by test results. CI stages its history
 and verdict snapshot together. If the process exits during publication,
 the next writer finishes that commit before comparing new verdicts. If the history file uses

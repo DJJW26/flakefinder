@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.2.2
 
 - Redact recognized credential patterns in JSON report configuration,
   including report globs, scope labels, and paths.
@@ -22,6 +22,8 @@
 - Share report ingestion and verdict handling across the CLI and Action.
   Separate live runner preparation and CLI command handlers from the
   entry points, with common handling for bare report patterns.
+- Verify Mocha targeted retries, native filters, and quarantine in the
+  Windows, Ubuntu, and macOS release matrix.
 
 ## 1.2.1
 
