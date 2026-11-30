@@ -133275,6 +133275,8 @@ var import_node_crypto7 = require("crypto");
 var import_node_fs8 = require("fs");
 var import_node_os5 = require("os");
 var import_node_path6 = __toESM(require("path"), 1);
+var PENDING_CI_DIR = "history.jsonl.pending";
+var PENDING_CI_OWNER = "flakefinder-ci-transaction-v1";
 function snapshotPath(storeDir) {
   return import_node_path6.default.join(storeDir, "verdicts-snapshot.json");
 }
@@ -133628,16 +133630,77 @@ var HistoryStore = class _HistoryStore {
     if (runs.length === 0) return;
     this.withWriteLock(() => this.appendBatchLocked(runs));
   }
-  /** Commit reports and read their resulting history without admitting another writer. */
-  withBatch(runs, maxRuns, prepare, finalize) {
+  /** Prepare both files before publishing either. Later writers replay an interrupted commit. */
+  commitVerdicts(runs, maxRuns, prepare, evaluate) {
     return this.withWriteLock(() => {
       const prepared = prepare();
-      if (runs.length > 0) {
-        this.appendBatchLocked(runs);
-        this.pruneLocked(maxRuns);
+      const pendingDir = import_node_path6.default.join(import_node_path6.default.dirname(this.path), PENDING_CI_DIR);
+      const stagingDir = (0, import_node_fs8.mkdtempSync)(`${pendingDir}-owner-`);
+      const owner = import_node_path6.default.join(stagingDir, "owner");
+      try {
+        (0, import_node_fs8.writeFileSync)(owner, PENDING_CI_OWNER, { flag: "wx" });
+        renameOverSync(stagingDir, pendingDir);
+      } finally {
+        if ((0, import_node_fs8.existsSync)(stagingDir)) {
+          (0, import_node_fs8.rmSync)(owner, { force: true });
+          (0, import_node_fs8.rmdirSync)(stagingDir);
+        }
       }
-      return finalize(prepared);
+      let candidate = this;
+      if (runs.length > 0) {
+        candidate = new _HistoryStore(pendingDir);
+        if ((0, import_node_fs8.existsSync)(this.path)) (0, import_node_fs8.copyFileSync)(this.path, candidate.path);
+        this.writeRecords(runs, candidate.path);
+        candidate.pruneLocked(maxRuns);
+      }
+      const history = candidate.runs();
+      const warnings = candidate.warnings.map(
+        (warning2) => warning2.replace(candidate.path, this.path)
+      );
+      const { snapshot: snapshot3, result } = evaluate(prepared, history, warnings);
+      (0, import_node_fs8.writeFileSync)(snapshotPath(pendingDir), snapshot3, "utf8");
+      (0, import_node_fs8.writeFileSync)(import_node_path6.default.join(pendingDir, "ready"), "", { flag: "wx" });
+      this.recoverVerdicts();
+      return result;
     });
+  }
+  /** Recover local state before a caller can replace it with an older cache. */
+  recoverPendingVerdicts() {
+    if (!(0, import_node_fs8.lstatSync)(import_node_path6.default.join(import_node_path6.default.dirname(this.path), PENDING_CI_DIR), { throwIfNoEntry: false }))
+      return false;
+    return this.withWriteLock((recovered) => recovered);
+  }
+  recoverVerdicts() {
+    const storeDir = import_node_path6.default.dirname(this.path);
+    const pendingDir = import_node_path6.default.join(storeDir, PENDING_CI_DIR);
+    const directory = (0, import_node_fs8.lstatSync)(pendingDir, { throwIfNoEntry: false });
+    if (!directory) return false;
+    const owner = import_node_path6.default.join(pendingDir, "owner");
+    if (!directory.isDirectory() || !(0, import_node_fs8.lstatSync)(owner, { throwIfNoEntry: false })?.isFile() || (0, import_node_fs8.readFileSync)(owner, "utf8") !== PENDING_CI_OWNER) {
+      throw new Error(`cannot recover CI verdicts: ${pendingDir} is not a Flakefinder journal`);
+    }
+    const ready = import_node_path6.default.join(pendingDir, "ready");
+    const history = import_node_path6.default.join(pendingDir, "history.jsonl");
+    const snapshot3 = snapshotPath(pendingDir);
+    const prepared = (0, import_node_fs8.existsSync)(ready);
+    if (prepared) {
+      if ((0, import_node_fs8.existsSync)(history)) renameOverSync(history, this.path);
+      if ((0, import_node_fs8.existsSync)(snapshot3)) renameOverSync(snapshot3, snapshotPath(storeDir));
+      (0, import_node_fs8.rmSync)(ready, { force: true });
+    } else {
+      (0, import_node_fs8.rmSync)(history, { force: true });
+      (0, import_node_fs8.rmSync)(snapshot3, { force: true });
+    }
+    (0, import_node_fs8.rmSync)(`${history}.tmp`, { force: true });
+    const retired = `${pendingDir}-retired-${uniqueSuffix()}`;
+    renameOverSync(pendingDir, retired);
+    (0, import_node_fs8.rmSync)(import_node_path6.default.join(retired, "owner"));
+    (0, import_node_fs8.rmdirSync)(retired);
+    this.loaded = false;
+    this.records = [];
+    this.formatVersion = null;
+    this.unreadable = null;
+    return prepared;
   }
   appendBatchLocked(runs) {
     const staged = `${this.path}.batch-${uniqueSuffix()}`;
@@ -133659,7 +133722,7 @@ var HistoryStore = class _HistoryStore {
     this.assertWritableFile();
     this.acquireLock();
     try {
-      return update5();
+      return update5(this.recoverVerdicts());
     } finally {
       this.releaseLock();
     }
@@ -133689,7 +133752,8 @@ var HistoryStore = class _HistoryStore {
    */
   prune(maxRuns) {
     if (this.unreadable) return;
-    if (!(0, import_node_fs8.existsSync)(this.path)) return;
+    if (!(0, import_node_fs8.existsSync)(this.path) && !(0, import_node_fs8.existsSync)(import_node_path6.default.join(import_node_path6.default.dirname(this.path), PENDING_CI_DIR)))
+      return;
     this.ensureStoreDir();
     try {
       this.acquireLock();
@@ -133699,7 +133763,8 @@ var HistoryStore = class _HistoryStore {
       return;
     }
     try {
-      this.pruneLocked(maxRuns);
+      this.recoverVerdicts();
+      if ((0, import_node_fs8.existsSync)(this.path)) this.pruneLocked(maxRuns);
     } finally {
       this.releaseLock();
     }
@@ -133866,7 +133931,7 @@ function updateVerdictState(options, records, classify2) {
   const store = new HistoryStore(storeDir);
   const snapshot3 = snapshotPath(storeDir);
   const cliDirectory = import_node_path7.default.join(storeDir, "ci-baselines");
-  return store.withBatch(
+  return store.commitVerdicts(
     records,
     maxRuns,
     () => {
@@ -133885,11 +133950,12 @@ function updateVerdictState(options, records, classify2) {
       }
       return baseline;
     },
-    (baseline) => {
-      const history = store.runs();
+    (baseline, history, warnings) => {
       const verdicts = classify2(history);
-      writeJsonAtomically(snapshot3, verdicts);
-      return { baseline, verdicts, history, warnings: store.warnings };
+      return {
+        snapshot: JSON.stringify(verdicts),
+        result: { baseline, verdicts, history, warnings }
+      };
     }
   );
 }
@@ -134406,7 +134472,9 @@ async function runAction(deps) {
   const storeRoot = import_node_path11.default.resolve(cwd, cfg.storeDir);
   const storeDir = scoped ? import_node_path11.default.join(storeRoot, "action-streams", leg) : storeRoot;
   const useCache = cacheUsable(deps.cache, core);
-  if (useCache) await restoreHistory(deps.cache, core, storeDir, saveKey, restoreKeys);
+  const recovered = useCache && new HistoryStore(storeDir).recoverPendingVerdicts();
+  if (useCache && !recovered)
+    await restoreHistory(deps.cache, core, storeDir, saveKey, restoreKeys);
   const outcome = ingestReports2(files, cfg, {
     cwd,
     commitSha: gh.sha,

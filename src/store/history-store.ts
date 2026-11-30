@@ -5,10 +5,13 @@ import {
   existsSync,
   fstatSync,
   linkSync,
+  lstatSync,
   mkdirSync,
+  mkdtempSync,
   openSync,
   readFileSync,
   readSync,
+  rmdirSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -17,6 +20,9 @@ import { hostname } from 'node:os';
 import path from 'node:path';
 import type { RunRecord } from '../types.js';
 import { renameOverSync } from '../util/atomic-rename.js';
+
+export const PENDING_CI_DIR = 'history.jsonl.pending';
+const PENDING_CI_OWNER = 'flakefinder-ci-transaction-v1';
 
 /** Location of the verdict snapshot used to diff "new flakes" between CI runs. */
 export function snapshotPath(storeDir: string): string {
@@ -489,21 +495,101 @@ export class HistoryStore {
     this.withWriteLock(() => this.appendBatchLocked(runs));
   }
 
-  /** Commit reports and read their resulting history without admitting another writer. */
-  withBatch<Prepared, Result>(
+  /** Prepare both files before publishing either. Later writers replay an interrupted commit. */
+  commitVerdicts<Prepared, Result>(
     runs: readonly RunRecord[],
     maxRuns: number,
     prepare: () => Prepared,
-    finalize: (prepared: Prepared) => Result,
+    evaluate: (
+      prepared: Prepared,
+      history: RunRecord[],
+      warnings: string[],
+    ) => {
+      snapshot: string;
+      result: Result;
+    },
   ): Result {
     return this.withWriteLock(() => {
       const prepared = prepare();
-      if (runs.length > 0) {
-        this.appendBatchLocked(runs);
-        this.pruneLocked(maxRuns);
+      const pendingDir = path.join(path.dirname(this.path), PENDING_CI_DIR);
+      // Publish the ownership marker and directory together. A kill while
+      // making this empty temporary directory cannot reserve the journal path.
+      const stagingDir = mkdtempSync(`${pendingDir}-owner-`);
+      const owner = path.join(stagingDir, 'owner');
+      try {
+        writeFileSync(owner, PENDING_CI_OWNER, { flag: 'wx' });
+        renameOverSync(stagingDir, pendingDir);
+      } finally {
+        if (existsSync(stagingDir)) {
+          rmSync(owner, { force: true });
+          rmdirSync(stagingDir);
+        }
       }
-      return finalize(prepared);
+      let candidate: HistoryStore = this;
+      if (runs.length > 0) {
+        candidate = new HistoryStore(pendingDir);
+        if (existsSync(this.path)) copyFileSync(this.path, candidate.path);
+        this.writeRecords(runs, candidate.path);
+        candidate.pruneLocked(maxRuns);
+      }
+      const history = candidate.runs();
+      const warnings = candidate.warnings.map((warning) =>
+        warning.replace(candidate.path, this.path),
+      );
+      const { snapshot, result } = evaluate(prepared, history, warnings);
+      writeFileSync(snapshotPath(pendingDir), snapshot, 'utf8');
+      // A process dying earlier leaves only orphan staging files. Once this
+      // marker exists, any writer can finish the same pair of replacements.
+      writeFileSync(path.join(pendingDir, 'ready'), '', { flag: 'wx' });
+      this.recoverVerdicts();
+      return result;
     });
+  }
+
+  /** Recover local state before a caller can replace it with an older cache. */
+  recoverPendingVerdicts(): boolean {
+    if (!lstatSync(path.join(path.dirname(this.path), PENDING_CI_DIR), { throwIfNoEntry: false }))
+      return false;
+    return this.withWriteLock((recovered) => recovered);
+  }
+
+  private recoverVerdicts(): boolean {
+    const storeDir = path.dirname(this.path);
+    const pendingDir = path.join(storeDir, PENDING_CI_DIR);
+    const directory = lstatSync(pendingDir, { throwIfNoEntry: false });
+    if (!directory) return false;
+    const owner = path.join(pendingDir, 'owner');
+    if (
+      !directory.isDirectory() ||
+      !lstatSync(owner, { throwIfNoEntry: false })?.isFile() ||
+      readFileSync(owner, 'utf8') !== PENDING_CI_OWNER
+    ) {
+      throw new Error(`cannot recover CI verdicts: ${pendingDir} is not a Flakefinder journal`);
+    }
+    const ready = path.join(pendingDir, 'ready');
+    const history = path.join(pendingDir, 'history.jsonl');
+    const snapshot = snapshotPath(pendingDir);
+    const prepared = existsSync(ready);
+    if (prepared) {
+      if (existsSync(history)) renameOverSync(history, this.path);
+      if (existsSync(snapshot)) renameOverSync(snapshot, snapshotPath(storeDir));
+      rmSync(ready, { force: true });
+    } else {
+      rmSync(history, { force: true });
+      rmSync(snapshot, { force: true });
+    }
+    rmSync(`${history}.tmp`, { force: true });
+    // Detach the journal before removing its owner, so a kill during
+    // cleanup cannot leave an unowned directory at the reserved path.
+    const retired = `${pendingDir}-retired-${uniqueSuffix()}`;
+    renameOverSync(pendingDir, retired);
+    rmSync(path.join(retired, 'owner'));
+    rmdirSync(retired);
+    this.loaded = false;
+    this.records = [];
+    this.formatVersion = null;
+    this.unreadable = null;
+    return prepared;
   }
 
   private appendBatchLocked(runs: readonly RunRecord[]): void {
@@ -522,12 +608,12 @@ export class HistoryStore {
   }
 
   /** Serialize snapshot changes with history writes for this store. */
-  private withWriteLock<T>(update: () => T): T {
+  private withWriteLock<T>(update: (recovered: boolean) => T): T {
     this.ensureStoreDir(); // the lock file lives in the store dir — it must exist first
     this.assertWritableFile();
     this.acquireLock();
     try {
-      return update();
+      return update(this.recoverVerdicts());
     } finally {
       this.releaseLock();
     }
@@ -559,7 +645,8 @@ export class HistoryStore {
    */
   prune(maxRuns: number): void {
     if (this.unreadable) return; // never rewrite a store we could not read
-    if (!existsSync(this.path)) return;
+    if (!existsSync(this.path) && !existsSync(path.join(path.dirname(this.path), PENDING_CI_DIR)))
+      return;
     this.ensureStoreDir(); // lock file lives in the store dir
     try {
       this.acquireLock();
@@ -572,7 +659,8 @@ export class HistoryStore {
       return;
     }
     try {
-      this.pruneLocked(maxRuns);
+      this.recoverVerdicts();
+      if (existsSync(this.path)) this.pruneLocked(maxRuns);
     } finally {
       this.releaseLock();
     }

@@ -212,7 +212,7 @@ export function updateVerdictState(
   const store = new HistoryStore(storeDir);
   const snapshot = snapshotPath(storeDir);
   const cliDirectory = path.join(storeDir, 'ci-baselines');
-  return store.withBatch(
+  return store.commitVerdicts(
     records,
     maxRuns,
     () => {
@@ -239,11 +239,12 @@ export function updateVerdictState(
       }
       return baseline;
     },
-    (baseline) => {
-      const history = store.runs();
+    (baseline, history, warnings) => {
       const verdicts = classify(history);
-      writeJsonAtomically(snapshot, verdicts);
-      return { baseline, verdicts, history, warnings: store.warnings };
+      return {
+        snapshot: JSON.stringify(verdicts),
+        result: { baseline, verdicts, history, warnings },
+      };
     },
   );
 }

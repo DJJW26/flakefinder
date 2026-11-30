@@ -758,7 +758,9 @@ safely; readers tolerate legacy header-less stores (v0.1.x files) unchanged.
 When a write exceeds `maxRuns` (default 300), pruning keeps the most recent
 run IDs and rewrites the store atomically. Records with the same run ID stay
 together. **Unreleased:** History writes commit a batch atomically, and
-pruning counts only run IDs backed by test results. If the history file uses
+pruning counts only run IDs backed by test results. CI stages its history
+and verdict snapshot together. If the process exits during publication,
+the next writer finishes that commit before comparing new verdicts. If the history file uses
 a newer schema than the running CLI, Flakefinder warns and skips pruning to
 preserve the file. Corrupt lines are skipped on
 load, never crash the CLI. If `history.jsonl` itself cannot be read (it is a

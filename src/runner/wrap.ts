@@ -13,7 +13,7 @@ import {
   exclusionArgs,
   QuarantineManager,
 } from '../quarantine/manager.js';
-import { HistoryStore } from '../store/history-store.js';
+import { HistoryStore, PENDING_CI_DIR } from '../store/history-store.js';
 import type {
   QuarantineEntry,
   ResolvedConfig,
@@ -518,6 +518,7 @@ export async function runLive(
       'history.jsonl',
       'history.jsonl.lock',
       'history.jsonl.tmp',
+      PENDING_CI_DIR,
       'verdicts-snapshot.json',
       'action-baseline.json',
       'action-streams',

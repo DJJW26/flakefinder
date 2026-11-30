@@ -106,7 +106,9 @@ export async function runAction(deps: ActionDeps): Promise<void> {
   // untouched, including history written by an earlier step in this job.
   const storeDir = scoped ? path.join(storeRoot, 'action-streams', leg) : storeRoot;
   const useCache = cacheUsable(deps.cache, core);
-  if (useCache) await restoreHistory(deps.cache, core, storeDir, saveKey, restoreKeys);
+  const recovered = useCache && new HistoryStore(storeDir).recoverPendingVerdicts();
+  if (useCache && !recovered)
+    await restoreHistory(deps.cache, core, storeDir, saveKey, restoreKeys);
 
   // 3. ingest report files
   const outcome = ingestReports(files, cfg, {

@@ -15,7 +15,13 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { RunRecord } from '../types.js';
 import * as atomicRename from '../util/atomic-rename.js';
-import { breakStaleLock, HistoryStore, lastRuns, snapshotPath } from './history-store.js';
+import {
+  breakStaleLock,
+  HistoryStore,
+  lastRuns,
+  PENDING_CI_DIR,
+  snapshotPath,
+} from './history-store.js';
 
 vi.mock('node:fs', async (importOriginal) => {
   const fs = await importOriginal<typeof import('node:fs')>();
@@ -742,4 +748,17 @@ describe('store warning callbacks', () => {
     c.runs();
     expect(seen).toHaveLength(before);
   }, 10_000);
+});
+
+it('leaves an unrelated directory at the CI journal path untouched', () => {
+  const store = tmpStore();
+  const pendingDir = path.join(path.dirname(store.path), PENDING_CI_DIR);
+  mkdirSync(pendingDir);
+  const unrelated = path.join(pendingDir, 'history.jsonl');
+  writeFileSync(unrelated, 'unrelated data');
+  expect(() => store.appendBatch([record('candidate', 'pass')])).toThrow(
+    'is not a Flakefinder journal',
+  );
+  expect(readFileSync(unrelated, 'utf8')).toBe('unrelated data');
+  expect(existsSync(store.path)).toBe(false);
 });

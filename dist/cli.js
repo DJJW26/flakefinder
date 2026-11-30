@@ -884,16 +884,21 @@ import {
   existsSync as existsSync3,
   fstatSync,
   linkSync as linkSync2,
+  lstatSync,
   mkdirSync,
+  mkdtempSync,
   openSync,
   readFileSync as readFileSync4,
   readSync,
+  rmdirSync,
   rmSync as rmSync2,
   statSync as statSync3,
   writeFileSync as writeFileSync2
 } from "fs";
 import { hostname } from "os";
 import path6 from "path";
+var PENDING_CI_DIR = "history.jsonl.pending";
+var PENDING_CI_OWNER = "flakefinder-ci-transaction-v1";
 function snapshotPath(storeDir) {
   return path6.join(storeDir, "verdicts-snapshot.json");
 }
@@ -1247,16 +1252,77 @@ var HistoryStore = class _HistoryStore {
     if (runs.length === 0) return;
     this.withWriteLock(() => this.appendBatchLocked(runs));
   }
-  /** Commit reports and read their resulting history without admitting another writer. */
-  withBatch(runs, maxRuns, prepare, finalize) {
+  /** Prepare both files before publishing either. Later writers replay an interrupted commit. */
+  commitVerdicts(runs, maxRuns, prepare, evaluate) {
     return this.withWriteLock(() => {
       const prepared = prepare();
-      if (runs.length > 0) {
-        this.appendBatchLocked(runs);
-        this.pruneLocked(maxRuns);
+      const pendingDir = path6.join(path6.dirname(this.path), PENDING_CI_DIR);
+      const stagingDir = mkdtempSync(`${pendingDir}-owner-`);
+      const owner = path6.join(stagingDir, "owner");
+      try {
+        writeFileSync2(owner, PENDING_CI_OWNER, { flag: "wx" });
+        renameOverSync(stagingDir, pendingDir);
+      } finally {
+        if (existsSync3(stagingDir)) {
+          rmSync2(owner, { force: true });
+          rmdirSync(stagingDir);
+        }
       }
-      return finalize(prepared);
+      let candidate = this;
+      if (runs.length > 0) {
+        candidate = new _HistoryStore(pendingDir);
+        if (existsSync3(this.path)) copyFileSync(this.path, candidate.path);
+        this.writeRecords(runs, candidate.path);
+        candidate.pruneLocked(maxRuns);
+      }
+      const history = candidate.runs();
+      const warnings = candidate.warnings.map(
+        (warning) => warning.replace(candidate.path, this.path)
+      );
+      const { snapshot, result } = evaluate(prepared, history, warnings);
+      writeFileSync2(snapshotPath(pendingDir), snapshot, "utf8");
+      writeFileSync2(path6.join(pendingDir, "ready"), "", { flag: "wx" });
+      this.recoverVerdicts();
+      return result;
     });
+  }
+  /** Recover local state before a caller can replace it with an older cache. */
+  recoverPendingVerdicts() {
+    if (!lstatSync(path6.join(path6.dirname(this.path), PENDING_CI_DIR), { throwIfNoEntry: false }))
+      return false;
+    return this.withWriteLock((recovered) => recovered);
+  }
+  recoverVerdicts() {
+    const storeDir = path6.dirname(this.path);
+    const pendingDir = path6.join(storeDir, PENDING_CI_DIR);
+    const directory = lstatSync(pendingDir, { throwIfNoEntry: false });
+    if (!directory) return false;
+    const owner = path6.join(pendingDir, "owner");
+    if (!directory.isDirectory() || !lstatSync(owner, { throwIfNoEntry: false })?.isFile() || readFileSync4(owner, "utf8") !== PENDING_CI_OWNER) {
+      throw new Error(`cannot recover CI verdicts: ${pendingDir} is not a Flakefinder journal`);
+    }
+    const ready = path6.join(pendingDir, "ready");
+    const history = path6.join(pendingDir, "history.jsonl");
+    const snapshot = snapshotPath(pendingDir);
+    const prepared = existsSync3(ready);
+    if (prepared) {
+      if (existsSync3(history)) renameOverSync(history, this.path);
+      if (existsSync3(snapshot)) renameOverSync(snapshot, snapshotPath(storeDir));
+      rmSync2(ready, { force: true });
+    } else {
+      rmSync2(history, { force: true });
+      rmSync2(snapshot, { force: true });
+    }
+    rmSync2(`${history}.tmp`, { force: true });
+    const retired = `${pendingDir}-retired-${uniqueSuffix()}`;
+    renameOverSync(pendingDir, retired);
+    rmSync2(path6.join(retired, "owner"));
+    rmdirSync(retired);
+    this.loaded = false;
+    this.records = [];
+    this.formatVersion = null;
+    this.unreadable = null;
+    return prepared;
   }
   appendBatchLocked(runs) {
     const staged = `${this.path}.batch-${uniqueSuffix()}`;
@@ -1278,7 +1344,7 @@ var HistoryStore = class _HistoryStore {
     this.assertWritableFile();
     this.acquireLock();
     try {
-      return update();
+      return update(this.recoverVerdicts());
     } finally {
       this.releaseLock();
     }
@@ -1308,7 +1374,8 @@ var HistoryStore = class _HistoryStore {
    */
   prune(maxRuns) {
     if (this.unreadable) return;
-    if (!existsSync3(this.path)) return;
+    if (!existsSync3(this.path) && !existsSync3(path6.join(path6.dirname(this.path), PENDING_CI_DIR)))
+      return;
     this.ensureStoreDir();
     try {
       this.acquireLock();
@@ -1318,7 +1385,8 @@ var HistoryStore = class _HistoryStore {
       return;
     }
     try {
-      this.pruneLocked(maxRuns);
+      this.recoverVerdicts();
+      if (existsSync3(this.path)) this.pruneLocked(maxRuns);
     } finally {
       this.releaseLock();
     }
@@ -6042,7 +6110,7 @@ function updateVerdictState(options, records, classify2) {
   const store = new HistoryStore(storeDir);
   const snapshot = snapshotPath(storeDir);
   const cliDirectory = path10.join(storeDir, "ci-baselines");
-  return store.withBatch(
+  return store.commitVerdicts(
     records,
     maxRuns,
     () => {
@@ -6061,11 +6129,12 @@ function updateVerdictState(options, records, classify2) {
       }
       return baseline;
     },
-    (baseline) => {
-      const history = store.runs();
+    (baseline, history, warnings) => {
       const verdicts = classify2(history);
-      writeJsonAtomically(snapshot, verdicts);
-      return { baseline, verdicts, history, warnings: store.warnings };
+      return {
+        snapshot: JSON.stringify(verdicts),
+        result: { baseline, verdicts, history, warnings }
+      };
     }
   );
 }
@@ -6389,7 +6458,7 @@ import path17 from "path";
 // src/runner/git-state.ts
 import { spawnSync as spawnSync3 } from "child_process";
 import { createHash as createHash4 } from "crypto";
-import { closeSync as closeSync2, lstatSync, openSync as openSync2, readlinkSync, readSync as readSync2, realpathSync as realpathSync3 } from "fs";
+import { closeSync as closeSync2, lstatSync as lstatSync2, openSync as openSync2, readlinkSync, readSync as readSync2, realpathSync as realpathSync3 } from "fs";
 import path14 from "path";
 var GIT_TIMEOUT_MS = 15e3;
 function git(cwd, args) {
@@ -6438,7 +6507,7 @@ function detectCodeState(cwd, exclude = []) {
     const abs = path14.join(root, rel);
     h.update(rel).update("\0");
     try {
-      const st = lstatSync(abs);
+      const st = lstatSync2(abs);
       if (st.isSymbolicLink()) {
         h.update("symlink\0").update(readlinkSync(abs, { encoding: "buffer" }));
       } else if (st.isFile()) {
@@ -6470,7 +6539,7 @@ function detectCodeState(cwd, exclude = []) {
 import { rmSync as rmSync5 } from "fs";
 
 // src/runner/mocha-adapter.ts
-import { mkdtempSync, rmdirSync, rmSync as rmSync4, writeFileSync as writeFileSync5 } from "fs";
+import { mkdtempSync as mkdtempSync2, rmdirSync as rmdirSync2, rmSync as rmSync4, writeFileSync as writeFileSync5 } from "fs";
 import { tmpdir } from "os";
 import path15 from "path";
 function createMochaFilter() {
@@ -6478,7 +6547,7 @@ function createMochaFilter() {
   return {
     prepare(args) {
       if (args[0] !== "--grep" || args[1] === void 0) return args;
-      file ??= path15.join(mkdtempSync(path15.join(tmpdir(), "ff-mocha-")), "filter.cjs");
+      file ??= path15.join(mkdtempSync2(path15.join(tmpdir(), "ff-mocha-")), "filter.cjs");
       writeFileSync5(
         file,
         `const allowed = new RegExp(${JSON.stringify(args[1])});
@@ -6499,20 +6568,20 @@ Runner.prototype.grep = function (pattern, invert) {
     cleanup() {
       if (!file) return;
       rmSync4(file, { force: true });
-      rmdirSync(path15.dirname(file));
+      rmdirSync2(path15.dirname(file));
     }
   };
 }
 
 // src/runner/pytest-adapter.ts
-import { existsSync as existsSync6, mkdtempSync as mkdtempSync2, statSync as statSync5, writeFileSync as writeFileSync6 } from "fs";
+import { existsSync as existsSync6, mkdtempSync as mkdtempSync3, statSync as statSync5, writeFileSync as writeFileSync6 } from "fs";
 import { tmpdir as tmpdir2 } from "os";
 import path16 from "path";
 function setUpExactDeselect(flags) {
   const ids = deselectedNodeIds(flags);
   if (ids.length === 0) return null;
   try {
-    const dir = mkdtempSync2(path16.join(tmpdir2(), "flakefinder-pytest-"));
+    const dir = mkdtempSync3(path16.join(tmpdir2(), "flakefinder-pytest-"));
     writeFileSync6(path16.join(dir, `${PYTEST_EXACT_PLUGIN_MODULE}.py`), PYTEST_EXACT_PLUGIN_SOURCE);
     return { env: pytestExactDeselectEnv(ids, dir), dir };
   } catch {
@@ -6900,6 +6969,7 @@ async function runLive(command, cfg, opts) {
       "history.jsonl",
       "history.jsonl.lock",
       "history.jsonl.tmp",
+      PENDING_CI_DIR,
       "verdicts-snapshot.json",
       "action-baseline.json",
       "action-streams",
