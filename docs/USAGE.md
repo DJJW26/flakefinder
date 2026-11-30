@@ -5,8 +5,9 @@ behind the scores. For a shorter introduction see the
 [README](../README.md); for the GitHub Action see
 [GitHub Action guide](github-action.md).
 
-This guide covers flakefinder `1.2.1`. See the [release notes](../CHANGELOG.md#121)
-for changes affecting existing installs.
+The published CLI is `1.2.1`. Notes marked **Unreleased** describe the
+current source build. See the [changelog](../CHANGELOG.md#unreleased) for
+changes after the [published release](../CHANGELOG.md#121).
 
 - [Installation](#installation)
 - [The 5-minute path](#the-5-minute-path)
@@ -126,8 +127,8 @@ Commands containing shell operators (`>`, `|`, `&&`) automatically fall back
 to shell mode so redirects keep working. After each attempt it parses the
 report files that **changed** and records them as attempts of one run. Every
 attempt records exactly the reports it **wrote** — new files, or files whose
-mtime, size or content changed since before the attempt. A byte-identical
-rewrite still counts (its mtime moves): a deterministic report generator is
+modification time or size changed since before the attempt. A byte-identical
+rewrite still counts if its modification time changes. A deterministic report generator is
 recorded on every run, and a fail-fail-pass sequence with identical failure
 reports is detected as a rescue. Files nobody touched — stale reports from a
 previous job, or the previous attempt's report when a retry crashed before
@@ -136,15 +137,23 @@ as PowerShell 5.1's `>` writes them).
 Then it classifies and prints a terminal report restricted to the tests
 observed in this invocation.
 
+**Unreleased:** Content hashing also catches changes when size and
+modification time stay the same.
+
 **Uncommitted changes.** Each run is tagged with the code state it ran:
 HEAD's commit sha, or — when tracked files have uncommitted changes —
 `<sha>-dirty-<hash>` (the hash covers the changed files' contents;
-flakefinder's own store, quarantine file, config and report files are
-ignored, and so are untracked files). `run` prints a one-line notice when
-that happens. So fixing a failing test locally and re-running is a change of
+configured report files, config, quarantine entries, and Flakefinder's own
+history files are excluded, as are untracked files). `run` prints a one-line
+notice when it detects a dirty state. So fixing a failing test locally and re-running is a change of
 code state (fail on HEAD → pass on the dirty state), not a same-commit flip:
 it is not called `flaky-confirmed`. Re-running the *same* uncommitted edits
 still compares like with like, so a real flake on your edits is caught.
+
+**Unreleased:** If Git finds HEAD but Flakefinder cannot reliably inspect
+tracked changes, `run` warns and omits the code-state identifier. The history
+can still provide evidence across runs.
+
 `ingest` uses HEAD as-is. `ci` prefers its CI-provided SHA when available.
 
 - `-R, --retries <n>` — extra attempts, an integer 0–10 (default: config
@@ -231,9 +240,11 @@ $ npx flakefinder ingest [files…] [--attempt <n>] [--source <live|report|actio
 
 Parses report files into the history store without running anything. With no
 file arguments it uses the configured `reports` globs. The parser is detected
-per file from content. A recognized report with no test results produces a
-warning and can still exit successfully. It adds no history record and does
-not count toward retention or recency.
+per file from content.
+
+**Unreleased:** A recognized report with no test results produces a warning
+and can still exit successfully. It adds no history record. Empty-only runs
+from earlier versions are excluded from retention and scoring recency.
 
 - `--attempt <n>` — attempt number to record (default 1; an integer
   1–1000000). Useful for reconstructing a retry sequence from CI artifacts.
@@ -296,9 +307,9 @@ strip chart (last 50 runs), a sortable/filterable tests table, and a detail
 drawer per test with its full observation timeline, failure message, duration
 sparkline, and a copyable `quarantine add` command.
 
-Each chart column represents one run ID. Multiple reports and retries in
-that run share a column. Each test contributes its latest reported outcome
-other than a skip.
+**Unreleased:** The chart shows up to 50 run IDs with test results. Multiple
+reports and retries in a run share a column. For each test, the chart uses
+its latest reported outcome other than a skip.
 
 - `-o, --out <file>` — output path (default `flakefinder-report.html`);
   missing parent directories are created automatically. An empty path, a
@@ -319,7 +330,8 @@ files actually matching the globs, history size/freshness/corruption, git
 metadata availability, quarantine health. It checks exactly what the other
 commands would use: the `--config` file when one is given (a missing or
 invalid one is a FAIL), and the configured `storeDir` and `quarantineFile`.
-History counts use distinct run IDs with at least one test result.
+**Unreleased:** History counts use distinct run IDs with at least one test
+result.
 Each line is `[ok]`/`[warn]`/`[FAIL]`/`[info]` with an actionable hint where
 relevant. Exit `1` when any check FAILed — safe to gate CI or a setup script
 on it.
@@ -363,7 +375,8 @@ flaky test), writes `flakefinder-report.json`, and saves the verdicts to
   file. The gate exits `2` if the current reports contain no usable test
   results, leaving the previous snapshot in place.
   When running the CLI on GitHub Actions, keep the whole store between
-  attempts. The `ci-baselines/` directory keeps the original comparison for each workflow
+  attempts. For a numeric `GITHUB_RUN_ID`, the
+  `ci-baselines/` directory keeps the original comparison for that workflow
   run within the configured `maxRuns` retention.
 
 The commit sha recorded with each run comes from the CI system when it
@@ -645,7 +658,7 @@ jobs:
       - run: npm ci
       - run: npm test                      # must write report files
       - name: flakefinder
-        uses: DJJW26/flakefinder@024fccee61b5ac58e18adf35e2739c7231192e64 # v1.2.0
+        uses: DJJW26/flakefinder@1bacd3fab671dfadeae31ca73a050f98e026b6f9 # v1.2.1
         if: always()                       # analyze even when tests fail
 ```
 
@@ -654,7 +667,7 @@ or when current reports contain no usable results.
 
 ```yaml
       - name: flakefinder
-        uses: DJJW26/flakefinder@024fccee61b5ac58e18adf35e2739c7231192e64 # v1.2.0
+        uses: DJJW26/flakefinder@1bacd3fab671dfadeae31ca73a050f98e026b6f9 # v1.2.1
         if: always()
         with:
           fail-on-new-flakes: 'true'
@@ -669,7 +682,7 @@ or when current reports contain no usable results.
 
 ```yaml
       - name: flakefinder (services/api)
-        uses: DJJW26/flakefinder@024fccee61b5ac58e18adf35e2739c7231192e64 # v1.2.0
+        uses: DJJW26/flakefinder@1bacd3fab671dfadeae31ca73a050f98e026b6f9 # v1.2.1
         if: always()
         with:
           working-directory: services/api
@@ -681,7 +694,7 @@ dimensions you care about if you want it stable when the matrix changes:
 
 ```yaml
       - name: flakefinder
-        uses: DJJW26/flakefinder@024fccee61b5ac58e18adf35e2739c7231192e64 # v1.2.0
+        uses: DJJW26/flakefinder@1bacd3fab671dfadeae31ca73a050f98e026b6f9 # v1.2.1
         if: always()
         with:
           history-key: ${{ matrix.os }}-node${{ matrix.node }}
@@ -735,8 +748,10 @@ safely; readers tolerate legacy header-less stores (v0.1.x files) unchanged.
 
 When a write exceeds `maxRuns` (default 300), pruning keeps the most recent
 run IDs and rewrites the store atomically. Records with the same run ID stay
-together. If the history file uses a newer schema than the running CLI,
-Flakefinder warns and skips pruning to preserve the file. Corrupt lines are skipped on
+together. **Unreleased:** History writes commit a batch atomically, and
+pruning counts only run IDs backed by test results. If the history file uses
+a newer schema than the running CLI, Flakefinder warns and skips pruning to
+preserve the file. Corrupt lines are skipped on
 load, never crash the CLI. If `history.jsonl` itself cannot be read (it is a
 directory, or permissions deny access) read-only commands treat history as
 empty, `doctor` reports it as a FAIL, and any command that writes history

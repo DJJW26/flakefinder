@@ -4,6 +4,10 @@ This guide explains Flakefinder's detection model, CLI, GitHub Action, and test
 strategy. Start with the [usage guide](USAGE.md) for command examples or the
 [project context](PROJECT_CONTEXT.md) for the codebase and build map.
 
+The architecture below follows the current source tree. For the published
+version, see the [release notes](../CHANGELOG.md#121) and the
+[Action guide](github-action.md).
+
 ## Table of contents
 
 - **Part 1 — The world this tool lives in** (tests, CI, traffic lights)
@@ -96,7 +100,7 @@ called a **GitHub Action**. Anyone can publish an Action, and anyone else
 can use it in their workflow with one line:
 
 ```yaml
-- uses: DJJW26/flakefinder@024fccee61b5ac58e18adf35e2739c7231192e64 # v1.2.0
+- uses: DJJW26/flakefinder@1bacd3fab671dfadeae31ca73a050f98e026b6f9 # v1.2.1
 ```
 
 The traffic light is sacred. Entire team rituals, merge rules, and release
@@ -240,9 +244,8 @@ separate gate for detected flakes.
 
 ## 3.3 History mode
 
-Every run flakefinder sees is appended to a private diary:
-`.flakefinder/history.jsonl` inside your project (one JSON object per line —
-human-readable, `cat`-able, deletable at will).
+Flakefinder saves run records with test results to
+`.flakefinder/history.jsonl` by default, with one JSON object per line.
 
 A pass and a failure on the same recorded code state provide evidence of an
 inconsistent result. The report leaves the cause open. For example, CI
@@ -326,10 +329,11 @@ comments, and a dashboard artifact — Part 6.13.
 
 flakefinder is a **pipeline**: test runners produce *report files*
 (machine-readable receipts of a run); parsers normalize them into a common
-shape; a store accumulates them as an append-only diary; the engine scores
-every test from its diary; renderers turn verdicts into terminal output,
-JSON, markdown, and HTML; and a thin CLI and a GitHub Action drive the
-pipeline from the terminal and from CI.
+shape. The shared ingestion service decodes the reports, normalizes test
+identity, and creates run records. The store writes records with test results
+to JSONL history. The engine computes verdicts and renderers emit terminal,
+JSON, Markdown, or HTML output. The CLI and Action handle report discovery,
+diagnostics, and exit behavior for their own callers.
 
 ## 5.2 Module map
 
@@ -348,7 +352,7 @@ pipeline from the terminal and from CI.
                                       │ RunRecord {runId, attempt, commitSha, results}
                                       ▼
                             ┌─────────────────────┐
-                            │  src/store/         │  append-only JSONL diary
+                            │  src/store/         │  atomic JSONL batches
                             │  history.jsonl      │  (locked, pruned, tolerant)
                             └─────────┬───────────┘
                                       │ RunRecord[]
@@ -382,14 +386,15 @@ flakefinder/
 │   ├── types.ts             shared types
 │   ├── config.ts            config loading/validation/defaults + runner detection
 │   ├── doctor.ts            the `doctor` setup checker
+│   ├── application/         shared ingestion and portable report discovery
 │   ├── parsers/             report parsers and format detection
-│   ├── store/               the JSONL history store
+│   ├── store/               JSONL history, verdict snapshots and baselines
 │   ├── engine/              statistics + the classification algorithm
-│   ├── runner/              live execution + targeted re-run adapters
+│   ├── runner/              runner catalog, attempt setup, and live execution
 │   ├── quarantine/          quarantine entries + runner exclusion flags
 │   ├── report/              terminal / json / markdown / html / gitlab
-│   ├── cli/                 the command-line surface
-│   ├── action/              GitHub Action entry + ingest + snapshot diffing
+│   ├── cli/                 entry point, command registration, and handlers
+│   ├── action/              GitHub wiring, cache streams, and Toolkit globs
 │   └── util/                test identity, glob matching, secret redaction
 ├── tests/parsers-fixtures/  real-shaped report files for parser tests
 └── .github/workflows/       the repo's own CI + the release pipeline
@@ -714,10 +719,10 @@ One JSON object per line (JSONL) at `.flakefinder/history.jsonl`:
  "parsedFrom":"jest","attempt":2,"commitSha":"1a2b3c…","results":[…]}
 ```
 
-- **Why JSONL?** Appends are one-line writes (cheap, crash-tolerant), the
-  file is `cat`/`grep`-able by humans, and each line is independent — one
-  corrupt line never poisons the rest. A relational store was evaluated and
-  rejected (Part 8).
+- **Why JSONL?** Each record occupies one independently readable line,
+  so malformed data can be skipped without discarding the rest of the file.
+  History batches are staged in the same directory and committed by rename
+  so a failed batch leaves the previous history intact.
 - **The `{"version":1}` header** (first line) stamps the on-disk schema so
   future versions can migrate safely. Readers tolerate legacy header-less
   files from v0.1.x and warn when a store is *newer* than the running CLI.
@@ -728,13 +733,12 @@ One JSON object per line (JSONL) at `.flakefinder/history.jsonl`:
 
 ### The advisory write lock
 
-Two CI matrix shards finishing simultaneously can both append — and
-multi-kilobyte appends can interleave mid-line, corrupting the store. The
-fix is an advisory lockfile (`history.jsonl.lock`, created with
-exclusive-create semantics):
+The store serializes writers that share one history directory using
+`history.jsonl.lock`, acquired with exclusive file creation.
 
-- held only for the duration of a write (append or prune);
-- acquisition busy-waits in ≤50 ms slices for up to 2 s, then fails with an
+- The lock covers history writes, pruning, and verdict comparison and
+  snapshot updates.
+- Acquisition busy-waits in ≤50 ms slices for up to 2 s, then fails with an
   actionable message ("run ingest steps serially, or give each CI shard its
   own storeDir");
 - a lock older than 30 s is presumed abandoned by a dead process and stolen;
@@ -746,9 +750,9 @@ lock alone didn't close (see prune, below).
 
 ### Prune — and the fresh-read lesson
 
-The store is capped at the last `maxRuns` runs — distinct runIds, so a run's retry
-attempts are kept or dropped together (default 300). Pruning rewrites the
-file atomically (write `.tmp`, rename over the original). The subtle bug QA
+Pruning retains up to `maxRuns` distinct run IDs with test results (default
+300). A retained run keeps all its reports and attempts together. Pruning
+rewrites the file atomically (write `.tmp`, rename over the original). The subtle bug QA
 found: prune originally rewrote from the **in-memory** records, which were
 loaded at process start — under concurrency, records another process had
 appended in the meantime were silently deleted by the stale rewrite (10/10
@@ -880,7 +884,8 @@ pass because it needs the *suite-wide* median context.
 ## 6.7 The runner — `src/runner/wrap.ts` + `adapters.ts`
 
 `runLive(command, cfg, opts)` is the `flakefinder run` implementation. The
-full walk-through:
+runner catalog owns detection, default report globs, and capabilities.
+`prepare-attempt.ts` prepares flags, environment, and any temporary plugin.
 
 1. **Snapshot the reports.** Record the size, modification time, and SHA-256
    of each matching file before running the command and after each attempt.
@@ -891,9 +896,9 @@ full walk-through:
    reports. A byte-identical rewrite counts when file metadata changes.
    Stale reports are ignored on retries as well as on the first attempt.
 4. **Retry until `retries+1` attempts or an exit 0.**
-5. **Persist and classify:** append all attempt records (locked), prune,
-   classify, and restrict the printed verdicts to tests observed *in this
-   invocation* (full history is still persisted).
+5. **Persist and classify.** Save records with test results as one batch,
+   prune, and classify from retained history. Show verdicts for tests
+   observed in this invocation.
 6. **Exit code** per the contract in 3.2 — with the rule that a rescued
    flake exits 0, a persistent failure exits 1, and usage errors exit 2.
 
@@ -979,11 +984,13 @@ escape pipes and newlines; messages are redacted before truncation.
 
 One self-contained HTML file, zero network requests, a theme that follows the viewer's system preference,
 and a manual toggle persisted to local storage. Sections: summary chips
-(click to filter), a runs strip chart (last 50 runs), a sortable/filterable
-tests table (score bars, badges, tag chips — **render-capped at 500 rows
+(click to filter), a strip chart for up to 50 logical runs with test results,
+a sortable and filterable tests table (score bars, badges, tag chips — **render-capped at 500 rows
 with a click-to-show-all** so a 10,000-test suite stays smooth), and a
 detail drawer per test (score/confidence bars, pass-rate donut, evidence
-tiles, failure message, quarantine command with copy button).
+tiles, failure message, quarantine command with copy button). Reports and
+retry attempts with the same run ID occupy one chart column. Each test
+contributes its latest reported outcome other than a skip.
 
 Security model: data is embedded in a `<script type="application/json">`
 block with `</script` and `<!--` escaped (an HTML parser cannot be
@@ -1020,7 +1027,9 @@ injected `fetch`.
 
 ## 6.11 The CLI — `src/cli/index.ts`
 
-Commander registers these commands.
+`src/cli/entry.ts` starts the CLI. `src/cli/index.ts` registers the commands
+with Commander. The handlers for `run`, `ingest`, `ci`, and `quarantine`
+live in `src/cli/commands/`.
 
 | command | what it does |
 |---|---|
@@ -1049,7 +1058,8 @@ five-minute fix and an hour of guessing. Checks, each with status and hint:
 2. runner detected (and whether config pins it);
 3. report globs actually match files (with a sample list) — the #1 setup
    mistake;
-4. history: exists? how many runs? size? corrupt-line count? last run age
+4. history: exists? how many distinct run IDs have test results? size?
+   corrupt-line count? last run age
    (warns after 7 days: "is CI actually calling it?");
 5. git metadata available (same-commit flip detection depends on it);
 6. quarantine present/healthy (a corrupt file is reported as FAIL — doctor
@@ -1074,17 +1084,19 @@ The Action is the same pipeline, wired into GitHub's machinery:
    `flakefinder-history-<stream>-` (newest on this branch, then the base or
    default branch). Re-runs first look for a previous attempt of the
    same run within that stream. [Cache layout and migration](github-action.md#how-the-history-cache-works)
-3. **Ingest + classify** (same engine).
+3. **Ingest and classify.** The Action shares the CLI ingestion service and
+   classification engine. Its discovery adapter keeps Toolkit glob syntax,
+   and both entry points expand bare config patterns recursively.
 4. **New-vs-known diff:** the previous run's verdicts were snapshotted to
    `verdicts-snapshot.json` in the cache; `computeNewFlakes(current,
    previous)` compares the current flaky set with that baseline. A flake can
    be flagged again after dropping out of the baseline.
    Each run records the baseline it used (with its run id) in
-   `action-baseline.json`, so a re-run of the same workflow run compares
-   against the same baseline instead of its own first attempt's snapshot
-   (otherwise "Re-run failed jobs" would pass the gate).
-   `computeFixedFlakes` does the inverse for the report. Fresh snapshot
-   written for next time.
+   `action-baseline.json`, so a rerun can reuse its original comparison.
+   The per-stream archive retains up to `history-max-runs` baselines.
+   `computeFixedFlakes` identifies flakes that dropped out of the current
+   set. The store records the baseline before writing the fresh snapshot,
+   with both updates serialized under the history lock.
 5. **Outputs** (`flaky-count`, `new-flaky-count`, `failing-count`,
    `report-json`) for downstream workflow steps.
 6. **Step summary + PR comment** (upsert via marker, plain fetch, token
@@ -1176,7 +1188,7 @@ relitigate and past-me's mistakes stay visible:
 
 | Decision | Why | What was rejected |
 |---|---|---|
-| JSONL store, not SQLite | 150k observations classify in ~90 ms; JSONL is append-cheap, human-readable, git-inspectable, zero-dependency | SQLite/Level (extra native deps for no measurable gain) |
+| JSONL store, not SQLite | 150k observations classified in ~90 ms in the original benchmark. JSONL is human-readable and requires no database dependency | SQLite/Level (extra native deps for no measurable gain) |
 | No shell when spawning | argv passes verbatim; quarantine patterns with spaces can't be mangled | always-shell (caused the flag-splitting bug class) |
 | Runtime deps = 2 | `commander` + `fast-xml-parser`, bundled single-file | zod (validation is 80 hand-rolled lines), glob libraries, chalk |
 | Redact at the boundary, not in the store | local debugging needs raw evidence; only *outbound* surfaces redact | redact-at-ingest (would corrupt the store) |

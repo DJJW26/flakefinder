@@ -15,16 +15,16 @@ Flakefinder is a local-first TypeScript CLI and GitHub Action that detects flaky
 
 ## Code and data flow
 
-`run` launches a test runner and collects reports. `ingest` accepts existing reports. The CLI and Action normalize parser results into records, use `HistoryStore`, classify tests with `classifyAll`, and format verdicts for people or CI. A run can contain multiple report records and retry attempts under one `runId`. Scoring uses evidence such as outcome changes on the same code state and failures that pass on retry. The shared data contracts live in [src/types.ts](../src/types.ts).
+`run` launches a test runner and collects reports. `ingest` accepts existing reports. The CLI and Action share an ingestion service that decodes reports, normalizes test identities, and creates run records. The entry points choose how to handle diagnostics, persist results, classify tests with `classifyAll`, and format verdicts. A run can contain multiple report records and retry attempts under one `runId`. Scoring uses evidence such as outcome changes on the same code state and failures that pass on retry. The shared data contracts live in [src/types.ts](../src/types.ts).
 
 | Area | Code and behavior |
 | --- | --- |
 | CLI and setup | [src/cli/index.ts](../src/cli/index.ts) registers commands. The `run`, `ingest`, `ci`, and `quarantine` handlers live in [src/cli/commands](../src/cli/commands). [src/config.ts](../src/config.ts) validates JSONC configuration and resolves paths. [src/doctor.ts](../src/doctor.ts) diagnoses setup issues. |
-| Report input | [src/parsers/index.ts](../src/parsers/index.ts) detects JUnit XML, Jest/Vitest JSON, Mocha JSON, Go test JSON lines, TAP, TRX, Playwright JSON, and pytest JSON reports. [src/util/read-text.ts](../src/util/read-text.ts) handles report encodings and gzip. Real parser samples are under `tests/parsers-fixtures`. |
-| Live runs | [src/runner/wrap.ts](../src/runner/wrap.ts) handles subprocesses, shell operators, retries, timeouts, and report discovery. [adapters.ts](../src/runner/adapters.ts) builds runner-specific arguments. [git-state.ts](../src/runner/git-state.ts) identifies clean and dirty code states. |
-| Storage and scoring | [src/store/history-store.ts](../src/store/history-store.ts) manages the append-only JSONL history, warnings for malformed records, locking, and pruning. The default file is `.flakefinder/history.jsonl`. [src/engine/classify.ts](../src/engine/classify.ts) computes verdicts, and [stats.ts](../src/engine/stats.ts) computes duration statistics. |
+| Report input | [src/parsers/index.ts](../src/parsers/index.ts) detects JUnit XML, Jest/Vitest JSON, Mocha JSON, Go test JSON lines, TAP, TRX, Playwright JSON, and pytest JSON reports. [src/util/read-text.ts](../src/util/read-text.ts) handles report encodings and gzip. [ingest-reports.ts](../src/application/ingest-reports.ts) owns the shared ingestion flow. [CLI discovery](../src/application/report-discovery.ts) and the [Action adapter](../src/action/report-discovery.ts) share bare config pattern expansion. The Action also supports GitHub Toolkit glob syntax. Real parser samples are under `tests/parsers-fixtures`. |
+| Live runs | [src/runner/wrap.ts](../src/runner/wrap.ts) handles subprocesses, shell operators, retries, timeouts, and report discovery. [catalog.ts](../src/runner/catalog.ts) owns runner detection, report defaults, and capabilities. [prepare-attempt.ts](../src/runner/prepare-attempt.ts) coordinates runner arguments, environment, and temporary plugins. [git-state.ts](../src/runner/git-state.ts) identifies clean and dirty code states. |
+| Storage and scoring | [src/store/history-store.ts](../src/store/history-store.ts) handles atomic batch writes, malformed records, write locking, and pruning for JSONL history. [baseline-store.ts](../src/store/baseline-store.ts) serializes comparison and snapshot updates with the same lock. The default file is `.flakefinder/history.jsonl`. [src/engine/classify.ts](../src/engine/classify.ts) computes verdicts, and [stats.ts](../src/engine/stats.ts) computes duration statistics. [runs.ts](../src/engine/runs.ts) groups logical runs for scoring and dashboards. |
 | Quarantine and output | [src/quarantine/manager.ts](../src/quarantine/manager.ts) handles quarantine entries and runner exclusions. [src/report](../src/report) includes terminal, JSON, Markdown, HTML, and GitLab integration. |
-| GitHub Action | [src/action/index.ts](../src/action/index.ts) wires GitHub services into [main.ts](../src/action/main.ts). The Action uses a history cache and [baseline records](../src/action/baseline.ts) to identify new flakes, generate summaries and artifacts, and optionally comment or fail the CI step. |
+| GitHub Action | [src/action/index.ts](../src/action/index.ts) wires GitHub services into [main.ts](../src/action/main.ts). The Action uses a history cache and [baseline records](../src/store/baseline-store.ts) to identify new flakes, generate summaries and artifacts, and optionally comment or fail the CI step. |
 
 ## Build and verification
 
@@ -55,18 +55,22 @@ node scripts/third-party-notices.mjs --check
 
 ## Verified repository snapshot
 
-Snapshot verified November 28, 2026. Recheck refs, registry metadata, and remote CI when resuming work.
+Refs and npm metadata verified November 30, 2026.
 
-| Ref at snapshot | Commit | State |
+| Ref at snapshot | Commit or version | State |
 | --- | --- | --- |
-| `origin/main` and `v1.2.0` | `024fcce` | The release tag points to this commit. [Passing CI](https://github.com/DJJW26/flakefinder/actions/runs/45842766778) · [Passing release workflow](https://github.com/DJJW26/flakefinder/actions/runs/45842802567) |
-| `origin/codex/release-parity` | `f1bc4dd` | The branch tip is an ancestor of the release. |
-| npm `latest` | `1.2.0` | Registry version verified with `npm view flakefinder dist-tags`. [npm package](https://www.npmjs.com/package/flakefinder) |
+| `origin/main` | `e26c5dc` | Includes architecture changes through [PR #9](https://github.com/DJJW26/flakefinder/pull/9). |
+| `v1.2.1` | `1bacd3f` | Published CLI and Action release. [Release workflow](https://github.com/DJJW26/flakefinder/actions/runs/46239385173) |
+| npm `latest` | `1.2.1` | Verified with `npm view flakefinder dist-tags`. [npm package](https://www.npmjs.com/package/flakefinder) |
+| Local architecture branch | `39792c9` | Last code commit on `codex/architecture-run-summaries` before the docs refresh. Includes the remaining architecture changes and was verified on Windows with source tests, strict fixture E2E, and npm tarball installation. |
 
-The remote `fix/windows-parity` branch was deleted after the parity work
-merged. The original failing Linux distribution and command are unknown.
-The release matrix covers Windows, Ubuntu, and macOS. The usage and Action
-guides label post-1.2.0 behavior that needs a newer revision or a source build.
+The [Unreleased changelog](../CHANGELOG.md#unreleased) describes source
+build behavior beyond `v1.2.1`. npm Trusted Publishing is configured for
+the next release. Its first live publication is pending.
+
+The Windows parity work was merged and its remote branch was deleted. The
+original failing Linux distribution and command are unknown. The release
+matrix covers Windows, Ubuntu, and macOS.
 
 ## Refresh this context
 

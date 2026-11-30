@@ -32,7 +32,7 @@ attempt is reported as a persistent failure. The exit code lets CI distinguish
 a run with only retry-rescued tests from one with failures still present.
 
 **HISTORY — `flakefinder ingest` / `report` / `html`**
-Every parsed run lands in an append-only JSONL store (`.flakefinder/history.jsonl`).
+Flakefinder records test outcomes in a local JSONL history file (`.flakefinder/history.jsonl` by default).
 The engine replays each test's timeline. Same-commit flips
 (a failure and a pass on one commit), retry
 rescues, and flip-flop patterns across commits (or across runs, when no git
@@ -109,7 +109,7 @@ repo are fine. Point `flakefinder.config.json` → `reports` globs at them.
 ```yaml
       - run: npm test            # your tests write report files
       - name: flakefinder
-        uses: DJJW26/flakefinder@024fccee61b5ac58e18adf35e2739c7231192e64 # v1.2.0
+        uses: DJJW26/flakefinder@1bacd3fab671dfadeae31ca73a050f98e026b6f9 # v1.2.1
         if: always()
         with:
           fail-on-new-flakes: 'false'
@@ -122,7 +122,7 @@ separate histories automatically. Full input/output reference, matrix and
 monorepo recipes: [docs/github-action.md](docs/github-action.md).
 
 Start with reporting and review the results from your own suite before
-enabling `fail-on-new-flakes`. The example pins the commit tagged `v1.2.0`.
+enabling `fail-on-new-flakes`. The example pins the commit tagged `v1.2.1`.
 
 ## Quarantine
 

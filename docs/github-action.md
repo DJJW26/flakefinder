@@ -5,8 +5,8 @@ report files, updates a per-branch history cache, comments on PRs with new vs
 known flakes, uploads an HTML dashboard artifact, and can fail the job when
 *new* flakes appear.
 
-Examples pin the `v1.2.0` release. The storage and output filename changes
-marked below require `v1.2.1` or later. [Release notes](../CHANGELOG.md#121)
+Examples pin the `v1.2.1` release. Notes marked **Unreleased** describe
+the current source build. [Release notes](../CHANGELOG.md#121)
 
 ## Quick start
 
@@ -27,7 +27,7 @@ jobs:
       - run: npm ci
       - run: npm test                       # your tests must write report files
       - name: flakefinder
-        uses: DJJW26/flakefinder@024fccee61b5ac58e18adf35e2739c7231192e64 # v1.2.0
+        uses: DJJW26/flakefinder@1bacd3fab671dfadeae31ca73a050f98e026b6f9 # v1.2.1
         if: always()                        # analyze even when tests fail
 ```
 
@@ -91,9 +91,12 @@ this run's verdicts against a **baseline**: the verdict snapshot of the
 A re-run prefers the cache from an earlier attempt of the same workflow
 run. That cache records the original comparison in
 `action-baseline.json`, so a flake flagged by the first
-attempt can still fail the gate on a later attempt. The Action retains
-recent comparisons per stream, up to the configured history limit. A new
-workflow run compares against the latest snapshot for its stream.
+attempt can still fail the gate on a later attempt. A new workflow run
+compares against the latest snapshot for its stream.
+
+**Unreleased:** The Action retains recent comparisons per stream, up to
+`history-max-runs`, so a rerun can recover its original comparison even
+after another workflow run updates the stream.
 
 ### Matrix builds and `history-key`
 
@@ -118,7 +121,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       # …checkout, setup, run tests…
-      - uses: DJJW26/flakefinder@024fccee61b5ac58e18adf35e2739c7231192e64 # v1.2.0
+      - uses: DJJW26/flakefinder@1bacd3fab671dfadeae31ca73a050f98e026b6f9 # v1.2.1
         if: always()
         with:
           # equivalent to the default, but stable if you later add a
@@ -182,6 +185,9 @@ preference (a toggle overrides it). Test names, suites and failure messages
 are redacted for credential shapes, and control/bidi characters are shown
 as visible escapes (`\u202e`) so a name can't be visually spoofed.
 
+**Unreleased:** The run chart groups reports and retries by logical run ID
+and shows up to 50 runs with test results.
+
 If you serve the file from a web server with a Content-Security-Policy,
 the policy must allow inline code: `script-src 'unsafe-inline'` and
 `style-src 'unsafe-inline'` (it can use `default-src 'none'` for other resources). A dashboard opened
@@ -211,7 +217,7 @@ from disk uses the local browser's policies.
 **Do I need the config file if I set the `reports` input?**
 No — the input overrides it. The config file is still useful for local runs.
 
-**Which version should I pin?** The examples pin the commit tagged `v1.2.0`.
+**Which version should I pin?** The examples pin the commit tagged `v1.2.1`.
 To upgrade, replace it with the full commit SHA of the release you want to run.
 
 **Private repos?** Yes; the default `GITHUB_TOKEN` works. PR comments need the

@@ -6,7 +6,8 @@
    remote tags and confirm the intended tag is available. Use `X.Y.Z` or
    `X.Y.Z-prerelease`. npm normalizes build metadata, so release versions use
    the same literal version in Git, the manifests, and the installed CLI.
-2. Add a `## X.Y.Z` section to `CHANGELOG.md` with the reviewed release notes.
+2. Move the changes you are shipping from `## Unreleased` into a
+   `## X.Y.Z` section in `CHANGELOG.md` and review the release notes.
    Commit the notes on the release branch so preparation starts with a clean
    index and working tree.
 3. Use Node 24, install dependencies with `npm ci`, and make Go and Python

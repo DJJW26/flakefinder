@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+- Group the HTML dashboard by logical run ID and count only runs with test
+  results in the history check in `doctor`.
+- Warn on recognized empty reports without saving empty history. Earlier
+  empty-only records no longer age out test evidence or consume run retention.
+- Detect live report content changes even when size and timestamps match.
+  Identify dirty Git states from tracked file contents and omit commit
+  identity when the tracked changes cannot be inspected.
+- Save each history batch atomically. Serialize new-flake comparisons and
+  snapshot updates. The Action retains per-run baselines for workflow
+  reruns within the configured history limit.
+- Share report ingestion and verdict handling across the CLI and Action.
+  Separate live runner preparation and CLI command handlers from the
+  entry points, with common handling for bare report patterns.
+
 ## 1.2.1
 
 - Reject conflicting report scopes before writing history. The GitHub Action

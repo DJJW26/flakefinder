@@ -90,15 +90,17 @@ The source defines the current interfaces and exported signatures.
 | Area | Contract |
 | --- | --- |
 | Data and configuration | [Test results, run records, verdicts, configuration, and dashboard types](../src/types.ts) |
-| Input | [Config discovery and validation](../src/config.ts), [parser registry](../src/parsers/index.ts), and [test identity](../src/util/test-id.ts) |
-| History and scoring | [JSONL history store](../src/store/history-store.ts), [classification](../src/engine/classify.ts), and [statistics](../src/engine/stats.ts) |
-| Live execution and quarantine | [Runner](../src/runner/wrap.ts), [runner adapters](../src/runner/adapters.ts), and [quarantine manager](../src/quarantine/manager.ts) |
+| Input | [Config discovery and validation](../src/config.ts), [parser registry](../src/parsers/index.ts), [shared ingestion](../src/application/ingest-reports.ts), and [test identity](../src/util/test-id.ts) |
+| History and scoring | [JSONL history store](../src/store/history-store.ts), [logical run grouping](../src/engine/runs.ts), [classification](../src/engine/classify.ts), and [statistics](../src/engine/stats.ts) |
+| Live execution and quarantine | [Runner](../src/runner/wrap.ts), [runner catalog](../src/runner/catalog.ts), [attempt preparation](../src/runner/prepare-attempt.ts), and [quarantine manager](../src/quarantine/manager.ts) |
 | Output | [Report renderers](../src/report), [CLI entry point](../src/cli/entry.ts), and [Action inputs and outputs](../action.yml) |
 
 ## 5. Detection algorithm
 
 Given chronological `Observation[]` per test (from `RunRecord`s grouped by `runId`, groups
-ordered by their earliest timestamp, attempts ascending within a group):
+ordered by their earliest timestamp, attempts ascending within a group), the classifier
+uses a single evaluation time for all tests in a report. Run groups with no test
+results do not count toward the 30-run lookback for `gone`.
 
 - **fail family** = status `fail` or `error`. Skips are excluded from flake math.
 - **Executions vs runs.** An *execution* is one (`runId`, `attempt`, in-report attempt) — a

@@ -43,8 +43,17 @@ npm run e2e
 
 1. Create `src/parsers/<name>.ts` implementing `ReportParser` from `src/types.ts`.
 2. Add real-shaped fixtures to `tests/parsers-fixtures/` (happy path + malformed).
-3. Register in `src/parsers/index.ts` and verify that content detection picks it.
+3. Register in `src/parsers/index.ts` and verify content detection and the shared ingestion path in
+   `src/application/ingest-reports.ts`.
 4. Update the format table in [README.md](README.md) and the [usage guide](docs/USAGE.md#report-formats).
+
+## Updating runner support
+
+Define runner detection, default report globs, and quarantine support in
+`src/runner/catalog.ts`. Runner-specific flags, environment variables, and
+temporary plugin setup belong in `src/runner/adapters.ts` or the helpers
+called by `src/runner/prepare-attempt.ts`. Exercise the runner through the
+`run` command when changing report collection, retries, or quarantine flags.
 
 ## Cross-platform CLI checks
 
@@ -82,7 +91,7 @@ smoke-tests the checked-in Action bundle against a JUnit report.
 ## Releasing (maintainers)
 
 See [Releasing flakefinder](docs/RELEASING.md) for preparing a release PR,
-checking the exact tag and artifacts, and configuring npm credentials.
+checking the exact tag and artifacts, and configuring npm Trusted Publishing.
 
 ## PR checklist
 
