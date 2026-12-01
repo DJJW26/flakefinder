@@ -9,6 +9,12 @@
 - Match reports in explicitly named directories such as `coverage/` and
   `.test-results/` while keeping broad wildcard scans out of those directories.
 
+- Store only flaky tests and comparison fields in CI retry baselines.
+- Stop reads and writes of oversized histories with an actionable diagnostic
+  so CI does not compare against an apparently empty history.
+- Limit report files and their gzip output to 128 MiB. Live-run fingerprints
+  use bounded memory.
+
 ## 1.2.2
 
 - Redact recognized credential patterns in JSON report configuration,

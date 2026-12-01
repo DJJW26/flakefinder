@@ -241,6 +241,11 @@ Parses report files into the history store without running anything. With no
 file arguments it uses the configured `reports` globs. The parser is detected
 per file from content.
 
+**Unreleased.** Reports are limited to 128 MiB per file, both on disk and
+after gzip decompression. The limit applies to the CLI and Action. If an
+oversized report is skipped, usable reports in the same batch are still
+processed. Split large reports at the test runner.
+
 **Since 1.2.2.** A recognized report with no test results produces a warning
 and can still exit successfully. It adds no history record. Empty-only runs
 from earlier versions are excluded from retention and scoring recency.
@@ -774,6 +779,13 @@ empty, `doctor` reports it as a FAIL, and any command that writes history
 `EISDIR`/`EACCES`. A second file, `<storeDir>/verdicts-snapshot.json`,
 holds the previous classification used by `ci --fail-on-new-flakes`. The Action keeps its own snapshot as part of its
 history cache.
+
+**Unreleased.** An oversized history file stops reads and writes with an
+error instead of being treated as empty. The limit is just below the
+running Node.js process's maximum string size. Archive or trim the history
+in complete JSONL records, then lower `maxRuns` to keep the store smaller.
+New CI retry baselines retain only flaky test IDs, classifications, and
+scores. Existing comparison records remain readable and retention is unchanged.
 
 To reset all history: delete the `.flakefinder` directory. To inspect:
 `jq` the JSONL — it's plain data, no database, no lock-in.

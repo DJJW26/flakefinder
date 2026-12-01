@@ -102,7 +102,9 @@ compares against the latest snapshot for its stream.
 
 **Since 1.2.2.** The Action retains recent comparisons per stream, up to
 `history-max-runs`, so a rerun can recover its original comparison even
-after another workflow run updates the stream.
+after another workflow run updates the stream. **Unreleased.** New baseline
+records retain only the flaky tests needed for comparison and preserve the
+same retry window.
 
 ### Matrix builds and `history-key`
 
