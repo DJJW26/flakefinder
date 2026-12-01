@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Redact recognized credential patterns in Action cache uploads, including
+  failure messages restored from an older cache.
+- Preserve the original new-flake comparison across GitLab job retries when
+  the same history store is restored.
+- Match reports in explicitly named directories such as `coverage/` and
+  `.test-results/` while keeping broad wildcard scans out of those directories.
+
 ## 1.2.2
 
 - Redact recognized credential patterns in JSON report configuration,

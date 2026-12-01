@@ -377,7 +377,12 @@ flaky test), writes `flakefinder-report.json`, and saves the verdicts to
   When running the CLI on GitHub Actions, keep the whole store between
   attempts. For a numeric `GITHUB_RUN_ID`, the
   `ci-baselines/` directory keeps the original comparison for that workflow
-  run within the configured `maxRuns` retention.
+  run within the configured `maxRuns` retention. **Unreleased:** GitLab
+  retries also reuse the original comparison when the job restores the same
+  store. The comparison is keyed by GitLab instance, project, pipeline, job,
+  and parallel index when present. Preserve `ci-baselines/gitlab/` between
+  attempts and use a separate store per matrix job to keep scoring histories
+  distinct.
 
 The commit sha recorded with each run comes from the CI system when it
 provides one — `GITHUB_SHA` (GitHub Actions), then `CI_COMMIT_SHA`
@@ -410,7 +415,7 @@ Previously these silently misbehaved (a wrong-case runner fell back to
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `reports` | `string[]` | `[]` | Working-directory globs that support `**`, `*`, and `?`. The CLI skips `node_modules`, `.git`, `dist`, `coverage`, and hidden directories such as `.flakefinder`. Patterns without a `/` match at any depth. |
+| `reports` | `string[]` | `[]` | Working-directory globs that support `**`, `*`, and `?`. The CLI skips `node_modules`, `.git`, `dist`, `coverage`, and hidden directories such as `.flakefinder`. Patterns without a `/` match at any depth. **Unreleased:** A literal leading path such as `coverage/junit.xml` can enter a skipped directory. Wildcard walks still skip those directories. |
 | `reportScopes` | object mapping glob to string | unset | Give separate report families stable test IDs. Scope names may use letters, numbers, `.`, `_`, and `-`. See [Test identity](#test-identity). |
 | `storeDir` | string | `".flakefinder"` | History directory (holds `history.jsonl` and the verdict snapshot); relative to the config file's directory |
 | `maxRuns` | integer 1–100000 | `300` | Keep the last N runs when pruning after a history write. Records that share one `runId` are kept or removed together. |
@@ -869,5 +874,7 @@ integration configured, `flakefinder ci` sends a merge-request note to GitLab.
 The GitHub Action caches history on GitHub and can publish a dashboard artifact
 and PR comments. Comments can include failure excerpts. JSON, Markdown, and
 HTML outputs redact recognized credential patterns. Raw failure text remains
-in the JSONL history and can be present in the history cache. Review reports
-and caches before sharing them.
+in the local JSONL history. **Unreleased:** New Action cache uploads redact
+recognized credential patterns from failure messages and stacks. Older
+cache entries can still contain raw failure text. Review reports and caches
+before sharing them.

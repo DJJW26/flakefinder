@@ -81,8 +81,12 @@ so steps in the same job should use distinct store directories.
   base or default branch's cache for the same stream. Re-runs prefer the
   previous attempt of the same workflow run. A stream with no matching
   cache starts with empty history.
-- The cache contains run records and can contain raw failure text. The Action
-  can also post redacted PR comments and upload a dashboard artifact to GitHub.
+- The cache contains run records and verdict comparisons. **Unreleased:**
+  New uploads redact recognized credential patterns from failure messages
+  and stacks. The Action can restore older caches and redact their failure
+  text on re-upload. Existing cache entries keep their original contents
+  until deleted or evicted. The Action can also post redacted PR comments and
+  upload a dashboard artifact to GitHub.
 
 ### What "new flake" is compared against
 
