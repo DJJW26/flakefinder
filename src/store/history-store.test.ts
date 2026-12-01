@@ -1,12 +1,16 @@
+import { constants as bufferConstants } from 'node:buffer';
 import {
   appendFileSync,
   chmodSync,
+  copyFileSync,
   existsSync,
+  fstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   utimesSync,
   writeFileSync,
 } from 'node:fs';
@@ -17,6 +21,7 @@ import type { RunRecord } from '../types.js';
 import * as atomicRename from '../util/atomic-rename.js';
 import {
   breakStaleLock,
+  HistorySizeError,
   HistoryStore,
   lastRuns,
   PENDING_CI_DIR,
@@ -25,7 +30,13 @@ import {
 
 vi.mock('node:fs', async (importOriginal) => {
   const fs = await importOriginal<typeof import('node:fs')>();
-  return { ...fs, readFileSync: vi.fn(fs.readFileSync) };
+  return {
+    ...fs,
+    copyFileSync: vi.fn(fs.copyFileSync),
+    fstatSync: vi.fn(fs.fstatSync),
+    readFileSync: vi.fn(fs.readFileSync),
+    statSync: vi.fn(fs.statSync),
+  };
 });
 
 let dirs: string[] = [];
@@ -59,6 +70,96 @@ function record(runId: string, status: string): RunRecord {
     ],
   };
 }
+
+describe('history size limit', () => {
+  afterEach(() => {
+    vi.mocked(fstatSync).mockReset();
+    vi.mocked(statSync).mockReset();
+  });
+
+  it('rejects an oversized file before reading, copying, appending, pruning or deciding CI verdicts', () => {
+    const store = tmpStore();
+    const original = record('existing', 'pass');
+    store.append(original);
+    const next = record('new', 'fail');
+    const dir = path.dirname(store.path);
+    const fresh = new HistoryStore(dir);
+    const snapshot = snapshotPath(dir);
+    writeFileSync(snapshot, 'existing snapshot');
+    const stat = statSync(store.path);
+    stat.size = bufferConstants.MAX_STRING_LENGTH;
+    vi.mocked(fstatSync).mockReturnValue(stat);
+    vi.mocked(statSync).mockReturnValue(stat);
+    vi.mocked(readFileSync).mockClear();
+    vi.mocked(copyFileSync).mockClear();
+
+    expect(() => fresh.runs()).toThrow(HistorySizeError);
+    expect(() => fresh.loadAll()).toThrow(/history store too large.+Archive or trim/);
+    expect(() => fresh.append(next)).toThrow(HistorySizeError);
+    expect(() => fresh.appendBatch([next])).toThrow(HistorySizeError);
+    expect(() => fresh.prune(1)).toThrow(HistorySizeError);
+    const prepare = vi.fn();
+    const evaluate = vi.fn();
+    for (const runs of [[], [next]]) {
+      expect(() => fresh.commitVerdicts(runs, 1, prepare, evaluate)).toThrow(HistorySizeError);
+    }
+    expect(prepare).not.toHaveBeenCalled();
+    expect(evaluate).not.toHaveBeenCalled();
+    expect(readFileSync).not.toHaveBeenCalledWith(expect.any(Number), 'utf8');
+    expect(copyFileSync).not.toHaveBeenCalled();
+    expect(readFileSync(snapshot, 'utf8')).toBe('existing snapshot');
+    expect(readdirSync(dir).sort()).toEqual(['history.jsonl', 'verdicts-snapshot.json']);
+
+    vi.mocked(fstatSync).mockReset();
+    vi.mocked(statSync).mockReset();
+    expect(fresh.runs()).toEqual([original]); // a failed read did not cache an empty history
+  });
+
+  it('checks projected UTF-8 bytes, including the separator for a torn line, before copying', () => {
+    const store = tmpStore();
+    const original = '{"runId":';
+    writeFileSync(store.path, original);
+    const run = record('世界', 'pass');
+    const bytes = Buffer.byteLength(JSON.stringify(run)) + 1;
+    const stat = statSync(store.path);
+    const limit = bufferConstants.MAX_STRING_LENGTH - 1;
+    stat.size = limit - bytes;
+    vi.mocked(statSync).mockReturnValue(stat);
+    vi.mocked(copyFileSync).mockClear();
+
+    expect(() => store.appendBatch([run])).toThrow(`(${limit + 1} bytes; limit ${limit} bytes)`);
+    expect(copyFileSync).not.toHaveBeenCalled();
+    expect(readFileSync(store.path, 'utf8')).toBe(original);
+  });
+
+  it('keeps a ready journal intact when its staged history is oversized', () => {
+    const store = tmpStore();
+    const original = 'existing history';
+    writeFileSync(store.path, original);
+    const dir = path.dirname(store.path);
+    writeFileSync(snapshotPath(dir), 'existing snapshot');
+    const pendingDir = path.join(dir, PENDING_CI_DIR);
+    mkdirSync(pendingDir);
+    writeFileSync(path.join(pendingDir, 'owner'), 'flakefinder-ci-transaction-v1');
+    writeFileSync(path.join(pendingDir, 'ready'), '');
+    const staged = path.join(pendingDir, 'history.jsonl');
+    writeFileSync(staged, 'staged history');
+    writeFileSync(snapshotPath(pendingDir), 'staged snapshot');
+    const actualStat = statSync(store.path);
+    const stagedStat = statSync(staged);
+    stagedStat.size = bufferConstants.MAX_STRING_LENGTH;
+    vi.mocked(statSync)
+      .mockReturnValueOnce(actualStat) // validate the live file before locking
+      .mockReturnValueOnce(actualStat) // check the live file during recovery
+      .mockReturnValueOnce(stagedStat);
+
+    expect(() => store.recoverPendingVerdicts()).toThrow(HistorySizeError);
+    expect(readFileSync(store.path, 'utf8')).toBe(original);
+    expect(readFileSync(snapshotPath(dir), 'utf8')).toBe('existing snapshot');
+    expect(readFileSync(staged, 'utf8')).toBe('staged history');
+    expect(existsSync(path.join(pendingDir, 'ready'))).toBe(true);
+  });
+});
 
 describe('HistoryStore', () => {
   it.skipIf(process.platform !== 'win32')(

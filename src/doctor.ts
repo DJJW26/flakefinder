@@ -10,7 +10,7 @@ import { discoverReportFiles } from './application/report-discovery.js';
 import { detectRunner, loadConfig, readConfigFile, resolveConfig } from './config.js';
 import { QuarantineManager } from './quarantine/manager.js';
 import { runnerCatalog } from './runner/catalog.js';
-import { HistoryStore } from './store/history-store.js';
+import { HistorySizeError, HistoryStore } from './store/history-store.js';
 import type { QuarantineEntry, ResolvedConfig } from './types.js';
 
 export interface DoctorLine {
@@ -134,11 +134,15 @@ export function runDoctor(cwd: string, opts: DoctorOptions = {}): DoctorResult {
     } catch (err) {
       // defensive: e.g. the file vanished between read and stat
       ok = false;
-      lines.push({
-        status: 'fail',
-        message: `history: unreadable — ${(err as Error).message}`,
-        hint: `check that ${store.path} is a readable regular file`,
-      });
+      if (err instanceof HistorySizeError) {
+        lines.push({ status: 'fail', message: err.message });
+      } else {
+        lines.push({
+          status: 'fail',
+          message: `history: unreadable — ${(err as Error).message}`,
+          hint: `check that ${store.path} is a readable regular file`,
+        });
+      }
     }
   } else {
     lines.push({

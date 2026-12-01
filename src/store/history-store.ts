@@ -1,3 +1,4 @@
+import { constants as bufferConstants } from 'node:buffer';
 import { createHash, randomBytes } from 'node:crypto';
 import {
   closeSync,
@@ -34,6 +35,48 @@ export const STORE_FORMAT_VERSION = 1;
 
 /** Thrown when the store lock stays held by another process past the wait deadline. */
 export class StoreBusyError extends Error {}
+
+// The reader decodes the entire file in one operation. UTF-8 input can use
+// one byte per UTF-16 code unit, so stay below V8's runtime string limit.
+const MAX_HISTORY_BYTES = bufferConstants.MAX_STRING_LENGTH - 1;
+
+export class HistorySizeError extends Error {
+  constructor(file: string, size: number) {
+    super(
+      `history store too large: ${file} (${size} bytes; limit ${MAX_HISTORY_BYTES} bytes). ` +
+        'Archive or trim the history file before retrying. Lower maxRuns to retain fewer runs going forward.',
+    );
+  }
+}
+
+function assertHistorySize(file: string, size: number): void {
+  if (size > MAX_HISTORY_BYTES) throw new HistorySizeError(file, size);
+}
+
+export function checkHistorySize(file: string): number {
+  const stat = statSync(file, { throwIfNoEntry: false });
+  const size = stat?.isFile() ? stat.size : 0;
+  assertHistorySize(file, size);
+  return size;
+}
+
+export function readHistoryText(file: string): string {
+  const fd = openSync(file, 'r');
+  try {
+    const stat = fstatSync(fd);
+    if (stat.isFile()) assertHistorySize(file, stat.size);
+    return readFileSync(fd, 'utf8');
+  } catch (err) {
+    // Also handle growth by an external writer between the stat and read.
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'ERR_STRING_TOO_LONG' || code === 'ERR_FS_FILE_TOO_LARGE') {
+      throw new HistorySizeError(file, fstatSync(fd).size);
+    }
+    throw err;
+  } finally {
+    closeSync(fd);
+  }
+}
 
 /** A lock older than this is treated as abandoned by a dead process. */
 const LOCK_STALE_MS = 30_000;
@@ -199,8 +242,7 @@ function hasValidRunData(record: Record<string, unknown>): boolean {
  * Append-only JSONL history store. One RunRecord per line, prefixed by a
  * `{"version":1}` schema header (v0.2.0+; legacy header-less files load
  * unchanged). Corrupt lines are skipped on load and reported through
- * `warnings` (capped at 10) rather than aborting — history must never be the
- * reason a CI run dies.
+ * `warnings` (capped at 10) rather than aborting.
  */
 export class HistoryStore {
   readonly path: string;
@@ -247,24 +289,29 @@ export class HistoryStore {
 
   private ensureLoaded(): void {
     if (this.loaded) return;
-    this.loaded = true;
-    if (!existsSync(this.path)) return;
+    if (!existsSync(this.path)) {
+      this.loaded = true;
+      return;
+    }
     // Indexed line iteration instead of split(): stores hold large records
     // (a run with 500 tests ≈ 44 KB/line), and split() duplicates the whole
     // file as a string array — this keeps peak memory to one copy.
     let raw: string;
     try {
-      raw = readFileSync(this.path, 'utf8');
+      raw = readHistoryText(this.path);
     } catch (err) {
+      if (err instanceof HistorySizeError) throw err;
       // e.g. the path exists but is a DIRECTORY (EISDIR) or unreadable
       // (EACCES) — degrade to an empty store instead of dying; doctor fails.
       const e = err as NodeJS.ErrnoException;
       const code = e.code ?? 'error';
       // node's fs messages already start with the errno ("EISDIR: illegal …")
       this.unreadable = e.message.startsWith(code) ? e.message : `${code}: ${e.message}`;
+      this.loaded = true;
       this.warn(`history store unreadable (${code}): ${this.path}`);
       return;
     }
+    this.loaded = true;
     let start = 0;
     let lineNo = 0;
     while (start < raw.length) {
@@ -325,24 +372,33 @@ export class HistoryStore {
     this.records.push(parsed as unknown as RunRecord);
   }
 
-  /** Append one complete line even if a prior write ended before its newline. */
-  private appendLines(file: string, runs: readonly RunRecord[]): boolean {
-    const lines = runs.map((run) => JSON.stringify(run)).join('\n');
-    const fd = openSync(file, 'a+');
+  /** Check the final byte size before any history is copied or appended. */
+  private prepareAppend(runs: readonly RunRecord[]): { text: string; hasHeader: boolean } {
     try {
-      const size = fstatSync(fd).size;
-      let prefix = '';
-      if (size === 0) {
-        prefix = `${JSON.stringify({ version: STORE_FORMAT_VERSION })}\n`;
-      } else {
+      const size = checkHistorySize(this.path);
+      const hasHeader = size === 0;
+      let prefix = `${JSON.stringify({ version: STORE_FORMAT_VERSION })}\n`;
+      if (!hasHeader) {
+        const fd = openSync(this.path, 'r');
         const tail = Buffer.alloc(1);
-        readSync(fd, tail, 0, 1, size - 1);
-        if (tail[0] !== 0x0a) prefix = '\n';
+        try {
+          readSync(fd, tail, 0, 1, size - 1);
+        } finally {
+          closeSync(fd);
+        }
+        // Keep a prior unterminated record or partial line separate.
+        prefix = tail[0] === 0x0a ? '' : '\n';
       }
-      writeFileSync(fd, `${prefix}${lines}\n`, 'utf8');
-      return size === 0;
-    } finally {
-      closeSync(fd);
+      let projectedSize = size + Buffer.byteLength(prefix);
+      const lines = runs.map((run) => {
+        const line = JSON.stringify(run);
+        projectedSize += Buffer.byteLength(line) + 1;
+        assertHistorySize(this.path, projectedSize);
+        return line;
+      });
+      return { text: `${prefix}${lines.join('\n')}\n`, hasHeader };
+    } catch (err) {
+      throw this.writeError(err);
     }
   }
 
@@ -484,7 +540,9 @@ export class HistoryStore {
    */
   append(run: RunRecord): void {
     this.withWriteLock(() => {
-      this.writeRecords([run], this.path);
+      const { text, hasHeader } = this.prepareAppend([run]);
+      this.writeRecords(text, this.path);
+      if (hasHeader) this.formatVersion = STORE_FORMAT_VERSION;
       if (this.loaded) this.records.push(run);
     });
   }
@@ -510,6 +568,8 @@ export class HistoryStore {
     },
   ): Result {
     return this.withWriteLock(() => {
+      const addition = runs.length > 0 ? this.prepareAppend(runs).text : undefined;
+      if (addition === undefined) checkHistorySize(this.path);
       const prepared = prepare();
       const pendingDir = path.join(path.dirname(this.path), PENDING_CI_DIR);
       // Publish the ownership marker and directory together. A kill while
@@ -526,10 +586,10 @@ export class HistoryStore {
         }
       }
       let candidate: HistoryStore = this;
-      if (runs.length > 0) {
+      if (addition !== undefined) {
         candidate = new HistoryStore(pendingDir);
         if (existsSync(this.path)) copyFileSync(this.path, candidate.path);
-        this.writeRecords(runs, candidate.path);
+        this.writeRecords(addition, candidate.path);
         candidate.pruneLocked(maxRuns);
       }
       const history = candidate.runs();
@@ -571,6 +631,8 @@ export class HistoryStore {
     const snapshot = snapshotPath(pendingDir);
     const prepared = existsSync(ready);
     if (prepared) {
+      checkHistorySize(this.path);
+      checkHistorySize(history);
       if (existsSync(history)) renameOverSync(history, this.path);
       if (existsSync(snapshot)) renameOverSync(snapshot, snapshotPath(storeDir));
       rmSync(ready, { force: true });
@@ -593,10 +655,11 @@ export class HistoryStore {
   }
 
   private appendBatchLocked(runs: readonly RunRecord[]): void {
+    const { text } = this.prepareAppend(runs);
     const staged = `${this.path}.batch-${uniqueSuffix()}`;
     try {
       if (existsSync(this.path)) copyFileSync(this.path, staged);
-      this.writeRecords(runs, staged);
+      this.writeRecords(text, staged);
       renameOverSync(staged, this.path);
       this.loaded = false;
       this.records = [];
@@ -631,17 +694,20 @@ export class HistoryStore {
     }
   }
 
-  private writeRecords(runs: readonly RunRecord[], file: string): void {
+  private writeRecords(text: string, file: string): void {
     try {
-      if (this.appendLines(file, runs) && file === this.path) {
-        this.formatVersion = STORE_FORMAT_VERSION;
-      }
+      writeFileSync(file, text, { encoding: 'utf8', flag: 'a' });
     } catch (err) {
-      const e = err as NodeJS.ErrnoException;
-      throw new Error(
-        `cannot write history store ${this.path} (${e.code ?? 'error'}) — check it is a writable regular file`,
-      );
+      throw this.writeError(err);
     }
+  }
+
+  private writeError(err: unknown): Error {
+    if (err instanceof HistorySizeError) return err;
+    const e = err as NodeJS.ErrnoException;
+    return new Error(
+      `cannot write history store ${this.path} (${e.code ?? 'error'}) — check it is a writable regular file`,
+    );
   }
 
   /**

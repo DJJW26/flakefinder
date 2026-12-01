@@ -10,7 +10,13 @@ import {
   writeFileSync,
 } from 'node:fs';
 import path from 'node:path';
-import { HistoryStore, snapshotPath } from '../store/history-store.js';
+import {
+  checkHistorySize,
+  HistorySizeError,
+  HistoryStore,
+  readHistoryText,
+  snapshotPath,
+} from '../store/history-store.js';
 import { renameOverSync } from '../util/atomic-rename.js';
 import { redact } from '../util/redact.js';
 import { baselinePath } from './baseline.js';
@@ -140,7 +146,7 @@ function sanitizeJson(text: string): string {
 }
 
 function writeSafeHistory(file: string, target: string): void {
-  const raw = readFileSync(file, 'utf8');
+  const raw = readHistoryText(file);
   const fd = openSync(target, 'wx');
   try {
     let start = 0;
@@ -164,8 +170,9 @@ export async function restoreHistory(
   restoreKeys: string[],
 ): Promise<void> {
   try {
+    const targets = historyFiles(storeDir);
+    checkHistorySize(targets[0]);
     await withMirror(storeDir, async (files) => {
-      const targets = historyFiles(storeDir);
       // The cache service hashes the ordered paths as part of its version.
       // For a rerun, try its own prefix in both layouts before generic caches.
       const groups =
@@ -177,6 +184,8 @@ export async function restoreHistory(
           if (restored.some(Boolean)) {
             await new HistoryStore(storeDir).withExclusiveAccess(async (recovered) => {
               if (recovered) return;
+              checkHistorySize(targets[0]);
+              if (restored[0]) checkHistorySize(files[0]!);
               for (const [index, target] of targets.entries()) {
                 if (restored[index]) renameOverSync(files[index]!, target);
               }
@@ -186,14 +195,18 @@ export async function restoreHistory(
           }
         }
 
+        checkHistorySize(targets[0]);
         const legacy = await api.restoreCache(literalPatterns(targets), saveKey, keys);
         if (legacy) {
+          checkHistorySize(targets[0]);
           log.info(`history cache restored from ${legacy}`);
           return;
         }
       }
     });
   } catch (err) {
+    // An oversized cache cannot be treated as a cache miss by the flake gate.
+    if (err instanceof HistorySizeError) throw err;
     log.warning(`history cache restore failed (continuing): ${redact((err as Error).message)}`);
   }
 }

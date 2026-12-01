@@ -1,8 +1,14 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { constants as bufferConstants } from 'node:buffer';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { type CacheApi, cacheUsable, restoreHistory, saveHistory } from './history-cache.js';
+
+vi.mock('node:fs', async (importOriginal) => {
+  const fs = await importOriginal<typeof import('node:fs')>();
+  return { ...fs, statSync: vi.fn(fs.statSync) };
+});
 
 const dirs: string[] = [];
 function workspace(sub?: string): string {
@@ -141,6 +147,24 @@ describe('history cache without a cache service (QA ACT-12)', () => {
     await restoreHistory(api, l.sink, dir, 'later', ['next']);
     expect(l.info).toContain('history cache restored from new-cache');
     expect(readFileSync(local, 'utf8')).toBe(safeHistory);
+  });
+
+  it('fails before any cache restore can overwrite oversized local history', async () => {
+    const dir = workspace();
+    const local = path.join(dir, 'history.jsonl');
+    writeFileSync(local, 'original history');
+    const stat = statSync(local);
+    stat.size = bufferConstants.MAX_STRING_LENGTH;
+    vi.mocked(statSync).mockReturnValueOnce(stat);
+    const api = fakeCache(true);
+    const l = log();
+
+    await expect(restoreHistory(api, l.sink, dir, 'next', ['prior'])).rejects.toThrow(
+      /history store too large/,
+    );
+    expect(api.calls).toEqual([]);
+    expect(l.warning).toEqual([]);
+    expect(readFileSync(local, 'utf8')).toBe('original history');
   });
 
   it('skips malformed history without uploading or repeating its contents', async () => {
