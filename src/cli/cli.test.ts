@@ -95,6 +95,16 @@ it('report --format md --all includes the passing and skipped rows', () => {
   expect(report.stdout).toContain('| b | s | skipped |');
 });
 
+it('rejects an invalid report format before reading config or history', () => {
+  const d = tmp();
+  writeFileSync(path.join(d, 'flakefinder.config.json'), '{ invalid json', 'utf8');
+  const format = 'bad\u001b\nformat';
+  const report = cli(['report', '--format', format], d);
+  expect(report.status).toBe(2);
+  expect(report.stdout).toBe('');
+  expect(report.stderr).toBe('flakefinder: unknown format "bad\\x1b\\x0aformat" (table|json|md)\n');
+});
+
 function historyRecords(cwd: string): { runId: string; results: unknown[] }[] {
   return readFileSync(path.join(cwd, '.flakefinder', 'history.jsonl'), 'utf8')
     .split('\n')

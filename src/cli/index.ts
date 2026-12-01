@@ -154,6 +154,13 @@ export async function main(argv: string[]): Promise<number> {
     .option('--threshold <n>', 'minimum score for suspected flakes', undefined)
     .action((opts: { format: string; flakesOnly?: boolean; all?: boolean; threshold?: string }) => {
       const g = globals();
+      if (opts.format !== 'table' && opts.format !== 'json' && opts.format !== 'md') {
+        console.error(
+          `flakefinder: unknown format "${escapeControlChars(opts.format)}" (table|json|md)`,
+        );
+        exitCode = 2;
+        return;
+      }
       let threshold: number | undefined;
       if (opts.threshold != null) {
         const n = flagInt('report --threshold', opts.threshold, 0, 100);
@@ -180,11 +187,6 @@ export async function main(argv: string[]): Promise<number> {
             allRows: opts.all === true,
           }),
         );
-        return;
-      }
-      if (opts.format !== 'table') {
-        console.error(`flakefinder: unknown format "${opts.format}" (table|json|md)`);
-        exitCode = 2;
         return;
       }
       console.log(
