@@ -1,4 +1,4 @@
-import { type Dirent, readdirSync } from 'node:fs';
+import { type Dirent, lstatSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 
 const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'coverage']);
@@ -45,15 +45,20 @@ export function matchesReportGlob(relativePath: string, pattern: string): boolea
   );
 }
 
-/** All files under `cwd` (skipping dependency/VCS dirs and hidden dirs) matching any pattern. Absolute, sorted, deduped. */
+/** Pattern matches under cwd. Wildcard walks skip ignored directories, while a
+ * literal leading path can enter them. Results are absolute, sorted and unique. */
 export function matchGlobs(cwd: string, patterns: string[]): string[] {
   if (patterns.length === 0) return [];
   const caseInsensitive = process.platform === 'win32';
   const normalized = patterns.map(normalizeGlob);
-  const regexps = normalized.map((p) => globToRegExp(p, caseInsensitive));
 
-  const matches = new Set<string>();
-  const walk = (dir: string, rel: string): void => {
+  const matches = new Map<string, string>();
+  const searches = new Map<string, { dir: string; prefix: string; regexps: RegExp[] }>();
+  const remember = (file: string): void => {
+    const key = caseInsensitive ? file.toLowerCase() : file;
+    if (!matches.has(key)) matches.set(key, file);
+  };
+  const walk = (dir: string, rel: string, regexps: RegExp[]): void => {
     let entries: Dirent[];
     try {
       entries = readdirSync(dir, { withFileTypes: true });
@@ -65,12 +70,50 @@ export function matchGlobs(cwd: string, patterns: string[]): string[] {
       if (entry.isDirectory()) {
         const name = caseInsensitive ? entry.name.toLowerCase() : entry.name;
         if (entry.name.startsWith('.') || SKIP_DIRS.has(name)) continue;
-        walk(path.join(dir, entry.name), relPath);
-      } else if (entry.isFile()) {
-        if (regexps.some((re) => re.test(relPath))) matches.add(path.join(dir, entry.name));
+        walk(path.join(dir, entry.name), relPath, regexps);
+      } else if (entry.isFile() && regexps.some((regexp) => regexp.test(relPath))) {
+        remember(path.join(dir, entry.name));
       }
     }
   };
-  walk(cwd, '');
-  return [...matches].sort();
+
+  for (const pattern of normalized) {
+    const regexp = globToRegExp(pattern, caseInsensitive);
+    const parts = pattern.split('/').filter(Boolean);
+    if (parts.some((part) => part === '..')) continue;
+    const wildcard = parts.findIndex((part) => /[*?]/.test(part));
+    const prefixParts = wildcard < 0 ? parts.slice(0, -1) : parts.slice(0, wildcard);
+    const prefix = prefixParts.join('/');
+    const start = path.join(cwd, ...prefixParts);
+    let safePrefix = true;
+    let ancestor = cwd;
+    for (const part of prefixParts) {
+      ancestor = path.join(ancestor, part);
+      try {
+        if (!lstatSync(ancestor).isDirectory()) {
+          safePrefix = false;
+          break;
+        }
+      } catch {
+        safePrefix = false;
+        break;
+      }
+    }
+    if (!safePrefix) continue;
+    if (wildcard < 0) {
+      const candidate = path.join(cwd, ...parts);
+      try {
+        if (lstatSync(candidate).isFile() && regexp.test(parts.join('/'))) remember(candidate);
+      } catch {
+        // Missing or inaccessible literal paths simply do not match.
+      }
+      continue;
+    }
+    const key = caseInsensitive ? prefix.toLowerCase() : prefix;
+    const search = searches.get(key);
+    if (search) search.regexps.push(regexp);
+    else searches.set(key, { dir: start, prefix, regexps: [regexp] });
+  }
+  for (const { dir, prefix, regexps } of searches.values()) walk(dir, prefix, regexps);
+  return [...matches.values()].sort();
 }

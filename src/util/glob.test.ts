@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -97,5 +97,55 @@ describe('matchGlobs', () => {
   it('no matches → empty result', () => {
     const root = makeTree();
     expect(matchGlobs(root, ['nothing*.xml'])).toEqual([]);
+  });
+
+  it('enters skipped directories when they are named literally', () => {
+    const root = makeTree();
+    mkdirSync(path.join(root, 'coverage', 'nested'), { recursive: true });
+    writeFileSync(path.join(root, 'coverage', 'junit.xml'), 'x', 'utf8');
+    writeFileSync(path.join(root, 'coverage', 'nested', 'deep.xml'), 'x', 'utf8');
+
+    expect(matchGlobs(root, ['coverage/junit.xml']).map((p) => rel(root, p))).toEqual([
+      'coverage/junit.xml',
+    ]);
+    expect(matchGlobs(root, ['**/*.xml']).map((p) => rel(root, p))).not.toContain(
+      'coverage/junit.xml',
+    );
+  });
+
+  it('allows a literal hidden directory but still prunes broad scans', () => {
+    const root = makeTree();
+    mkdirSync(path.join(root, '.test-results'), { recursive: true });
+    writeFileSync(path.join(root, '.test-results', 'junit.xml'), 'x', 'utf8');
+
+    expect(matchGlobs(root, ['.test-results/junit.xml']).map((p) => rel(root, p))).toEqual([
+      '.test-results/junit.xml',
+    ]);
+    expect(matchGlobs(root, ['junit.xml']).map((p) => rel(root, p))).not.toContain(
+      '.test-results/junit.xml',
+    );
+  });
+
+  it('does not traverse outside cwd or scan ignored children under a literal prefix', () => {
+    const root = makeTree();
+    mkdirSync(path.join(root, 'reports', 'coverage'), { recursive: true });
+    writeFileSync(path.join(root, 'reports', 'coverage', 'hidden.xml'), 'x', 'utf8');
+    expect(matchGlobs(root, ['reports/**/*.xml']).map((p) => rel(root, p))).toEqual([]);
+    expect(matchGlobs(root, ['../junit.xml'])).toEqual([]);
+  });
+
+  it('does not follow symlinked literal ancestors', () => {
+    const root = makeTree();
+    const outside = mkdtempSync(path.join(tmpdir(), 'ff-glob-outside-'));
+    dirs.push(outside);
+    mkdirSync(path.join(outside, 'nested'), { recursive: true });
+    writeFileSync(path.join(outside, 'nested', 'junit.xml'), 'x', 'utf8');
+    try {
+      // Junctions are available on Windows without elevated privileges.
+      symlinkSync(outside, path.join(root, 'linked'), 'junction');
+    } catch {
+      return;
+    }
+    expect(matchGlobs(root, ['linked/**/*.xml'])).toEqual([]);
   });
 });
