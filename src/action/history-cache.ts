@@ -1,6 +1,18 @@
-import { lstatSync } from 'node:fs';
+import {
+  closeSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  rmdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import path from 'node:path';
-import { snapshotPath } from '../store/history-store.js';
+import { HistoryStore, snapshotPath } from '../store/history-store.js';
+import { renameOverSync } from '../util/atomic-rename.js';
+import { redact } from '../util/redact.js';
 import { baselinePath } from './baseline.js';
 
 /**
@@ -45,7 +57,7 @@ export function cacheUsable(api: CacheApi, log: Log): boolean {
 
 // @actions/cache accepts newline-delimited glob patterns. Pass only the
 // owned files, even when the config places the store at the workspace root.
-function historyFiles(storeDir: string): string[] {
+function historyFiles(storeDir: string): [string, string, string] {
   return [path.join(storeDir, 'history.jsonl'), snapshotPath(storeDir), baselinePath(storeDir)];
 }
 
@@ -57,6 +69,93 @@ function literalPatterns(files: string[]): string[] {
   });
 }
 
+const MIRROR_DIR = '.flakefinder-cache-v2';
+const OWNER_MARKER = 'flakefinder-redacted-cache-v2';
+const FAILURE_FIELDS = new Set(['message', 'stack', 'lastMessage']);
+
+function mirrorDirectory(storeDir: string): string {
+  const mirror = path.join(storeDir, MIRROR_DIR);
+  if (!lstatSync(mirror, { throwIfNoEntry: false })) {
+    mkdirSync(storeDir, { recursive: true });
+    const temporary = mkdtempSync(`${mirror}-`);
+    const owner = path.join(temporary, 'owner');
+    try {
+      writeFileSync(owner, OWNER_MARKER, { flag: 'wx' });
+      try {
+        renameOverSync(temporary, mirror);
+      } catch (err) {
+        // A competing initializer can win while we prepare the marker.
+        if (!lstatSync(mirror, { throwIfNoEntry: false })) throw err;
+      }
+    } finally {
+      if (lstatSync(temporary, { throwIfNoEntry: false })) {
+        rmSync(owner, { force: true });
+        rmdirSync(temporary);
+      }
+    }
+  }
+  const owner = path.join(mirror, 'owner');
+  if (
+    !lstatSync(mirror, { throwIfNoEntry: false })?.isDirectory() ||
+    !lstatSync(owner, { throwIfNoEntry: false })?.isFile() ||
+    readFileSync(owner, 'utf8') !== OWNER_MARKER
+  ) {
+    throw new Error(`cache staging path is not a Flakefinder directory: ${mirror}`);
+  }
+  return mirror;
+}
+
+async function withMirror<T>(storeDir: string, use: (files: string[]) => Promise<T>): Promise<T> {
+  const mirror = mirrorDirectory(storeDir);
+  const files = historyFiles(mirror);
+  const clear = () => {
+    for (const file of files) rmSync(file, { force: true });
+  };
+  return new HistoryStore(mirror).withExclusiveAccess(async () => {
+    clear();
+    try {
+      return await use(files);
+    } finally {
+      clear();
+    }
+  });
+}
+
+function isCacheFile(file: string): boolean {
+  const stat = lstatSync(file, { throwIfNoEntry: false });
+  if (stat && !stat.isFile()) throw new Error(`expected a regular history file at ${file}`);
+  return stat !== undefined;
+}
+
+function sanitizeJson(text: string): string {
+  try {
+    const record: unknown = JSON.parse(text, (key, value: unknown) =>
+      typeof value === 'string' && FAILURE_FIELDS.has(key) ? redact(value) : value,
+    );
+    return JSON.stringify(record);
+  } catch {
+    // JSON parse diagnostics can quote unredacted input.
+    throw new Error('history cache contains malformed JSON and cannot be safely redacted');
+  }
+}
+
+function writeSafeHistory(file: string, target: string): void {
+  const raw = readFileSync(file, 'utf8');
+  const fd = openSync(target, 'wx');
+  try {
+    let start = 0;
+    while (start < raw.length) {
+      let end = raw.indexOf('\n', start);
+      if (end === -1) end = raw.length;
+      const line = raw.slice(start, end).trim();
+      if (line) writeFileSync(fd, `${sanitizeJson(line)}\n`, 'utf8');
+      start = end + 1;
+    }
+  } finally {
+    closeSync(fd);
+  }
+}
+
 export async function restoreHistory(
   api: CacheApi,
   log: Log,
@@ -65,14 +164,37 @@ export async function restoreHistory(
   restoreKeys: string[],
 ): Promise<void> {
   try {
-    const hit = await api.restoreCache(
-      literalPatterns(historyFiles(storeDir)),
-      saveKey,
-      restoreKeys,
-    );
-    if (hit) log.info(`history cache restored from ${hit}`);
+    await withMirror(storeDir, async (files) => {
+      const targets = historyFiles(storeDir);
+      // The cache service hashes the ordered paths as part of its version.
+      // For a rerun, try its own prefix in both layouts before generic caches.
+      const groups =
+        restoreKeys.length > 1 ? [[restoreKeys[0]!], restoreKeys.slice(1)] : [restoreKeys];
+      for (const keys of groups) {
+        const hit = await api.restoreCache(literalPatterns(files), saveKey, keys);
+        if (hit) {
+          const restored = files.map(isCacheFile);
+          if (restored.some(Boolean)) {
+            await new HistoryStore(storeDir).withExclusiveAccess(async (recovered) => {
+              if (recovered) return;
+              for (const [index, target] of targets.entries()) {
+                if (restored[index]) renameOverSync(files[index]!, target);
+              }
+              log.info(`history cache restored from ${hit}`);
+            });
+            return;
+          }
+        }
+
+        const legacy = await api.restoreCache(literalPatterns(targets), saveKey, keys);
+        if (legacy) {
+          log.info(`history cache restored from ${legacy}`);
+          return;
+        }
+      }
+    });
   } catch (err) {
-    log.warning(`history cache restore failed (continuing): ${(err as Error).message}`);
+    log.warning(`history cache restore failed (continuing): ${redact((err as Error).message)}`);
   }
 }
 
@@ -84,18 +206,26 @@ export async function saveHistory(
   saveKey: string,
 ): Promise<void> {
   try {
-    const files = historyFiles(storeDir);
-    for (const file of files) {
-      const stat = lstatSync(file, { throwIfNoEntry: false });
-      if (stat && !stat.isFile()) throw new Error(`expected a regular history file at ${file}`);
-    }
-    const id = await api.saveCache(literalPatterns(files), saveKey);
-    if (id === -1) {
-      log.warning(
-        `history cache was not saved under ${saveKey} (key taken — e.g. matrix legs of one job — or cache unavailable); this run's history will not carry over`,
-      );
-    }
+    await withMirror(storeDir, async (files) => {
+      await new HistoryStore(storeDir).withExclusiveAccess(async () => {
+        const [history, ...jsonFiles] = historyFiles(storeDir);
+        if (isCacheFile(history)) writeSafeHistory(history, files[0]!);
+        for (const [index, file] of jsonFiles.entries()) {
+          if (!isCacheFile(file)) continue;
+          writeFileSync(files[index + 1]!, sanitizeJson(readFileSync(file, 'utf8')), {
+            encoding: 'utf8',
+            flag: 'wx',
+          });
+        }
+      });
+      const id = await api.saveCache(literalPatterns(files), saveKey);
+      if (id === -1) {
+        log.warning(
+          `history cache was not saved under ${saveKey} (key taken — e.g. matrix legs of one job — or cache unavailable); this run's history will not carry over`,
+        );
+      }
+    });
   } catch (err) {
-    log.warning(`history cache save failed: ${(err as Error).message}`);
+    log.warning(`history cache save failed: ${redact((err as Error).message)}`);
   }
 }

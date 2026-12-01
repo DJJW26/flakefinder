@@ -294,7 +294,7 @@ describe('runAction (QA ACT-14)', () => {
     expect(existsSync(snapshotPath(path.join(ws, '.flakefinder')))).toBe(true);
     expect(rec.requests).toEqual([]); // not a PR: no API calls
     expect(cacheCalls[0]).toMatch(/^restore flakefinder-history-[0-9a-f]{8}-abc123-1-1 /);
-    expect(cacheCalls[1]).toMatch(/^save flakefinder-history-[0-9a-f]{8}-abc123-1-1$/);
+    expect(cacheCalls[2]).toMatch(/^save flakefinder-history-[0-9a-f]{8}-abc123-1-1$/);
   });
 
   it('PR event: creates the PR comment when none exists', async () => {

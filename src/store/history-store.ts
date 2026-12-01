@@ -607,6 +607,18 @@ export class HistoryStore {
     }
   }
 
+  /** Keep a staged file set stable through an asynchronous cache transfer. */
+  async withExclusiveAccess<T>(operation: (recovered: boolean) => Promise<T>): Promise<T> {
+    this.ensureStoreDir();
+    this.assertWritableFile();
+    this.acquireLock();
+    try {
+      return await operation(this.recoverVerdicts());
+    } finally {
+      this.releaseLock();
+    }
+  }
+
   /** Serialize snapshot changes with history writes for this store. */
   private withWriteLock<T>(update: (recovered: boolean) => T): T {
     this.ensureStoreDir(); // the lock file lives in the store dir — it must exist first
