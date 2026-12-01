@@ -9,6 +9,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   symlinkSync,
@@ -1094,6 +1095,33 @@ it('preserves the new-flakes gate across GitLab retries without sharing shard ba
   expect(gate('11', 'unit/test', '1103').status).toBe(1);
   expect(gate('11', 'unit:test', '1104').status).toBe(0);
   expect(gate('11', 'unit/test', '1105', '2').status).toBe(0);
+});
+
+it('retains the latest GitLab job comparison independently of GitHub baselines', () => {
+  const d = tmp();
+  writeFileSync(path.join(d, 'flakefinder.config.json'), '{"reports":["r.xml"],"maxRuns":1}');
+  writeFileSync(path.join(d, 'r.xml'), JUNIT);
+  expect(cli(['ci'], d, { GITHUB_RUN_ID: '100' }).status).toBe(0);
+  const root = path.join(d, '.flakefinder', 'ci-baselines');
+  const gitlab = path.join(root, 'gitlab');
+  const gate = (project: string, jobId: string) =>
+    cli(['ci'], d, {
+      GITLAB_CI: 'true',
+      CI_PROJECT_ID: project,
+      CI_PIPELINE_ID: '10',
+      CI_JOB_NAME: 'unit',
+      CI_JOB_ID: jobId,
+    });
+  expect(gate('42', '101').status).toBe(0);
+  const first = readdirSync(gitlab);
+  expect(first).toHaveLength(1);
+  expect(gate('43', '102').status).toBe(0);
+  const second = readdirSync(gitlab);
+  expect(second).toHaveLength(1);
+  expect(second).not.toEqual(first);
+  expect(gate('43', '103').status).toBe(0);
+  expect(readdirSync(gitlab)).toEqual(second);
+  expect(readdirSync(root).sort()).toEqual(['100.json', 'gitlab']);
 });
 
 it('keeps GitHub workflow baselines within the configured run retention', () => {
