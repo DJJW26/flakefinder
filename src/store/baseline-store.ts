@@ -1,5 +1,13 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import path from 'node:path';
 import type { BaselineVerdict, RunRecord, TestVerdict } from '../types.js';
 import { renameOverSync } from '../util/atomic-rename.js';
@@ -194,12 +202,27 @@ function readLegacySnapshot(file: string, warnings: string[]): BaselineVerdict[]
   );
 }
 
-function pruneWorkflowBaselines(dir: string, maxRuns: number): void {
+const GITLAB_BASELINE = /^gitlab-[a-f0-9]{64}$/;
+
+function pruneWorkflowBaselines(dir: string, maxRuns: number, runId: string): void {
+  const gitlab = GITLAB_BASELINE.test(runId);
   const baselines = readdirSync(dir, { withFileTypes: true })
-    .filter((entry) => entry.isFile() && /^\d+\.json$/.test(entry.name))
-    .map((entry) => entry.name)
-    .sort((a, b) => b.length - a.length || b.localeCompare(a));
-  for (const name of baselines.slice(maxRuns)) rmSync(path.join(dir, name), { force: true });
+    .filter((entry) => entry.isFile() && entry.name.endsWith('.json'))
+    .map(({ name }) => name.slice(0, -5))
+    .filter((name) => (gitlab ? GITLAB_BASELINE.test(name) : /^\d+$/.test(name)));
+  if (baselines.length <= maxRuns) return;
+
+  let sorted: string[];
+  if (gitlab) {
+    const older = baselines
+      .filter((name) => name !== runId)
+      .map((name) => ({ name, modified: statSync(path.join(dir, `${name}.json`)).mtimeMs }));
+    older.sort((a, b) => b.modified - a.modified || a.name.localeCompare(b.name));
+    sorted = [runId, ...older.map(({ name }) => name)];
+  } else {
+    sorted = baselines.sort((a, b) => b.length - a.length || b.localeCompare(a));
+  }
+  for (const name of sorted.slice(maxRuns)) rmSync(path.join(dir, `${name}.json`), { force: true });
 }
 
 /** Read the comparison, classify fresh history, and advance the snapshot under one lock. */
@@ -211,7 +234,8 @@ export function updateVerdictState(
   const { storeDir, runId, source, maxRuns } = options;
   const store = new HistoryStore(storeDir);
   const snapshot = snapshotPath(storeDir);
-  const cliDirectory = path.join(storeDir, 'ci-baselines');
+  const gitlab = GITLAB_BASELINE.test(runId);
+  const cliDirectory = path.join(storeDir, 'ci-baselines', gitlab ? 'gitlab' : '');
   return store.commitVerdicts(
     records,
     maxRuns,
@@ -219,7 +243,7 @@ export function updateVerdictState(
       const recordedFile =
         source === 'action'
           ? baselinePath(storeDir)
-          : /^\d+$/.test(runId)
+          : gitlab || /^\d+$/.test(runId)
             ? path.join(cliDirectory, `${runId}.json`)
             : undefined;
       const warnings: string[] = [];
@@ -235,7 +259,7 @@ export function updateVerdictState(
           recordedFile,
           source === 'action' ? maxRuns - 1 : 0,
         );
-        if (source === 'cli') pruneWorkflowBaselines(cliDirectory, maxRuns);
+        if (source === 'cli') pruneWorkflowBaselines(cliDirectory, maxRuns, runId);
       }
       return baseline;
     },

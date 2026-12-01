@@ -1073,6 +1073,29 @@ it('preserves the new-flakes gate baseline across GitHub workflow reruns', () =>
   expect(gate('432', '3').status).toBe(1);
 });
 
+it('preserves the new-flakes gate across GitLab retries without sharing shard baselines', () => {
+  const d = tmp();
+  writeFileSync(path.join(d, 'flakefinder.config.json'), '{"reports":["r.xml"]}');
+  const report = path.join(d, 'r.xml');
+  writeFileSync(report, JUNIT);
+  const gate = (pipeline: string, job: string, jobId: string, shard = '1') =>
+    cli(['ci', '--fail-on-new-flakes'], d, {
+      GITLAB_CI: 'true',
+      CI_PROJECT_ID: '42',
+      CI_PIPELINE_ID: pipeline,
+      CI_JOB_NAME: job,
+      CI_JOB_ID: jobId,
+      CI_NODE_INDEX: shard,
+      CI_COMMIT_SHA: 'a'.repeat(40),
+    });
+  expect(gate('10', 'unit/test', '1001').status).toBe(0);
+  writeFileSync(report, JUNIT.replace('name="a"/>', 'name="a"><failure/></testcase>'));
+  expect(gate('11', 'unit/test', '1102').status).toBe(1);
+  expect(gate('11', 'unit/test', '1103').status).toBe(1);
+  expect(gate('11', 'unit:test', '1104').status).toBe(0);
+  expect(gate('11', 'unit/test', '1105', '2').status).toBe(0);
+});
+
 it('keeps GitHub workflow baselines within the configured run retention', () => {
   const d = tmp();
   writeFileSync(path.join(d, 'flakefinder.config.json'), '{"reports":["r.xml"],"maxRuns":2}');

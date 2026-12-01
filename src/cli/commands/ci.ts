@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { Command } from 'commander';
@@ -33,6 +33,26 @@ function ciCommitSha(
     if (v && SHA_RE.test(v)) return v.toLowerCase();
   }
   return gitSha(cwd);
+}
+
+/** Stable identity for the baseline gate. GitLab job IDs change on retry, so
+ * scope the baseline to the project, pipeline, and job name instead. */
+function ciRunId(env: Record<string, string | undefined> = process.env): string {
+  const github = env.GITHUB_RUN_ID?.trim();
+  if (github && /^\d+$/.test(github)) return github;
+  if (env.GITLAB_CI?.trim().toLowerCase() !== 'true') return '';
+  const project = (env.CI_PROJECT_ID ?? env.CI_PROJECT_PATH)?.trim();
+  const pipeline = env.CI_PIPELINE_ID?.trim();
+  const job = env.CI_JOB_NAME?.trim();
+  if (!project || !pipeline || !job) return '';
+  const tuple = [
+    (env.CI_SERVER_URL ?? env.CI_SERVER_HOST)?.trim() ?? '',
+    project,
+    pipeline,
+    job,
+    env.CI_NODE_INDEX?.trim() ?? '',
+  ];
+  return `gitlab-${createHash('sha256').update(JSON.stringify(tuple)).digest('hex')}`;
 }
 
 function ghEscape(s: string): string {
@@ -86,7 +106,7 @@ export function registerCi(
       const { baseline, verdicts, warnings } = updateVerdictState(
         {
           storeDir: path.resolve(g.cwd, cfg.storeDir),
-          runId: process.env.GITHUB_RUN_ID?.trim() ?? '',
+          runId: ciRunId(),
           source: 'cli',
           maxRuns: cfg.maxRuns,
         },
