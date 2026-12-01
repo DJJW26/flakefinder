@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 // src/cli/index.ts
-import { existsSync as existsSync8, mkdirSync as mkdirSync3, statSync as statSync7, writeFileSync as writeFileSync7 } from "fs";
+import { existsSync as existsSync8, mkdirSync as mkdirSync3, statSync as statSync8, writeFileSync as writeFileSync7 } from "fs";
 import path18 from "path";
 import { Command } from "commander";
 
@@ -314,7 +314,7 @@ import { realpathSync } from "fs";
 import path4 from "path";
 
 // src/util/glob.ts
-import { readdirSync } from "fs";
+import { lstatSync, readdirSync } from "fs";
 import path3 from "path";
 var SKIP_DIRS = /* @__PURE__ */ new Set(["node_modules", ".git", "dist", "coverage"]);
 function globToRegExp(pattern, caseInsensitive) {
@@ -354,9 +354,13 @@ function matchGlobs(cwd, patterns) {
   if (patterns.length === 0) return [];
   const caseInsensitive = process.platform === "win32";
   const normalized = patterns.map(normalizeGlob);
-  const regexps = normalized.map((p) => globToRegExp(p, caseInsensitive));
-  const matches = /* @__PURE__ */ new Set();
-  const walk3 = (dir, rel) => {
+  const matches = /* @__PURE__ */ new Map();
+  const searches = /* @__PURE__ */ new Map();
+  const remember = (file) => {
+    const key = caseInsensitive ? file.toLowerCase() : file;
+    if (!matches.has(key)) matches.set(key, file);
+  };
+  const walk3 = (dir, rel, regexps) => {
     let entries;
     try {
       entries = readdirSync(dir, { withFileTypes: true });
@@ -368,14 +372,50 @@ function matchGlobs(cwd, patterns) {
       if (entry.isDirectory()) {
         const name = caseInsensitive ? entry.name.toLowerCase() : entry.name;
         if (entry.name.startsWith(".") || SKIP_DIRS.has(name)) continue;
-        walk3(path3.join(dir, entry.name), relPath);
-      } else if (entry.isFile()) {
-        if (regexps.some((re) => re.test(relPath))) matches.add(path3.join(dir, entry.name));
+        walk3(path3.join(dir, entry.name), relPath, regexps);
+      } else if (entry.isFile() && regexps.some((regexp) => regexp.test(relPath))) {
+        remember(path3.join(dir, entry.name));
       }
     }
   };
-  walk3(cwd, "");
-  return [...matches].sort();
+  for (const pattern of normalized) {
+    const regexp = globToRegExp(pattern, caseInsensitive);
+    const parts = pattern.split("/").filter(Boolean);
+    if (parts.some((part) => part === "..")) continue;
+    const wildcard = parts.findIndex((part) => /[*?]/.test(part));
+    const prefixParts = wildcard < 0 ? parts.slice(0, -1) : parts.slice(0, wildcard);
+    const prefix = prefixParts.join("/");
+    const start = path3.join(cwd, ...prefixParts);
+    let safePrefix = true;
+    let ancestor = cwd;
+    for (const part of prefixParts) {
+      ancestor = path3.join(ancestor, part);
+      try {
+        if (!lstatSync(ancestor).isDirectory()) {
+          safePrefix = false;
+          break;
+        }
+      } catch {
+        safePrefix = false;
+        break;
+      }
+    }
+    if (!safePrefix) continue;
+    if (wildcard < 0) {
+      const candidate = path3.join(cwd, ...parts);
+      try {
+        if (lstatSync(candidate).isFile() && regexp.test(parts.join("/"))) remember(candidate);
+      } catch {
+      }
+      continue;
+    }
+    const key = caseInsensitive ? prefix.toLowerCase() : prefix;
+    const search = searches.get(key);
+    if (search) search.regexps.push(regexp);
+    else searches.set(key, { dir: start, prefix, regexps: [regexp] });
+  }
+  for (const { dir, prefix, regexps } of searches.values()) walk3(dir, prefix, regexps);
+  return [...matches.values()].sort();
 }
 
 // src/application/report-discovery.ts
@@ -884,7 +924,7 @@ import {
   existsSync as existsSync3,
   fstatSync,
   linkSync as linkSync2,
-  lstatSync,
+  lstatSync as lstatSync2,
   mkdirSync,
   mkdtempSync,
   openSync,
@@ -1288,17 +1328,17 @@ var HistoryStore = class _HistoryStore {
   }
   /** Recover local state before a caller can replace it with an older cache. */
   recoverPendingVerdicts() {
-    if (!lstatSync(path6.join(path6.dirname(this.path), PENDING_CI_DIR), { throwIfNoEntry: false }))
+    if (!lstatSync2(path6.join(path6.dirname(this.path), PENDING_CI_DIR), { throwIfNoEntry: false }))
       return false;
     return this.withWriteLock((recovered) => recovered);
   }
   recoverVerdicts() {
     const storeDir = path6.dirname(this.path);
     const pendingDir = path6.join(storeDir, PENDING_CI_DIR);
-    const directory = lstatSync(pendingDir, { throwIfNoEntry: false });
+    const directory = lstatSync2(pendingDir, { throwIfNoEntry: false });
     if (!directory) return false;
     const owner = path6.join(pendingDir, "owner");
-    if (!directory.isDirectory() || !lstatSync(owner, { throwIfNoEntry: false })?.isFile() || readFileSync4(owner, "utf8") !== PENDING_CI_OWNER) {
+    if (!directory.isDirectory() || !lstatSync2(owner, { throwIfNoEntry: false })?.isFile() || readFileSync4(owner, "utf8") !== PENDING_CI_OWNER) {
       throw new Error(`cannot recover CI verdicts: ${pendingDir} is not a Flakefinder journal`);
     }
     const ready = path6.join(pendingDir, "ready");
@@ -1336,6 +1376,17 @@ var HistoryStore = class _HistoryStore {
       this.unreadable = null;
     } finally {
       rmSync2(staged, { force: true });
+    }
+  }
+  /** Keep a staged file set stable through an asynchronous cache transfer. */
+  async withExclusiveAccess(operation) {
+    this.ensureStoreDir();
+    this.assertWritableFile();
+    this.acquireLock();
+    try {
+      return await operation(this.recoverVerdicts());
+    } finally {
+      this.releaseLock();
     }
   }
   /** Serialize snapshot changes with history writes for this store. */
@@ -3957,7 +4008,7 @@ function shouldColor(flag, stream, env = process.env) {
 }
 
 // src/cli/commands/ci.ts
-import { randomUUID as randomUUID2 } from "crypto";
+import { createHash as createHash4, randomUUID as randomUUID2 } from "crypto";
 import { writeFileSync as writeFileSync4 } from "fs";
 import path12 from "path";
 
@@ -5996,7 +6047,15 @@ async function findOwnNote(call, headers, notesUrl, myId, warn) {
 
 // src/store/baseline-store.ts
 import { randomUUID } from "crypto";
-import { existsSync as existsSync5, mkdirSync as mkdirSync2, readdirSync as readdirSync2, readFileSync as readFileSync6, rmSync as rmSync3, writeFileSync as writeFileSync3 } from "fs";
+import {
+  existsSync as existsSync5,
+  mkdirSync as mkdirSync2,
+  readdirSync as readdirSync2,
+  readFileSync as readFileSync6,
+  rmSync as rmSync3,
+  statSync as statSync5,
+  writeFileSync as writeFileSync3
+} from "fs";
 import path10 from "path";
 function baselinePath(storeDir) {
   return path10.join(storeDir, "action-baseline.json");
@@ -6101,20 +6160,32 @@ function readLegacySnapshot(file, warnings) {
     (v) => typeof v === "object" && v !== null && typeof v.testId === "string" && typeof v.classification === "string" && Number.isFinite(v.flakeScore)
   );
 }
-function pruneWorkflowBaselines(dir, maxRuns) {
-  const baselines = readdirSync2(dir, { withFileTypes: true }).filter((entry) => entry.isFile() && /^\d+\.json$/.test(entry.name)).map((entry) => entry.name).sort((a, b) => b.length - a.length || b.localeCompare(a));
-  for (const name of baselines.slice(maxRuns)) rmSync3(path10.join(dir, name), { force: true });
+var GITLAB_BASELINE = /^gitlab-[a-f0-9]{64}$/;
+function pruneWorkflowBaselines(dir, maxRuns, runId) {
+  const gitlab = GITLAB_BASELINE.test(runId);
+  const baselines = readdirSync2(dir, { withFileTypes: true }).filter((entry) => entry.isFile() && entry.name.endsWith(".json")).map(({ name }) => name.slice(0, -5)).filter((name) => gitlab ? GITLAB_BASELINE.test(name) : /^\d+$/.test(name));
+  if (baselines.length <= maxRuns) return;
+  let sorted;
+  if (gitlab) {
+    const older = baselines.filter((name) => name !== runId).map((name) => ({ name, modified: statSync5(path10.join(dir, `${name}.json`)).mtimeMs }));
+    older.sort((a, b) => b.modified - a.modified || a.name.localeCompare(b.name));
+    sorted = [runId, ...older.map(({ name }) => name)];
+  } else {
+    sorted = baselines.sort((a, b) => b.length - a.length || b.localeCompare(a));
+  }
+  for (const name of sorted.slice(maxRuns)) rmSync3(path10.join(dir, `${name}.json`), { force: true });
 }
 function updateVerdictState(options, records, classify2) {
   const { storeDir, runId, source, maxRuns } = options;
   const store = new HistoryStore(storeDir);
   const snapshot = snapshotPath(storeDir);
-  const cliDirectory = path10.join(storeDir, "ci-baselines");
+  const gitlab = GITLAB_BASELINE.test(runId);
+  const cliDirectory = path10.join(storeDir, "ci-baselines", gitlab ? "gitlab" : "");
   return store.commitVerdicts(
     records,
     maxRuns,
     () => {
-      const recordedFile = source === "action" ? baselinePath(storeDir) : /^\d+$/.test(runId) ? path10.join(cliDirectory, `${runId}.json`) : void 0;
+      const recordedFile = source === "action" ? baselinePath(storeDir) : gitlab || /^\d+$/.test(runId) ? path10.join(cliDirectory, `${runId}.json`) : void 0;
       const warnings = [];
       const baseline = recordedFile ? resolveBaseline(storeDir, runId, recordedFile) : { previous: readLegacySnapshot(snapshot, warnings), source: "none", warnings };
       if (recordedFile && baseline.source !== "earlier-attempt") {
@@ -6125,7 +6196,7 @@ function updateVerdictState(options, records, classify2) {
           recordedFile,
           source === "action" ? maxRuns - 1 : 0
         );
-        if (source === "cli") pruneWorkflowBaselines(cliDirectory, maxRuns);
+        if (source === "cli") pruneWorkflowBaselines(cliDirectory, maxRuns, runId);
       }
       return baseline;
     },
@@ -6176,6 +6247,23 @@ function ciCommitSha(cwd, env = process.env) {
   }
   return gitSha(cwd);
 }
+function ciRunId(env = process.env) {
+  const github = env.GITHUB_RUN_ID?.trim();
+  if (github && /^\d+$/.test(github)) return github;
+  if (env.GITLAB_CI?.trim().toLowerCase() !== "true") return "";
+  const project = (env.CI_PROJECT_ID ?? env.CI_PROJECT_PATH)?.trim();
+  const pipeline = env.CI_PIPELINE_ID?.trim();
+  const job = env.CI_JOB_NAME?.trim();
+  if (!project || !pipeline || !job) return "";
+  const tuple = [
+    (env.CI_SERVER_URL ?? env.CI_SERVER_HOST)?.trim() ?? "",
+    project,
+    pipeline,
+    job,
+    env.CI_NODE_INDEX?.trim() ?? ""
+  ];
+  return `gitlab-${createHash4("sha256").update(JSON.stringify(tuple)).digest("hex")}`;
+}
 function ghEscape(s) {
   return s.replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
 }
@@ -6218,7 +6306,7 @@ function registerCi(program, globals, setExitCode) {
     const { baseline, verdicts, warnings } = updateVerdictState(
       {
         storeDir: path12.resolve(g.cwd, cfg.storeDir),
-        runId: process.env.GITHUB_RUN_ID?.trim() ?? "",
+        runId: ciRunId(),
         source: "cli",
         maxRuns: cfg.maxRuns
       },
@@ -6451,14 +6539,14 @@ function registerQuarantine(program, globals, setExitCode) {
 
 // src/runner/wrap.ts
 import { spawn, spawnSync as spawnSync4 } from "child_process";
-import { createHash as createHash5, randomUUID as randomUUID4 } from "crypto";
-import { existsSync as existsSync7, readFileSync as readFileSync7, statSync as statSync6 } from "fs";
+import { createHash as createHash6, randomUUID as randomUUID4 } from "crypto";
+import { existsSync as existsSync7, readFileSync as readFileSync7, statSync as statSync7 } from "fs";
 import path17 from "path";
 
 // src/runner/git-state.ts
 import { spawnSync as spawnSync3 } from "child_process";
-import { createHash as createHash4 } from "crypto";
-import { closeSync as closeSync2, lstatSync as lstatSync2, openSync as openSync2, readlinkSync, readSync as readSync2, realpathSync as realpathSync3 } from "fs";
+import { createHash as createHash5 } from "crypto";
+import { closeSync as closeSync2, lstatSync as lstatSync3, openSync as openSync2, readlinkSync, readSync as readSync2, realpathSync as realpathSync3 } from "fs";
 import path14 from "path";
 var GIT_TIMEOUT_MS = 15e3;
 function git(cwd, args) {
@@ -6501,13 +6589,13 @@ function detectCodeState(cwd, exclude = []) {
   const isExcluded = (abs) => excluded.some((e) => abs === e || abs.startsWith(e + path14.sep));
   const dirtyFiles = parsePorcelainZ(status).filter((rel) => !isExcluded(path14.join(root, rel))).sort();
   if (dirtyFiles.length === 0) return { commitSha: head, dirtyFiles };
-  const h = createHash4("sha256");
+  const h = createHash5("sha256");
   const buffer = Buffer.allocUnsafe(128 * 1024);
   for (const rel of dirtyFiles) {
     const abs = path14.join(root, rel);
     h.update(rel).update("\0");
     try {
-      const st = lstatSync2(abs);
+      const st = lstatSync3(abs);
       if (st.isSymbolicLink()) {
         h.update("symlink\0").update(readlinkSync(abs, { encoding: "buffer" }));
       } else if (st.isFile()) {
@@ -6574,7 +6662,7 @@ Runner.prototype.grep = function (pattern, invert) {
 }
 
 // src/runner/pytest-adapter.ts
-import { existsSync as existsSync6, mkdtempSync as mkdtempSync3, statSync as statSync5, writeFileSync as writeFileSync6 } from "fs";
+import { existsSync as existsSync6, mkdtempSync as mkdtempSync3, statSync as statSync6, writeFileSync as writeFileSync6 } from "fs";
 import { tmpdir as tmpdir2 } from "os";
 import path16 from "path";
 function setUpExactDeselect(flags) {
@@ -6614,7 +6702,7 @@ function pytestSection(text2, header) {
 }
 function readIfFile(file) {
   try {
-    return statSync5(file).isFile() ? readTextFile(file) : null;
+    return statSync6(file).isFile() ? readTextFile(file) : null;
   } catch {
     return null;
   }
@@ -6696,7 +6784,7 @@ function createAttemptAdapter(runner, command, cwd, quarantineFlags) {
 // src/runner/wrap.ts
 function statOf(file) {
   try {
-    const s = statSync6(file);
+    const s = statSync7(file);
     return { size: s.size, mtimeMs: s.mtimeMs };
   } catch {
     return null;
@@ -6704,7 +6792,7 @@ function statOf(file) {
 }
 function shaOf(file) {
   try {
-    return createHash5("sha256").update(readFileSync7(file)).digest("hex");
+    return createHash6("sha256").update(readFileSync7(file)).digest("hex");
   } catch {
     return null;
   }
@@ -6769,7 +6857,7 @@ function commandResolvable(word, cwd, env = process.env, platform = process.plat
   const exts = platform === "win32" ? ["", ...(env.PATHEXT ?? ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean)] : [""];
   const isFile = (p) => {
     try {
-      return statSync6(p).isFile();
+      return statSync7(p).isFile();
     } catch {
       return false;
     }
@@ -7420,7 +7508,7 @@ var PROBLEM_ALWAYS = ["flaky-confirmed", "flaky-retry", "failing", "new-failure"
 function checkCwd(dir) {
   let isDir = false;
   try {
-    isDir = statSync7(dir).isDirectory();
+    isDir = statSync8(dir).isDirectory();
   } catch {
     throw new Error(`--cwd ${dir} does not exist`);
   }

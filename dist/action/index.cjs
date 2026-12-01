@@ -26065,14 +26065,14 @@ var require_graceful_fs = __commonJS({
         return close;
       })(fs14.close);
       fs14.closeSync = (function(fs$closeSync) {
-        function closeSync4(fd) {
+        function closeSync5(fd) {
           fs$closeSync.apply(fs14, arguments);
           resetQueue();
         }
-        Object.defineProperty(closeSync4, previousSymbol, {
+        Object.defineProperty(closeSync5, previousSymbol, {
           value: fs$closeSync
         });
-        return closeSync4;
+        return closeSync5;
       })(fs14.closeSync);
       if (/\bgfs4\b/i.test(process.env.NODE_DEBUG || "")) {
         process.on("exit", function() {
@@ -133716,6 +133716,17 @@ var HistoryStore = class _HistoryStore {
       (0, import_node_fs8.rmSync)(staged, { force: true });
     }
   }
+  /** Keep a staged file set stable through an asynchronous cache transfer. */
+  async withExclusiveAccess(operation) {
+    this.ensureStoreDir();
+    this.assertWritableFile();
+    this.acquireLock();
+    try {
+      return await operation(this.recoverVerdicts());
+    } finally {
+      this.releaseLock();
+    }
+  }
   /** Serialize snapshot changes with history writes for this store. */
   withWriteLock(update5) {
     this.ensureStoreDir();
@@ -133922,20 +133933,32 @@ function readLegacySnapshot(file, warnings) {
     (v) => typeof v === "object" && v !== null && typeof v.testId === "string" && typeof v.classification === "string" && Number.isFinite(v.flakeScore)
   );
 }
-function pruneWorkflowBaselines(dir2, maxRuns) {
-  const baselines = (0, import_node_fs9.readdirSync)(dir2, { withFileTypes: true }).filter((entry) => entry.isFile() && /^\d+\.json$/.test(entry.name)).map((entry) => entry.name).sort((a, b) => b.length - a.length || b.localeCompare(a));
-  for (const name of baselines.slice(maxRuns)) (0, import_node_fs9.rmSync)(import_node_path7.default.join(dir2, name), { force: true });
+var GITLAB_BASELINE = /^gitlab-[a-f0-9]{64}$/;
+function pruneWorkflowBaselines(dir2, maxRuns, runId) {
+  const gitlab = GITLAB_BASELINE.test(runId);
+  const baselines = (0, import_node_fs9.readdirSync)(dir2, { withFileTypes: true }).filter((entry) => entry.isFile() && entry.name.endsWith(".json")).map(({ name }) => name.slice(0, -5)).filter((name) => gitlab ? GITLAB_BASELINE.test(name) : /^\d+$/.test(name));
+  if (baselines.length <= maxRuns) return;
+  let sorted;
+  if (gitlab) {
+    const older = baselines.filter((name) => name !== runId).map((name) => ({ name, modified: (0, import_node_fs9.statSync)(import_node_path7.default.join(dir2, `${name}.json`)).mtimeMs }));
+    older.sort((a, b) => b.modified - a.modified || a.name.localeCompare(b.name));
+    sorted = [runId, ...older.map(({ name }) => name)];
+  } else {
+    sorted = baselines.sort((a, b) => b.length - a.length || b.localeCompare(a));
+  }
+  for (const name of sorted.slice(maxRuns)) (0, import_node_fs9.rmSync)(import_node_path7.default.join(dir2, `${name}.json`), { force: true });
 }
 function updateVerdictState(options, records, classify2) {
   const { storeDir, runId, source, maxRuns } = options;
   const store = new HistoryStore(storeDir);
   const snapshot3 = snapshotPath(storeDir);
-  const cliDirectory = import_node_path7.default.join(storeDir, "ci-baselines");
+  const gitlab = GITLAB_BASELINE.test(runId);
+  const cliDirectory = import_node_path7.default.join(storeDir, "ci-baselines", gitlab ? "gitlab" : "");
   return store.commitVerdicts(
     records,
     maxRuns,
     () => {
-      const recordedFile = source === "action" ? baselinePath(storeDir) : /^\d+$/.test(runId) ? import_node_path7.default.join(cliDirectory, `${runId}.json`) : void 0;
+      const recordedFile = source === "action" ? baselinePath(storeDir) : gitlab || /^\d+$/.test(runId) ? import_node_path7.default.join(cliDirectory, `${runId}.json`) : void 0;
       const warnings = [];
       const baseline = recordedFile ? resolveBaseline(storeDir, runId, recordedFile) : { previous: readLegacySnapshot(snapshot3, warnings), source: "none", warnings };
       if (recordedFile && baseline.source !== "earlier-attempt") {
@@ -133946,7 +133969,7 @@ function updateVerdictState(options, records, classify2) {
           recordedFile,
           source === "action" ? maxRuns - 1 : 0
         );
-        if (source === "cli") pruneWorkflowBaselines(cliDirectory, maxRuns);
+        if (source === "cli") pruneWorkflowBaselines(cliDirectory, maxRuns, runId);
       }
       return baseline;
     },
@@ -134134,33 +134157,137 @@ function literalPatterns(files) {
     return pattern.replace(/[[?*]/g, (c) => `[${c}]`);
   });
 }
+var MIRROR_DIR = ".flakefinder-cache-v2";
+var OWNER_MARKER = "flakefinder-redacted-cache-v2";
+var FAILURE_FIELDS = /* @__PURE__ */ new Set(["message", "stack", "lastMessage"]);
+function mirrorDirectory(storeDir) {
+  const mirror = import_node_path8.default.join(storeDir, MIRROR_DIR);
+  if (!(0, import_node_fs11.lstatSync)(mirror, { throwIfNoEntry: false })) {
+    (0, import_node_fs11.mkdirSync)(storeDir, { recursive: true });
+    const temporary = (0, import_node_fs11.mkdtempSync)(`${mirror}-`);
+    const owner2 = import_node_path8.default.join(temporary, "owner");
+    try {
+      (0, import_node_fs11.writeFileSync)(owner2, OWNER_MARKER, { flag: "wx" });
+      try {
+        renameOverSync(temporary, mirror);
+      } catch (err) {
+        if (!(0, import_node_fs11.lstatSync)(mirror, { throwIfNoEntry: false })) throw err;
+      }
+    } finally {
+      if ((0, import_node_fs11.lstatSync)(temporary, { throwIfNoEntry: false })) {
+        (0, import_node_fs11.rmSync)(owner2, { force: true });
+        (0, import_node_fs11.rmdirSync)(temporary);
+      }
+    }
+  }
+  const owner = import_node_path8.default.join(mirror, "owner");
+  if (!(0, import_node_fs11.lstatSync)(mirror, { throwIfNoEntry: false })?.isDirectory() || !(0, import_node_fs11.lstatSync)(owner, { throwIfNoEntry: false })?.isFile() || (0, import_node_fs11.readFileSync)(owner, "utf8") !== OWNER_MARKER) {
+    throw new Error(`cache staging path is not a Flakefinder directory: ${mirror}`);
+  }
+  return mirror;
+}
+async function withMirror(storeDir, use) {
+  const mirror = mirrorDirectory(storeDir);
+  const files = historyFiles(mirror);
+  const clear = () => {
+    for (const file of files) (0, import_node_fs11.rmSync)(file, { force: true });
+  };
+  return new HistoryStore(mirror).withExclusiveAccess(async () => {
+    clear();
+    try {
+      return await use(files);
+    } finally {
+      clear();
+    }
+  });
+}
+function isCacheFile(file) {
+  const stat2 = (0, import_node_fs11.lstatSync)(file, { throwIfNoEntry: false });
+  if (stat2 && !stat2.isFile()) throw new Error(`expected a regular history file at ${file}`);
+  return stat2 !== void 0;
+}
+function sanitizeJson(text2) {
+  try {
+    const record = JSON.parse(
+      text2,
+      (key, value) => typeof value === "string" && FAILURE_FIELDS.has(key) ? redact(value) : value
+    );
+    return JSON.stringify(record);
+  } catch {
+    throw new Error("history cache contains malformed JSON and cannot be safely redacted");
+  }
+}
+function writeSafeHistory(file, target) {
+  const raw = (0, import_node_fs11.readFileSync)(file, "utf8");
+  const fd = (0, import_node_fs11.openSync)(target, "wx");
+  try {
+    let start = 0;
+    while (start < raw.length) {
+      let end = raw.indexOf("\n", start);
+      if (end === -1) end = raw.length;
+      const line = raw.slice(start, end).trim();
+      if (line) (0, import_node_fs11.writeFileSync)(fd, `${sanitizeJson(line)}
+`, "utf8");
+      start = end + 1;
+    }
+  } finally {
+    (0, import_node_fs11.closeSync)(fd);
+  }
+}
 async function restoreHistory(api, log3, storeDir, saveKey, restoreKeys) {
   try {
-    const hit = await api.restoreCache(
-      literalPatterns(historyFiles(storeDir)),
-      saveKey,
-      restoreKeys
-    );
-    if (hit) log3.info(`history cache restored from ${hit}`);
+    await withMirror(storeDir, async (files) => {
+      const targets = historyFiles(storeDir);
+      const groups = restoreKeys.length > 1 ? [[restoreKeys[0]], restoreKeys.slice(1)] : [restoreKeys];
+      for (const keys of groups) {
+        const hit = await api.restoreCache(literalPatterns(files), saveKey, keys);
+        if (hit) {
+          const restored = files.map(isCacheFile);
+          if (restored.some(Boolean)) {
+            await new HistoryStore(storeDir).withExclusiveAccess(async (recovered) => {
+              if (recovered) return;
+              for (const [index2, target] of targets.entries()) {
+                if (restored[index2]) renameOverSync(files[index2], target);
+              }
+              log3.info(`history cache restored from ${hit}`);
+            });
+            return;
+          }
+        }
+        const legacy = await api.restoreCache(literalPatterns(targets), saveKey, keys);
+        if (legacy) {
+          log3.info(`history cache restored from ${legacy}`);
+          return;
+        }
+      }
+    });
   } catch (err) {
-    log3.warning(`history cache restore failed (continuing): ${err.message}`);
+    log3.warning(`history cache restore failed (continuing): ${redact(err.message)}`);
   }
 }
 async function saveHistory(api, log3, storeDir, saveKey) {
   try {
-    const files = historyFiles(storeDir);
-    for (const file of files) {
-      const stat2 = (0, import_node_fs11.lstatSync)(file, { throwIfNoEntry: false });
-      if (stat2 && !stat2.isFile()) throw new Error(`expected a regular history file at ${file}`);
-    }
-    const id = await api.saveCache(literalPatterns(files), saveKey);
-    if (id === -1) {
-      log3.warning(
-        `history cache was not saved under ${saveKey} (key taken \u2014 e.g. matrix legs of one job \u2014 or cache unavailable); this run's history will not carry over`
-      );
-    }
+    await withMirror(storeDir, async (files) => {
+      await new HistoryStore(storeDir).withExclusiveAccess(async () => {
+        const [history, ...jsonFiles] = historyFiles(storeDir);
+        if (isCacheFile(history)) writeSafeHistory(history, files[0]);
+        for (const [index2, file] of jsonFiles.entries()) {
+          if (!isCacheFile(file)) continue;
+          (0, import_node_fs11.writeFileSync)(files[index2 + 1], sanitizeJson((0, import_node_fs11.readFileSync)(file, "utf8")), {
+            encoding: "utf8",
+            flag: "wx"
+          });
+        }
+      });
+      const id = await api.saveCache(literalPatterns(files), saveKey);
+      if (id === -1) {
+        log3.warning(
+          `history cache was not saved under ${saveKey} (key taken \u2014 e.g. matrix legs of one job \u2014 or cache unavailable); this run's history will not carry over`
+        );
+      }
+    });
   } catch (err) {
-    log3.warning(`history cache save failed: ${err.message}`);
+    log3.warning(`history cache save failed: ${redact(err.message)}`);
   }
 }
 
