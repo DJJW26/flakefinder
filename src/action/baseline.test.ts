@@ -1,7 +1,9 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { buildPrComment } from '../report/markdown.js';
+import { updateVerdictState } from '../store/baseline-store.js';
 import { snapshotPath } from '../store/history-store.js';
 import type { TestVerdict } from '../types.js';
 import { baselinePath, cacheKeys, recordBaseline, resolveBaseline } from './baseline.js';
@@ -142,5 +144,76 @@ describe('re-running a failed job does not bypass fail-on-new-flakes (R5 #11)', 
     expect(existsSync(dir)).toBe(false);
     recordBaseline(dir, '1', null);
     expect(existsSync(baselinePath(dir))).toBe(true);
+  });
+});
+
+describe('stored comparison baselines', () => {
+  const knownFlake = { ...v('known', 'flaky-retry'), lastMessage: 'old diagnostic' };
+  const legacy = [v('new', 'passing'), knownFlake, v('broken', 'failing')];
+  const compact = [{ testId: 'known', classification: 'flaky-retry', flakeScore: 70 }];
+  const current = [
+    v('new', 'flaky-confirmed'),
+    { ...v('known', 'flaky-suspected'), flakeScore: 45 },
+  ];
+  const gitlabRunId = `gitlab-${'a'.repeat(64)}`;
+
+  it.each([
+    { source: 'action', runId: '7', file: 'action-baseline.json' },
+    { source: 'cli', runId: '7', file: 'ci-baselines/7.json' },
+    { source: 'cli', runId: gitlabRunId, file: `ci-baselines/gitlab/${gitlabRunId}.json` },
+  ] as const)('writes only flakes in $file and reuses them on retry', ({ source, runId, file }) => {
+    const dir = storeDir();
+    const baselineFile = path.join(dir, file);
+    mkdirSync(path.dirname(baselineFile), { recursive: true });
+    writeFileSync(baselineFile, JSON.stringify({ runId, previous: legacy }));
+    expect(resolveBaseline(dir, runId, baselineFile).previous).toEqual(legacy);
+
+    rmSync(baselineFile);
+    writeFileSync(snapshotPath(dir), JSON.stringify(legacy));
+    const run = () =>
+      updateVerdictState({ storeDir: dir, source, runId, maxRuns: 3 }, [], () => current);
+    const first = run();
+    expect(first.baseline.source).toBe('snapshot');
+    expect(JSON.parse(readFileSync(snapshotPath(dir), 'utf8'))).toEqual(current);
+    expect(JSON.parse(readFileSync(baselineFile, 'utf8'))).toEqual({ runId, previous: compact });
+
+    const retry = run();
+    expect(retry.baseline).toEqual({ previous: compact, source: 'earlier-attempt', warnings: [] });
+    expect(computeNewFlakes(current, retry.baseline.previous).map(({ testId }) => testId)).toEqual([
+      'new',
+    ]);
+    const retryComment = buildPrComment(current, retry.baseline.previous);
+    expect(retryComment).toBe(buildPrComment(current, first.baseline.previous));
+    expect(retryComment).toContain('↓25');
+  });
+
+  it('compacts legacy Action archives and retains null and empty comparisons', () => {
+    const dir = storeDir();
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(
+      baselinePath(dir),
+      JSON.stringify({
+        runId: '3',
+        previous: legacy,
+        recent: [
+          { runId: '2', previous: [legacy[0]] },
+          { runId: '1', previous: null },
+        ],
+      }),
+    );
+    expect(resolveBaseline(dir, '2').previous).toEqual([legacy[0]]);
+    recordBaseline(dir, '4', [], baselinePath(dir), 3);
+    expect(JSON.parse(readFileSync(baselinePath(dir), 'utf8'))).toEqual({
+      runId: '4',
+      previous: [],
+      recent: [
+        { runId: '3', previous: compact },
+        { runId: '2', previous: [] },
+        { runId: '1', previous: null },
+      ],
+    });
+    expect(resolveBaseline(dir, '3').previous).toEqual(compact);
+    expect(resolveBaseline(dir, '2').previous).toEqual([]);
+    expect(resolveBaseline(dir, '1').previous).toBeNull();
   });
 });

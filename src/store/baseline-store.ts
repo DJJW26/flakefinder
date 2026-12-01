@@ -9,6 +9,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import path from 'node:path';
+import { isFlakyVerdict } from '../engine/classification.js';
 import type { BaselineVerdict, RunRecord, TestVerdict } from '../types.js';
 import { renameOverSync } from '../util/atomic-rename.js';
 import { HistoryStore, snapshotPath } from './history-store.js';
@@ -72,6 +73,15 @@ function usableVerdicts(value: unknown): value is BaselineVerdict[] {
         typeof v.classification === 'string' &&
         Number.isFinite(v.flakeScore),
     )
+  );
+}
+
+function compactBaseline(previous: BaselineVerdict[] | null): BaselineVerdict[] | null {
+  return (
+    previous
+      ?.filter(isFlakyVerdict)
+      .map(({ testId, classification, flakeScore }) => ({ testId, classification, flakeScore })) ??
+    null
   );
 }
 
@@ -141,12 +151,11 @@ export function recordBaseline(
 ): void {
   if (runId === '') return;
   mkdirSync(path.dirname(file), { recursive: true });
-  const record: BaselineFile = { runId, previous };
+  const record: BaselineFile = { runId, previous: compactBaseline(previous) };
   if (keepRecent > 0) {
     const saved = readJson(file);
     if (saved?.ok && validBaselineEntry(saved.value)) {
       const prior = saved.value as BaselineFile;
-      // Archived comparisons need only the fields used by the gate and PR delta.
       const recent = [
         prior,
         ...(Array.isArray(prior.recent) ? prior.recent.filter(validBaselineEntry) : []),
@@ -154,15 +163,7 @@ export function recordBaseline(
       record.recent = recent
         .filter((entry) => entry.runId !== runId)
         .slice(0, keepRecent)
-        .map((entry) => ({
-          runId: entry.runId,
-          previous:
-            entry.previous?.map(({ testId, classification, flakeScore }) => ({
-              testId,
-              classification,
-              flakeScore,
-            })) ?? null,
-        }));
+        .map((entry) => ({ runId: entry.runId, previous: compactBaseline(entry.previous) }));
     }
   }
   writeJsonAtomically(file, record);
