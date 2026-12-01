@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { closeSync, constants, existsSync, openSync, readSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { ingestReports, reportDiagnosticMessage } from '../application/ingest-reports.js';
 import { discoverReportFiles } from '../application/report-discovery.js';
@@ -52,15 +52,29 @@ interface FileStamp {
 function statOf(file: string): { size: number; mtimeMs: number } | null {
   try {
     const s = statSync(file);
+    if (!s.isFile()) return null;
     return { size: s.size, mtimeMs: s.mtimeMs };
   } catch {
     return null; // gone
   }
 }
 
-function shaOf(file: string): string | null {
+function shaOf(file: string, fileSize: number, buffer: Buffer): string | null {
   try {
-    return createHash('sha256').update(readFileSync(file)).digest('hex');
+    const fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK);
+    try {
+      const hash = createHash('sha256');
+      let remaining = fileSize;
+      while (remaining > 0) {
+        const size = readSync(fd, buffer, 0, Math.min(buffer.length, remaining), null);
+        if (size === 0) break;
+        hash.update(buffer.subarray(0, size));
+        remaining -= size;
+      }
+      return hash.digest('hex');
+    } finally {
+      closeSync(fd);
+    }
   } catch {
     return null;
   }
@@ -72,10 +86,11 @@ function shaOf(file: string): string | null {
  */
 function snapshotReports(cwd: string, cfg: ResolvedConfig): Map<string, FileStamp> {
   const snapshot = new Map<string, FileStamp>();
+  const buffer = Buffer.allocUnsafe(128 * 1024);
   for (const file of discoverReportFiles(cwd, cfg.reports)) {
     const stat = statOf(file);
     if (!stat) continue; // vanished between walk and stat
-    snapshot.set(file, { ...stat, sha: shaOf(file) });
+    snapshot.set(file, { ...stat, sha: shaOf(file, stat.size, buffer) });
   }
   return snapshot;
 }

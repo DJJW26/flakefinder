@@ -2,7 +2,8 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
+import * as reportText from '../util/read-text.js';
 import { ingestReports } from './ingest-reports.js';
 
 it('returns recognized records and ordered diagnostics for a mixed batch', () => {
@@ -56,6 +57,56 @@ it('returns recognized records and ordered diagnostics for a mixed batch', () =>
       { kind: 'empty', file: empty },
     ]);
   } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+it('keeps valid reports when raw or gzip bytes exceed the size limit', () => {
+  const cwd = mkdtempSync(path.join(tmpdir(), 'ff-ingest-limits-'));
+  const limit = 256;
+  const readTextFile = reportText.readTextFile;
+  const reader = vi
+    .spyOn(reportText, 'readTextFile')
+    .mockImplementation((file) => readTextFile(file, limit));
+  try {
+    const raw = path.join(cwd, 'large.xml');
+    const compressed = path.join(cwd, 'large.xml.gz');
+    const inflated = path.join(cwd, 'inflates.xml.gz');
+    const small = path.join(cwd, 'small.xml');
+    const junit = '<testsuite name="suite"><testcase name="test"/></testsuite>';
+    writeFileSync(raw, junit.padEnd(limit + 1));
+    writeFileSync(compressed, gzipSync(junit.padEnd(limit), { level: 0 }));
+    writeFileSync(inflated, gzipSync(junit.padEnd(limit + 1)));
+    writeFileSync(small, junit.padEnd(limit));
+
+    const result = ingestReports([raw, compressed, inflated, small], {
+      cwd,
+      runId: 'one-run',
+      attempt: 1,
+      source: 'report',
+    });
+
+    expect(result.observations).toBe(1);
+    expect(result.reports.map(({ file }) => file)).toEqual([small]);
+    expect(result.diagnostics).toEqual([
+      {
+        kind: 'read',
+        file: raw,
+        message: expect.stringMatching(/report \(257 bytes\) exceeds the size limit of 256 bytes/),
+      },
+      {
+        kind: 'read',
+        file: compressed,
+        message: expect.stringMatching(/report \(\d+ bytes\) exceeds the size limit of 256 bytes/),
+      },
+      {
+        kind: 'read',
+        file: inflated,
+        message: expect.stringMatching(/decompressed report exceeds the size limit of 256 bytes/),
+      },
+    ]);
+  } finally {
+    reader.mockRestore();
     rmSync(cwd, { recursive: true, force: true });
   }
 });

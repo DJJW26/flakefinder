@@ -1,5 +1,17 @@
-import { readFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
+
+// Decoding and parsing can hold several copies of a report in memory.
+const MAX_REPORT_BYTES = 128 * 1024 * 1024;
+
+function reportTooLarge(limit: number, size?: number, decompressed = false): Error {
+  const limitText = limit % (1024 * 1024) === 0 ? `${limit / (1024 * 1024)} MiB` : `${limit} bytes`;
+  const subject = decompressed ? 'decompressed report' : 'report';
+  const actual = size === undefined ? '' : ` (${size} bytes)`;
+  return new Error(
+    `${subject}${actual} exceeds the size limit of ${limitText} — split it into smaller reports`,
+  );
+}
 
 /**
  * Decode a report file's bytes into a string.
@@ -9,12 +21,17 @@ import { gunzipSync } from 'node:zlib';
  * heuristically from NUL bytes in the first 512 bytes. Gzip-compressed
  * reports (`report.xml.gz`) are decompressed first.
  */
-export function decodeText(buf: Buffer): string {
-  if (buf.length >= 2 && buf[0] === 0x1f && buf[1] === 0x8b) {
+export function decodeText(buf: Buffer, maxBytes = MAX_REPORT_BYTES): string {
+  if (buf.length > maxBytes) throw reportTooLarge(maxBytes, buf.length);
+  while (buf.length >= 2 && buf[0] === 0x1f && buf[1] === 0x8b) {
     try {
-      return decodeText(gunzipSync(buf, { maxOutputLength: 512 * 1024 * 1024 }));
-    } catch {
+      buf = gunzipSync(buf, { maxOutputLength: maxBytes });
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ERR_BUFFER_TOO_LARGE') {
+        throw reportTooLarge(maxBytes, undefined, true);
+      }
       // Corrupt/truncated gzip: fall through so the parser layer reports it.
+      break;
     }
   }
   if (buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf) {
@@ -48,6 +65,30 @@ function swap16(buf: Buffer): Buffer {
 }
 
 /** Read a report file as text, decoding UTF-8 / UTF-16 (see decodeText). */
-export function readTextFile(file: string): string {
-  return decodeText(readFileSync(file));
+export function readTextFile(file: string, maxBytes = MAX_REPORT_BYTES): string {
+  const fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK);
+  let buffer: Buffer;
+  let bytes = 0;
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) throw new Error('report path is not a regular file');
+    if (stat.size > maxBytes) throw reportTooLarge(maxBytes, stat.size);
+    // A single extra byte distinguishes an exact-limit report from one that
+    // grew past the limit after the initial size check.
+    buffer = Buffer.allocUnsafe(stat.size + 1);
+    for (;;) {
+      const count = readSync(fd, buffer, bytes, buffer.length - bytes, null);
+      if (count === 0) break;
+      bytes += count;
+      if (bytes > maxBytes) throw reportTooLarge(maxBytes);
+      if (bytes === buffer.length) {
+        const grown = Buffer.allocUnsafe(Math.min(maxBytes + 1, Math.max(64 * 1024, bytes * 2)));
+        buffer.copy(grown);
+        buffer = grown;
+      }
+    }
+  } finally {
+    closeSync(fd);
+  }
+  return decodeText(buffer.subarray(0, bytes), maxBytes);
 }
