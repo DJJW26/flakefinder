@@ -5989,7 +5989,7 @@ var require_client_h1 = __commonJS({
       kResume,
       kHTTPContext
     } = require_symbols();
-    var constants4 = require_constants2();
+    var constants5 = require_constants2();
     var EMPTY_BUF = Buffer.alloc(0);
     var FastBuffer = Buffer[Symbol.species];
     var addListener = util7.addListener;
@@ -6064,7 +6064,7 @@ var require_client_h1 = __commonJS({
       constructor(client2, socket, { exports: exports3 }) {
         assert5(Number.isFinite(client2[kMaxHeadersSize]) && client2[kMaxHeadersSize] > 0);
         this.llhttp = exports3;
-        this.ptr = this.llhttp.llhttp_alloc(constants4.TYPE.RESPONSE);
+        this.ptr = this.llhttp.llhttp_alloc(constants5.TYPE.RESPONSE);
         this.client = client2;
         this.socket = socket;
         this.timeout = null;
@@ -6159,11 +6159,11 @@ var require_client_h1 = __commonJS({
             currentBufferRef = null;
           }
           const offset = llhttp.llhttp_get_error_pos(this.ptr) - currentBufferPtr;
-          if (ret !== constants4.ERROR.OK) {
+          if (ret !== constants5.ERROR.OK) {
             const body3 = data.subarray(offset);
-            if (ret === constants4.ERROR.PAUSED_UPGRADE) {
+            if (ret === constants5.ERROR.PAUSED_UPGRADE) {
               this.onUpgrade(body3);
-            } else if (ret === constants4.ERROR.PAUSED) {
+            } else if (ret === constants5.ERROR.PAUSED) {
               this.paused = true;
               socket.unshift(body3);
             } else {
@@ -6186,10 +6186,10 @@ var require_client_h1 = __commonJS({
         } finally {
           currentParser = null;
         }
-        if (ret === constants4.ERROR.OK) {
+        if (ret === constants5.ERROR.OK) {
           return null;
         }
-        if (ret === constants4.ERROR.PAUSED || ret === constants4.ERROR.PAUSED_UPGRADE) {
+        if (ret === constants5.ERROR.PAUSED || ret === constants5.ERROR.PAUSED_UPGRADE) {
           this.paused = true;
           return null;
         }
@@ -6206,7 +6206,7 @@ var require_client_h1 = __commonJS({
           const len = new Uint8Array(llhttp.memory.buffer, ptr).indexOf(0);
           message = "Response does not match the HTTP/1.1 protocol (" + Buffer.from(llhttp.memory.buffer, ptr, len).toString() + ")";
         }
-        return new HTTPParserError(message, constants4.ERROR[ret], data);
+        return new HTTPParserError(message, constants5.ERROR[ret], data);
       }
       destroy() {
         assert5(this.ptr != null);
@@ -6386,7 +6386,7 @@ var require_client_h1 = __commonJS({
           socket[kBlocking] = false;
           client2[kResume]();
         }
-        return pause ? constants4.ERROR.PAUSED : 0;
+        return pause ? constants5.ERROR.PAUSED : 0;
       }
       onBody(buf) {
         const { client: client2, socket, statusCode, maxResponseSize } = this;
@@ -6408,7 +6408,7 @@ var require_client_h1 = __commonJS({
         }
         this.bytesRead += buf.length;
         if (request2.onData(buf) === false) {
-          return constants4.ERROR.PAUSED;
+          return constants5.ERROR.PAUSED;
         }
       }
       onMessageComplete() {
@@ -6444,13 +6444,13 @@ var require_client_h1 = __commonJS({
         if (socket[kWriting]) {
           assert5(client2[kRunning] === 0);
           util7.destroy(socket, new InformationalError("reset"));
-          return constants4.ERROR.PAUSED;
+          return constants5.ERROR.PAUSED;
         } else if (!shouldKeepAlive) {
           util7.destroy(socket, new InformationalError("reset"));
-          return constants4.ERROR.PAUSED;
+          return constants5.ERROR.PAUSED;
         } else if (socket[kReset] && client2[kRunning] === 0) {
           util7.destroy(socket, new InformationalError("reset"));
-          return constants4.ERROR.PAUSED;
+          return constants5.ERROR.PAUSED;
         } else if (client2[kPipelining] == null || client2[kPipelining] === 1) {
           setImmediate(() => client2[kResume]());
         } else {
@@ -25605,7 +25605,7 @@ var init_async = __esm({
 var require_polyfills = __commonJS({
   "node_modules/graceful-fs/polyfills.js"(exports2, module2) {
     "use strict";
-    var constants4 = require("constants");
+    var constants5 = require("constants");
     var origCwd = process.cwd;
     var cwd = null;
     var platform2 = process.env.GRACEFUL_FS_PLATFORM || process.platform;
@@ -25629,7 +25629,7 @@ var require_polyfills = __commonJS({
     var chdir;
     module2.exports = patch;
     function patch(fs14) {
-      if (constants4.hasOwnProperty("O_SYMLINK") && process.version.match(/^v0\.6\.[0-2]|^v0\.5\./)) {
+      if (constants5.hasOwnProperty("O_SYMLINK") && process.version.match(/^v0\.6\.[0-2]|^v0\.5\./)) {
         patchLchmod(fs14);
       }
       if (!fs14.lutimes) {
@@ -25731,7 +25731,7 @@ var require_polyfills = __commonJS({
         fs15.lchmod = function(path27, mode, callback) {
           fs15.open(
             path27,
-            constants4.O_WRONLY | constants4.O_SYMLINK,
+            constants5.O_WRONLY | constants5.O_SYMLINK,
             mode,
             function(err, fd) {
               if (err) {
@@ -25747,7 +25747,7 @@ var require_polyfills = __commonJS({
           );
         };
         fs15.lchmodSync = function(path27, mode) {
-          var fd = fs15.openSync(path27, constants4.O_WRONLY | constants4.O_SYMLINK, mode);
+          var fd = fs15.openSync(path27, constants5.O_WRONLY | constants5.O_SYMLINK, mode);
           var threw = true;
           var ret;
           try {
@@ -25767,9 +25767,9 @@ var require_polyfills = __commonJS({
         };
       }
       function patchLutimes(fs15) {
-        if (constants4.hasOwnProperty("O_SYMLINK") && fs15.futimes) {
+        if (constants5.hasOwnProperty("O_SYMLINK") && fs15.futimes) {
           fs15.lutimes = function(path27, at, mt, cb) {
-            fs15.open(path27, constants4.O_SYMLINK, function(er, fd) {
+            fs15.open(path27, constants5.O_SYMLINK, function(er, fd) {
               if (er) {
                 if (cb) cb(er);
                 return;
@@ -25782,7 +25782,7 @@ var require_polyfills = __commonJS({
             });
           };
           fs15.lutimesSync = function(path27, at, mt) {
-            var fd = fs15.openSync(path27, constants4.O_SYMLINK);
+            var fd = fs15.openSync(path27, constants5.O_SYMLINK);
             var ret;
             var threw = true;
             try {
@@ -26065,14 +26065,14 @@ var require_graceful_fs = __commonJS({
         return close;
       })(fs14.close);
       fs14.closeSync = (function(fs$closeSync) {
-        function closeSync5(fd) {
+        function closeSync6(fd) {
           fs$closeSync.apply(fs14, arguments);
           resetQueue();
         }
-        Object.defineProperty(closeSync5, previousSymbol, {
+        Object.defineProperty(closeSync6, previousSymbol, {
           value: fs$closeSync
         });
-        return closeSync5;
+        return closeSync6;
       })(fs14.closeSync);
       if (/\bgfs4\b/i.test(process.env.NODE_DEBUG || "")) {
         process.on("exit", function() {
@@ -41281,14 +41281,14 @@ var require_zip_archive_entry = __commonJS({
     var ArchiveEntry = require_archive_entry();
     var GeneralPurposeBit = require_general_purpose_bit();
     var UnixStat = require_unix_stat();
-    var constants4 = require_constants6();
+    var constants5 = require_constants6();
     var zipUtil = require_util11();
     var ZipArchiveEntry = module2.exports = function(name) {
       if (!(this instanceof ZipArchiveEntry)) {
         return new ZipArchiveEntry(name);
       }
       ArchiveEntry.call(this);
-      this.platform = constants4.PLATFORM_FAT;
+      this.platform = constants5.PLATFORM_FAT;
       this.method = -1;
       this.name = null;
       this.size = 0;
@@ -41296,7 +41296,7 @@ var require_zip_archive_entry = __commonJS({
       this.gpb = new GeneralPurposeBit();
       this.crc = 0;
       this.time = -1;
-      this.minver = constants4.MIN_VERSION_INITIAL;
+      this.minver = constants5.MIN_VERSION_INITIAL;
       this.mode = -1;
       this.extra = null;
       this.exattr = 0;
@@ -41323,7 +41323,7 @@ var require_zip_archive_entry = __commonJS({
       return this.exattr;
     };
     ZipArchiveEntry.prototype.getExtra = function() {
-      return this.extra !== null ? this.extra : constants4.EMPTY;
+      return this.extra !== null ? this.extra : constants5.EMPTY;
     };
     ZipArchiveEntry.prototype.getGeneralPurposeBit = function() {
       return this.gpb;
@@ -41356,7 +41356,7 @@ var require_zip_archive_entry = __commonJS({
       return this.time !== -1 ? this.time : 0;
     };
     ZipArchiveEntry.prototype.getUnixMode = function() {
-      return this.platform !== constants4.PLATFORM_UNIX ? 0 : this.getExternalAttributes() >> constants4.SHORT_SHIFT & constants4.SHORT_MASK;
+      return this.platform !== constants5.PLATFORM_UNIX ? 0 : this.getExternalAttributes() >> constants5.SHORT_SHIFT & constants5.SHORT_MASK;
     };
     ZipArchiveEntry.prototype.getVersionNeededToExtract = function() {
       return this.minver;
@@ -41426,12 +41426,12 @@ var require_zip_archive_entry = __commonJS({
       this.time = zipUtil.dateToDos(time, forceLocalTime);
     };
     ZipArchiveEntry.prototype.setUnixMode = function(mode) {
-      mode |= this.isDirectory() ? constants4.S_IFDIR : constants4.S_IFREG;
+      mode |= this.isDirectory() ? constants5.S_IFDIR : constants5.S_IFREG;
       var extattr = 0;
-      extattr |= mode << constants4.SHORT_SHIFT | (this.isDirectory() ? constants4.S_DOS_D : constants4.S_DOS_A);
+      extattr |= mode << constants5.SHORT_SHIFT | (this.isDirectory() ? constants5.S_DOS_D : constants5.S_DOS_A);
       this.setExternalAttributes(extattr);
-      this.mode = mode & constants4.MODE_MASK;
-      this.platform = constants4.PLATFORM_UNIX;
+      this.mode = mode & constants5.MODE_MASK;
+      this.platform = constants5.PLATFORM_UNIX;
     };
     ZipArchiveEntry.prototype.setVersionNeededToExtract = function(minver) {
       this.minver = minver;
@@ -41443,7 +41443,7 @@ var require_zip_archive_entry = __commonJS({
       return (this.getUnixMode() & UnixStat.FILE_TYPE_FLAG) === UnixStat.LINK_FLAG;
     };
     ZipArchiveEntry.prototype.isZip64 = function() {
-      return this.csize > constants4.ZIP64_MAGIC || this.size > constants4.ZIP64_MAGIC;
+      return this.csize > constants5.ZIP64_MAGIC || this.size > constants5.ZIP64_MAGIC;
     };
   }
 });
@@ -41764,7 +41764,7 @@ var require_zip_archive_output_stream = __commonJS({
     var ArchiveOutputStream = require_archive_output_stream();
     var ZipArchiveEntry = require_zip_archive_entry();
     var GeneralPurposeBit = require_general_purpose_bit();
-    var constants4 = require_constants6();
+    var constants5 = require_constants6();
     var util7 = require_util12();
     var zipUtil = require_util11();
     var ZipArchiveOutputStream = module2.exports = function(options) {
@@ -41800,21 +41800,21 @@ var require_zip_archive_output_stream = __commonJS({
     };
     ZipArchiveOutputStream.prototype._appendBuffer = function(ae, source, callback) {
       if (source.length === 0) {
-        ae.setMethod(constants4.METHOD_STORED);
+        ae.setMethod(constants5.METHOD_STORED);
       }
       var method = ae.getMethod();
-      if (method === constants4.METHOD_STORED) {
+      if (method === constants5.METHOD_STORED) {
         ae.setSize(source.length);
         ae.setCompressedSize(source.length);
         ae.setCrc(crc32.buf(source) >>> 0);
       }
       this._writeLocalFileHeader(ae);
-      if (method === constants4.METHOD_STORED) {
+      if (method === constants5.METHOD_STORED) {
         this.write(source);
         this._afterAppend(ae);
         callback(null, ae);
         return;
-      } else if (method === constants4.METHOD_DEFLATED) {
+      } else if (method === constants5.METHOD_DEFLATED) {
         this._smartStream(ae, callback).end(source);
         return;
       } else {
@@ -41824,7 +41824,7 @@ var require_zip_archive_output_stream = __commonJS({
     };
     ZipArchiveOutputStream.prototype._appendStream = function(ae, source, callback) {
       ae.getGeneralPurposeBit().useDataDescriptor(true);
-      ae.setVersionNeededToExtract(constants4.MIN_VERSION_DATA_DESCRIPTOR);
+      ae.setVersionNeededToExtract(constants5.MIN_VERSION_DATA_DESCRIPTOR);
       this._writeLocalFileHeader(ae);
       var smart = this._smartStream(ae, callback);
       source.once("error", function(err) {
@@ -41841,7 +41841,7 @@ var require_zip_archive_output_stream = __commonJS({
         o.zlib = {};
       }
       if (typeof o.zlib.level !== "number") {
-        o.zlib.level = constants4.ZLIB_BEST_SPEED;
+        o.zlib.level = constants5.ZLIB_BEST_SPEED;
       }
       o.forceZip64 = !!o.forceZip64;
       o.forceLocalTime = !!o.forceLocalTime;
@@ -41864,11 +41864,11 @@ var require_zip_archive_output_stream = __commonJS({
     };
     ZipArchiveOutputStream.prototype._normalizeEntry = function(ae) {
       if (ae.getMethod() === -1) {
-        ae.setMethod(constants4.METHOD_DEFLATED);
+        ae.setMethod(constants5.METHOD_DEFLATED);
       }
-      if (ae.getMethod() === constants4.METHOD_DEFLATED) {
+      if (ae.getMethod() === constants5.METHOD_DEFLATED) {
         ae.getGeneralPurposeBit().useDataDescriptor(true);
-        ae.setVersionNeededToExtract(constants4.MIN_VERSION_DATA_DESCRIPTOR);
+        ae.setVersionNeededToExtract(constants5.MIN_VERSION_DATA_DESCRIPTOR);
       }
       if (ae.getTime() === -1) {
         ae.setTime(/* @__PURE__ */ new Date(), this._archive.forceLocalTime);
@@ -41880,7 +41880,7 @@ var require_zip_archive_output_stream = __commonJS({
       };
     };
     ZipArchiveOutputStream.prototype._smartStream = function(ae, callback) {
-      var deflate = ae.getMethod() === constants4.METHOD_DEFLATED;
+      var deflate = ae.getMethod() === constants5.METHOD_DEFLATED;
       var process7 = deflate ? new DeflateCRC32Stream(this.options.zlib) : new CRC32Stream();
       var error2 = null;
       function handleStuff() {
@@ -41903,13 +41903,13 @@ var require_zip_archive_output_stream = __commonJS({
       var size = this._archive.centralLength;
       var offset = this._archive.centralOffset;
       if (this.isZip64()) {
-        records = constants4.ZIP64_MAGIC_SHORT;
-        size = constants4.ZIP64_MAGIC;
-        offset = constants4.ZIP64_MAGIC;
+        records = constants5.ZIP64_MAGIC_SHORT;
+        size = constants5.ZIP64_MAGIC;
+        offset = constants5.ZIP64_MAGIC;
       }
-      this.write(zipUtil.getLongBytes(constants4.SIG_EOCD));
-      this.write(constants4.SHORT_ZERO);
-      this.write(constants4.SHORT_ZERO);
+      this.write(zipUtil.getLongBytes(constants5.SIG_EOCD));
+      this.write(constants5.SHORT_ZERO);
+      this.write(constants5.SHORT_ZERO);
       this.write(zipUtil.getShortBytes(records));
       this.write(zipUtil.getShortBytes(records));
       this.write(zipUtil.getLongBytes(size));
@@ -41920,18 +41920,18 @@ var require_zip_archive_output_stream = __commonJS({
       this.write(comment);
     };
     ZipArchiveOutputStream.prototype._writeCentralDirectoryZip64 = function() {
-      this.write(zipUtil.getLongBytes(constants4.SIG_ZIP64_EOCD));
+      this.write(zipUtil.getLongBytes(constants5.SIG_ZIP64_EOCD));
       this.write(zipUtil.getEightBytes(44));
-      this.write(zipUtil.getShortBytes(constants4.MIN_VERSION_ZIP64));
-      this.write(zipUtil.getShortBytes(constants4.MIN_VERSION_ZIP64));
-      this.write(constants4.LONG_ZERO);
-      this.write(constants4.LONG_ZERO);
+      this.write(zipUtil.getShortBytes(constants5.MIN_VERSION_ZIP64));
+      this.write(zipUtil.getShortBytes(constants5.MIN_VERSION_ZIP64));
+      this.write(constants5.LONG_ZERO);
+      this.write(constants5.LONG_ZERO);
       this.write(zipUtil.getEightBytes(this._entries.length));
       this.write(zipUtil.getEightBytes(this._entries.length));
       this.write(zipUtil.getEightBytes(this._archive.centralLength));
       this.write(zipUtil.getEightBytes(this._archive.centralOffset));
-      this.write(zipUtil.getLongBytes(constants4.SIG_ZIP64_EOCD_LOC));
-      this.write(constants4.LONG_ZERO);
+      this.write(zipUtil.getLongBytes(constants5.SIG_ZIP64_EOCD_LOC));
+      this.write(constants5.LONG_ZERO);
       this.write(zipUtil.getEightBytes(this._archive.centralOffset + this._archive.centralLength));
       this.write(zipUtil.getLongBytes(1));
     };
@@ -41941,13 +41941,13 @@ var require_zip_archive_output_stream = __commonJS({
       var fileOffset = ae._offsets.file;
       var size = ae.getSize();
       var compressedSize = ae.getCompressedSize();
-      if (ae.isZip64() || fileOffset > constants4.ZIP64_MAGIC) {
-        size = constants4.ZIP64_MAGIC;
-        compressedSize = constants4.ZIP64_MAGIC;
-        fileOffset = constants4.ZIP64_MAGIC;
-        ae.setVersionNeededToExtract(constants4.MIN_VERSION_ZIP64);
+      if (ae.isZip64() || fileOffset > constants5.ZIP64_MAGIC) {
+        size = constants5.ZIP64_MAGIC;
+        compressedSize = constants5.ZIP64_MAGIC;
+        fileOffset = constants5.ZIP64_MAGIC;
+        ae.setVersionNeededToExtract(constants5.MIN_VERSION_ZIP64);
         var extraBuf = Buffer.concat([
-          zipUtil.getShortBytes(constants4.ZIP64_EXTRA_ID),
+          zipUtil.getShortBytes(constants5.ZIP64_EXTRA_ID),
           zipUtil.getShortBytes(24),
           zipUtil.getEightBytes(ae.getSize()),
           zipUtil.getEightBytes(ae.getCompressedSize()),
@@ -41955,8 +41955,8 @@ var require_zip_archive_output_stream = __commonJS({
         ], 28);
         ae.setExtra(extraBuf);
       }
-      this.write(zipUtil.getLongBytes(constants4.SIG_CFH));
-      this.write(zipUtil.getShortBytes(ae.getPlatform() << 8 | constants4.VERSION_MADEBY));
+      this.write(zipUtil.getLongBytes(constants5.SIG_CFH));
+      this.write(zipUtil.getShortBytes(ae.getPlatform() << 8 | constants5.VERSION_MADEBY));
       this.write(zipUtil.getShortBytes(ae.getVersionNeededToExtract()));
       this.write(gpb.encode());
       this.write(zipUtil.getShortBytes(method));
@@ -41974,7 +41974,7 @@ var require_zip_archive_output_stream = __commonJS({
       this.write(zipUtil.getShortBytes(name.length));
       this.write(zipUtil.getShortBytes(extra.length));
       this.write(zipUtil.getShortBytes(comment.length));
-      this.write(constants4.SHORT_ZERO);
+      this.write(constants5.SHORT_ZERO);
       this.write(zipUtil.getShortBytes(ae.getInternalAttributes()));
       this.write(zipUtil.getLongBytes(ae.getExternalAttributes()));
       this.write(zipUtil.getLongBytes(fileOffset));
@@ -41983,7 +41983,7 @@ var require_zip_archive_output_stream = __commonJS({
       this.write(comment);
     };
     ZipArchiveOutputStream.prototype._writeDataDescriptor = function(ae) {
-      this.write(zipUtil.getLongBytes(constants4.SIG_DD));
+      this.write(zipUtil.getLongBytes(constants5.SIG_DD));
       this.write(zipUtil.getLongBytes(ae.getCrc()));
       if (ae.isZip64()) {
         this.write(zipUtil.getEightBytes(ae.getCompressedSize()));
@@ -42000,22 +42000,22 @@ var require_zip_archive_output_stream = __commonJS({
       var extra = ae.getLocalFileDataExtra();
       if (ae.isZip64()) {
         gpb.useDataDescriptor(true);
-        ae.setVersionNeededToExtract(constants4.MIN_VERSION_ZIP64);
+        ae.setVersionNeededToExtract(constants5.MIN_VERSION_ZIP64);
       }
       if (gpb.usesUTF8ForNames()) {
         name = Buffer.from(name);
       }
       ae._offsets.file = this.offset;
-      this.write(zipUtil.getLongBytes(constants4.SIG_LFH));
+      this.write(zipUtil.getLongBytes(constants5.SIG_LFH));
       this.write(zipUtil.getShortBytes(ae.getVersionNeededToExtract()));
       this.write(gpb.encode());
       this.write(zipUtil.getShortBytes(method));
       this.write(zipUtil.getLongBytes(ae.getTimeDos()));
       ae._offsets.data = this.offset;
       if (gpb.usesDataDescriptor()) {
-        this.write(constants4.LONG_ZERO);
-        this.write(constants4.LONG_ZERO);
-        this.write(constants4.LONG_ZERO);
+        this.write(constants5.LONG_ZERO);
+        this.write(constants5.LONG_ZERO);
+        this.write(constants5.LONG_ZERO);
       } else {
         this.write(zipUtil.getLongBytes(ae.getCrc()));
         this.write(zipUtil.getLongBytes(ae.getCompressedSize()));
@@ -42031,7 +42031,7 @@ var require_zip_archive_output_stream = __commonJS({
       return this._archive.comment !== null ? this._archive.comment : "";
     };
     ZipArchiveOutputStream.prototype.isZip64 = function() {
-      return this._archive.forceZip64 || this._entries.length > constants4.ZIP64_MAGIC_SHORT || this._archive.centralLength > constants4.ZIP64_MAGIC || this._archive.centralOffset > constants4.ZIP64_MAGIC;
+      return this._archive.forceZip64 || this._entries.length > constants5.ZIP64_MAGIC_SHORT || this._archive.centralLength > constants5.ZIP64_MAGIC || this._archive.centralOffset > constants5.ZIP64_MAGIC;
     };
     ZipArchiveOutputStream.prototype.setComment = function(comment) {
       this._archive.comment = comment;
@@ -44376,7 +44376,7 @@ var require_extract = __commonJS({
 var require_constants7 = __commonJS({
   "node_modules/tar-stream/constants.js"(exports2, module2) {
     "use strict";
-    var constants4 = {
+    var constants5 = {
       // just for envs without fs
       S_IFMT: 61440,
       S_IFDIR: 16384,
@@ -44386,9 +44386,9 @@ var require_constants7 = __commonJS({
       S_IFLNK: 40960
     };
     try {
-      module2.exports = require("fs").constants || constants4;
+      module2.exports = require("fs").constants || constants5;
     } catch {
-      module2.exports = constants4;
+      module2.exports = constants5;
     }
   }
 });
@@ -44399,7 +44399,7 @@ var require_pack = __commonJS({
     "use strict";
     var { Readable: Readable9, Writable, getStreamError } = require_streamx();
     var b4a = require_b4a();
-    var constants4 = require_constants7();
+    var constants5 = require_constants7();
     var headers = require_headers2();
     var DMODE = 493;
     var FMODE = 420;
@@ -44602,16 +44602,16 @@ var require_pack = __commonJS({
       return new Pack(opts);
     };
     function modeToType(mode) {
-      switch (mode & constants4.S_IFMT) {
-        case constants4.S_IFBLK:
+      switch (mode & constants5.S_IFMT) {
+        case constants5.S_IFBLK:
           return "block-device";
-        case constants4.S_IFCHR:
+        case constants5.S_IFCHR:
           return "character-device";
-        case constants4.S_IFDIR:
+        case constants5.S_IFDIR:
           return "directory";
-        case constants4.S_IFIFO:
+        case constants5.S_IFIFO:
           return "fifo";
-        case constants4.S_IFLNK:
+        case constants5.S_IFLNK:
           return "symlink";
       }
       return "file";
@@ -58928,10 +58928,10 @@ var require_truncate2 = __commonJS({
   "node_modules/semver/functions/truncate.js"(exports2, module2) {
     "use strict";
     var parse4 = require_parse2();
-    var constants4 = require_constants8();
+    var constants5 = require_constants8();
     var SemVer = require_semver();
     var truncate = (version5, truncation, options) => {
-      if (!constants4.RELEASE_TYPES.includes(truncation)) {
+      if (!constants5.RELEASE_TYPES.includes(truncation)) {
         return null;
       }
       const clonedVersion = cloneInputVersion(version5, options);
@@ -59980,7 +59980,7 @@ var require_semver2 = __commonJS({
   "node_modules/semver/index.js"(exports2, module2) {
     "use strict";
     var internalRe = require_re();
-    var constants4 = require_constants8();
+    var constants5 = require_constants8();
     var SemVer = require_semver();
     var identifiers = require_identifiers();
     var parse4 = require_parse2();
@@ -60064,8 +60064,8 @@ var require_semver2 = __commonJS({
       re: internalRe.re,
       src: internalRe.src,
       tokens: internalRe.t,
-      SEMVER_SPEC_VERSION: constants4.SEMVER_SPEC_VERSION,
-      RELEASE_TYPES: constants4.RELEASE_TYPES,
+      SEMVER_SPEC_VERSION: constants5.SEMVER_SPEC_VERSION,
+      RELEASE_TYPES: constants5.RELEASE_TYPES,
       compareIdentifiers: identifiers.compareIdentifiers,
       rcompareIdentifiers: identifiers.rcompareIdentifiers
     };
@@ -133271,6 +133271,7 @@ function renameOverSync(from, to, opts = {}) {
 }
 
 // src/store/history-store.ts
+var import_node_buffer2 = require("buffer");
 var import_node_crypto7 = require("crypto");
 var import_node_fs8 = require("fs");
 var import_node_os5 = require("os");
@@ -133283,6 +133284,39 @@ function snapshotPath(storeDir) {
 var STORE_FORMAT_VERSION = 1;
 var StoreBusyError = class extends Error {
 };
+var MAX_HISTORY_BYTES = import_node_buffer2.constants.MAX_STRING_LENGTH - 1;
+var HistorySizeError = class extends Error {
+  constructor(file, size) {
+    super(
+      `history store too large: ${file} (${size} bytes; limit ${MAX_HISTORY_BYTES} bytes). Archive or trim the history file before retrying. Lower maxRuns to retain fewer runs going forward.`
+    );
+  }
+};
+function assertHistorySize(file, size) {
+  if (size > MAX_HISTORY_BYTES) throw new HistorySizeError(file, size);
+}
+function checkHistorySize(file) {
+  const stat2 = (0, import_node_fs8.statSync)(file, { throwIfNoEntry: false });
+  const size = stat2?.isFile() ? stat2.size : 0;
+  assertHistorySize(file, size);
+  return size;
+}
+function readHistoryText(file) {
+  const fd = (0, import_node_fs8.openSync)(file, "r");
+  try {
+    const stat2 = (0, import_node_fs8.fstatSync)(fd);
+    if (stat2.isFile()) assertHistorySize(file, stat2.size);
+    return (0, import_node_fs8.readFileSync)(fd, "utf8");
+  } catch (err) {
+    const code = err.code;
+    if (code === "ERR_STRING_TOO_LONG" || code === "ERR_FS_FILE_TOO_LARGE") {
+      throw new HistorySizeError(file, (0, import_node_fs8.fstatSync)(fd).size);
+    }
+    throw err;
+  } finally {
+    (0, import_node_fs8.closeSync)(fd);
+  }
+}
 var LOCK_STALE_MS = 3e4;
 var lockWaitState = new Int32Array(new SharedArrayBuffer(4));
 function lockInTransition(code) {
@@ -133410,18 +133444,23 @@ var HistoryStore = class _HistoryStore {
   }
   ensureLoaded() {
     if (this.loaded) return;
-    this.loaded = true;
-    if (!(0, import_node_fs8.existsSync)(this.path)) return;
+    if (!(0, import_node_fs8.existsSync)(this.path)) {
+      this.loaded = true;
+      return;
+    }
     let raw;
     try {
-      raw = (0, import_node_fs8.readFileSync)(this.path, "utf8");
+      raw = readHistoryText(this.path);
     } catch (err) {
+      if (err instanceof HistorySizeError) throw err;
       const e = err;
       const code = e.code ?? "error";
       this.unreadable = e.message.startsWith(code) ? e.message : `${code}: ${e.message}`;
+      this.loaded = true;
       this.warn(`history store unreadable (${code}): ${this.path}`);
       return;
     }
+    this.loaded = true;
     let start = 0;
     let lineNo = 0;
     while (start < raw.length) {
@@ -133478,26 +133517,34 @@ var HistoryStore = class _HistoryStore {
     parsed.attempt ??= 1;
     this.records.push(parsed);
   }
-  /** Append one complete line even if a prior write ended before its newline. */
-  appendLines(file, runs) {
-    const lines = runs.map((run) => JSON.stringify(run)).join("\n");
-    const fd = (0, import_node_fs8.openSync)(file, "a+");
+  /** Check the final byte size before any history is copied or appended. */
+  prepareAppend(runs) {
     try {
-      const size = (0, import_node_fs8.fstatSync)(fd).size;
-      let prefix3 = "";
-      if (size === 0) {
-        prefix3 = `${JSON.stringify({ version: STORE_FORMAT_VERSION })}
+      const size = checkHistorySize(this.path);
+      const hasHeader = size === 0;
+      let prefix3 = `${JSON.stringify({ version: STORE_FORMAT_VERSION })}
 `;
-      } else {
+      if (!hasHeader) {
+        const fd = (0, import_node_fs8.openSync)(this.path, "r");
         const tail = Buffer.alloc(1);
-        (0, import_node_fs8.readSync)(fd, tail, 0, 1, size - 1);
-        if (tail[0] !== 10) prefix3 = "\n";
+        try {
+          (0, import_node_fs8.readSync)(fd, tail, 0, 1, size - 1);
+        } finally {
+          (0, import_node_fs8.closeSync)(fd);
+        }
+        prefix3 = tail[0] === 10 ? "" : "\n";
       }
-      (0, import_node_fs8.writeFileSync)(fd, `${prefix3}${lines}
-`, "utf8");
-      return size === 0;
-    } finally {
-      (0, import_node_fs8.closeSync)(fd);
+      let projectedSize = size + Buffer.byteLength(prefix3);
+      const lines = runs.map((run) => {
+        const line = JSON.stringify(run);
+        projectedSize += Buffer.byteLength(line) + 1;
+        assertHistorySize(this.path, projectedSize);
+        return line;
+      });
+      return { text: `${prefix3}${lines.join("\n")}
+`, hasHeader };
+    } catch (err) {
+      throw this.writeError(err);
     }
   }
   get lockPath() {
@@ -133621,7 +133668,9 @@ var HistoryStore = class _HistoryStore {
    */
   append(run) {
     this.withWriteLock(() => {
-      this.writeRecords([run], this.path);
+      const { text: text2, hasHeader } = this.prepareAppend([run]);
+      this.writeRecords(text2, this.path);
+      if (hasHeader) this.formatVersion = STORE_FORMAT_VERSION;
       if (this.loaded) this.records.push(run);
     });
   }
@@ -133633,6 +133682,8 @@ var HistoryStore = class _HistoryStore {
   /** Prepare both files before publishing either. Later writers replay an interrupted commit. */
   commitVerdicts(runs, maxRuns, prepare, evaluate) {
     return this.withWriteLock(() => {
+      const addition = runs.length > 0 ? this.prepareAppend(runs).text : void 0;
+      if (addition === void 0) checkHistorySize(this.path);
       const prepared = prepare();
       const pendingDir = import_node_path6.default.join(import_node_path6.default.dirname(this.path), PENDING_CI_DIR);
       const stagingDir = (0, import_node_fs8.mkdtempSync)(`${pendingDir}-owner-`);
@@ -133647,10 +133698,10 @@ var HistoryStore = class _HistoryStore {
         }
       }
       let candidate = this;
-      if (runs.length > 0) {
+      if (addition !== void 0) {
         candidate = new _HistoryStore(pendingDir);
         if ((0, import_node_fs8.existsSync)(this.path)) (0, import_node_fs8.copyFileSync)(this.path, candidate.path);
-        this.writeRecords(runs, candidate.path);
+        this.writeRecords(addition, candidate.path);
         candidate.pruneLocked(maxRuns);
       }
       const history = candidate.runs();
@@ -133684,6 +133735,8 @@ var HistoryStore = class _HistoryStore {
     const snapshot3 = snapshotPath(pendingDir);
     const prepared = (0, import_node_fs8.existsSync)(ready);
     if (prepared) {
+      checkHistorySize(this.path);
+      checkHistorySize(history);
       if ((0, import_node_fs8.existsSync)(history)) renameOverSync(history, this.path);
       if ((0, import_node_fs8.existsSync)(snapshot3)) renameOverSync(snapshot3, snapshotPath(storeDir));
       (0, import_node_fs8.rmSync)(ready, { force: true });
@@ -133703,10 +133756,11 @@ var HistoryStore = class _HistoryStore {
     return prepared;
   }
   appendBatchLocked(runs) {
+    const { text: text2 } = this.prepareAppend(runs);
     const staged = `${this.path}.batch-${uniqueSuffix()}`;
     try {
       if ((0, import_node_fs8.existsSync)(this.path)) (0, import_node_fs8.copyFileSync)(this.path, staged);
-      this.writeRecords(runs, staged);
+      this.writeRecords(text2, staged);
       renameOverSync(staged, this.path);
       this.loaded = false;
       this.records = [];
@@ -133738,17 +133792,19 @@ var HistoryStore = class _HistoryStore {
       this.releaseLock();
     }
   }
-  writeRecords(runs, file) {
+  writeRecords(text2, file) {
     try {
-      if (this.appendLines(file, runs) && file === this.path) {
-        this.formatVersion = STORE_FORMAT_VERSION;
-      }
+      (0, import_node_fs8.writeFileSync)(file, text2, { encoding: "utf8", flag: "a" });
     } catch (err) {
-      const e = err;
-      throw new Error(
-        `cannot write history store ${this.path} (${e.code ?? "error"}) \u2014 check it is a writable regular file`
-      );
+      throw this.writeError(err);
     }
+  }
+  writeError(err) {
+    if (err instanceof HistorySizeError) return err;
+    const e = err;
+    return new Error(
+      `cannot write history store ${this.path} (${e.code ?? "error"}) \u2014 check it is a writable regular file`
+    );
   }
   /**
    * Keep only the last `maxRuns` RUNS (distinct runIds — one `run` with
@@ -133860,6 +133916,9 @@ function usableVerdicts(value) {
     (v) => v !== null && typeof v === "object" && typeof v.testId === "string" && typeof v.classification === "string" && Number.isFinite(v.flakeScore)
   );
 }
+function compactBaseline(previous) {
+  return previous?.filter(isFlakyVerdict).map(({ testId, classification, flakeScore: flakeScore2 }) => ({ testId, classification, flakeScore: flakeScore2 })) ?? null;
+}
 function resolveBaseline(storeDir, runId, file = baselinePath(storeDir)) {
   const warnings = [];
   let previous = null;
@@ -133891,7 +133950,7 @@ function resolveBaseline(storeDir, runId, file = baselinePath(storeDir)) {
 function recordBaseline(storeDir, runId, previous, file = baselinePath(storeDir), keepRecent = 0) {
   if (runId === "") return;
   (0, import_node_fs9.mkdirSync)(import_node_path7.default.dirname(file), { recursive: true });
-  const record = { runId, previous };
+  const record = { runId, previous: compactBaseline(previous) };
   if (keepRecent > 0) {
     const saved = readJson(file);
     if (saved?.ok && validBaselineEntry(saved.value)) {
@@ -133900,14 +133959,7 @@ function recordBaseline(storeDir, runId, previous, file = baselinePath(storeDir)
         prior,
         ...Array.isArray(prior.recent) ? prior.recent.filter(validBaselineEntry) : []
       ];
-      record.recent = recent.filter((entry) => entry.runId !== runId).slice(0, keepRecent).map((entry) => ({
-        runId: entry.runId,
-        previous: entry.previous?.map(({ testId, classification, flakeScore: flakeScore2 }) => ({
-          testId,
-          classification,
-          flakeScore: flakeScore2
-        })) ?? null
-      }));
+      record.recent = recent.filter((entry) => entry.runId !== runId).slice(0, keepRecent).map((entry) => ({ runId: entry.runId, previous: compactBaseline(entry.previous) }));
     }
   }
   writeJsonAtomically(file, record);
@@ -134218,7 +134270,7 @@ function sanitizeJson(text2) {
   }
 }
 function writeSafeHistory(file, target) {
-  const raw = (0, import_node_fs11.readFileSync)(file, "utf8");
+  const raw = readHistoryText(file);
   const fd = (0, import_node_fs11.openSync)(target, "wx");
   try {
     let start = 0;
@@ -134236,8 +134288,9 @@ function writeSafeHistory(file, target) {
 }
 async function restoreHistory(api, log3, storeDir, saveKey, restoreKeys) {
   try {
+    const targets = historyFiles(storeDir);
+    checkHistorySize(targets[0]);
     await withMirror(storeDir, async (files) => {
-      const targets = historyFiles(storeDir);
       const groups = restoreKeys.length > 1 ? [[restoreKeys[0]], restoreKeys.slice(1)] : [restoreKeys];
       for (const keys of groups) {
         const hit = await api.restoreCache(literalPatterns(files), saveKey, keys);
@@ -134246,6 +134299,8 @@ async function restoreHistory(api, log3, storeDir, saveKey, restoreKeys) {
           if (restored.some(Boolean)) {
             await new HistoryStore(storeDir).withExclusiveAccess(async (recovered) => {
               if (recovered) return;
+              checkHistorySize(targets[0]);
+              if (restored[0]) checkHistorySize(files[0]);
               for (const [index2, target] of targets.entries()) {
                 if (restored[index2]) renameOverSync(files[index2], target);
               }
@@ -134254,14 +134309,17 @@ async function restoreHistory(api, log3, storeDir, saveKey, restoreKeys) {
             return;
           }
         }
+        checkHistorySize(targets[0]);
         const legacy = await api.restoreCache(literalPatterns(targets), saveKey, keys);
         if (legacy) {
+          checkHistorySize(targets[0]);
           log3.info(`history cache restored from ${legacy}`);
           return;
         }
       }
     });
   } catch (err) {
+    if (err instanceof HistorySizeError) throw err;
     log3.warning(`history cache restore failed (continuing): ${redact(err.message)}`);
   }
 }
@@ -134297,11 +134355,25 @@ var import_node_crypto10 = require("crypto");
 // src/util/read-text.ts
 var import_node_fs12 = require("fs");
 var import_node_zlib2 = require("zlib");
-function decodeText(buf) {
-  if (buf.length >= 2 && buf[0] === 31 && buf[1] === 139) {
+var MAX_REPORT_BYTES = 128 * 1024 * 1024;
+function reportTooLarge(limit, size, decompressed = false) {
+  const limitText = limit % (1024 * 1024) === 0 ? `${limit / (1024 * 1024)} MiB` : `${limit} bytes`;
+  const subject = decompressed ? "decompressed report" : "report";
+  const actual = size === void 0 ? "" : ` (${size} bytes)`;
+  return new Error(
+    `${subject}${actual} exceeds the size limit of ${limitText} \u2014 split it into smaller reports`
+  );
+}
+function decodeText(buf, maxBytes = MAX_REPORT_BYTES) {
+  if (buf.length > maxBytes) throw reportTooLarge(maxBytes, buf.length);
+  while (buf.length >= 2 && buf[0] === 31 && buf[1] === 139) {
     try {
-      return decodeText((0, import_node_zlib2.gunzipSync)(buf, { maxOutputLength: 512 * 1024 * 1024 }));
-    } catch {
+      buf = (0, import_node_zlib2.gunzipSync)(buf, { maxOutputLength: maxBytes });
+    } catch (err) {
+      if (err.code === "ERR_BUFFER_TOO_LARGE") {
+        throw reportTooLarge(maxBytes, void 0, true);
+      }
+      break;
     }
   }
   if (buf.length >= 3 && buf[0] === 239 && buf[1] === 187 && buf[2] === 191) {
@@ -134332,8 +134404,30 @@ function swap16(buf) {
   out.swap16();
   return out;
 }
-function readTextFile(file) {
-  return decodeText((0, import_node_fs12.readFileSync)(file));
+function readTextFile(file, maxBytes = MAX_REPORT_BYTES) {
+  const fd = (0, import_node_fs12.openSync)(file, import_node_fs12.constants.O_RDONLY | import_node_fs12.constants.O_NONBLOCK);
+  let buffer3;
+  let bytes = 0;
+  try {
+    const stat2 = (0, import_node_fs12.fstatSync)(fd);
+    if (!stat2.isFile()) throw new Error("report path is not a regular file");
+    if (stat2.size > maxBytes) throw reportTooLarge(maxBytes, stat2.size);
+    buffer3 = Buffer.allocUnsafe(stat2.size + 1);
+    for (; ; ) {
+      const count = (0, import_node_fs12.readSync)(fd, buffer3, bytes, buffer3.length - bytes, null);
+      if (count === 0) break;
+      bytes += count;
+      if (bytes > maxBytes) throw reportTooLarge(maxBytes);
+      if (bytes === buffer3.length) {
+        const grown = Buffer.allocUnsafe(Math.min(maxBytes + 1, Math.max(64 * 1024, bytes * 2)));
+        buffer3.copy(grown);
+        buffer3 = grown;
+      }
+    }
+  } finally {
+    (0, import_node_fs12.closeSync)(fd);
+  }
+  return decodeText(buffer3.subarray(0, bytes), maxBytes);
 }
 
 // src/application/ingest-reports.ts

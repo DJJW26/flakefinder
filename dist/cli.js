@@ -917,6 +917,7 @@ function deselectedNodeIds(args) {
 }
 
 // src/store/history-store.ts
+import { constants as bufferConstants } from "buffer";
 import { createHash, randomBytes } from "crypto";
 import {
   closeSync,
@@ -945,6 +946,39 @@ function snapshotPath(storeDir) {
 var STORE_FORMAT_VERSION = 1;
 var StoreBusyError = class extends Error {
 };
+var MAX_HISTORY_BYTES = bufferConstants.MAX_STRING_LENGTH - 1;
+var HistorySizeError = class extends Error {
+  constructor(file, size) {
+    super(
+      `history store too large: ${file} (${size} bytes; limit ${MAX_HISTORY_BYTES} bytes). Archive or trim the history file before retrying. Lower maxRuns to retain fewer runs going forward.`
+    );
+  }
+};
+function assertHistorySize(file, size) {
+  if (size > MAX_HISTORY_BYTES) throw new HistorySizeError(file, size);
+}
+function checkHistorySize(file) {
+  const stat = statSync3(file, { throwIfNoEntry: false });
+  const size = stat?.isFile() ? stat.size : 0;
+  assertHistorySize(file, size);
+  return size;
+}
+function readHistoryText(file) {
+  const fd = openSync(file, "r");
+  try {
+    const stat = fstatSync(fd);
+    if (stat.isFile()) assertHistorySize(file, stat.size);
+    return readFileSync4(fd, "utf8");
+  } catch (err) {
+    const code = err.code;
+    if (code === "ERR_STRING_TOO_LONG" || code === "ERR_FS_FILE_TOO_LARGE") {
+      throw new HistorySizeError(file, fstatSync(fd).size);
+    }
+    throw err;
+  } finally {
+    closeSync(fd);
+  }
+}
 var LOCK_STALE_MS2 = 3e4;
 var lockWaitState = new Int32Array(new SharedArrayBuffer(4));
 function lockInTransition(code) {
@@ -1072,18 +1106,23 @@ var HistoryStore = class _HistoryStore {
   }
   ensureLoaded() {
     if (this.loaded) return;
-    this.loaded = true;
-    if (!existsSync3(this.path)) return;
+    if (!existsSync3(this.path)) {
+      this.loaded = true;
+      return;
+    }
     let raw;
     try {
-      raw = readFileSync4(this.path, "utf8");
+      raw = readHistoryText(this.path);
     } catch (err) {
+      if (err instanceof HistorySizeError) throw err;
       const e = err;
       const code = e.code ?? "error";
       this.unreadable = e.message.startsWith(code) ? e.message : `${code}: ${e.message}`;
+      this.loaded = true;
       this.warn(`history store unreadable (${code}): ${this.path}`);
       return;
     }
+    this.loaded = true;
     let start = 0;
     let lineNo = 0;
     while (start < raw.length) {
@@ -1140,26 +1179,34 @@ var HistoryStore = class _HistoryStore {
     parsed.attempt ??= 1;
     this.records.push(parsed);
   }
-  /** Append one complete line even if a prior write ended before its newline. */
-  appendLines(file, runs) {
-    const lines = runs.map((run) => JSON.stringify(run)).join("\n");
-    const fd = openSync(file, "a+");
+  /** Check the final byte size before any history is copied or appended. */
+  prepareAppend(runs) {
     try {
-      const size = fstatSync(fd).size;
-      let prefix = "";
-      if (size === 0) {
-        prefix = `${JSON.stringify({ version: STORE_FORMAT_VERSION })}
+      const size = checkHistorySize(this.path);
+      const hasHeader = size === 0;
+      let prefix = `${JSON.stringify({ version: STORE_FORMAT_VERSION })}
 `;
-      } else {
+      if (!hasHeader) {
+        const fd = openSync(this.path, "r");
         const tail = Buffer.alloc(1);
-        readSync(fd, tail, 0, 1, size - 1);
-        if (tail[0] !== 10) prefix = "\n";
+        try {
+          readSync(fd, tail, 0, 1, size - 1);
+        } finally {
+          closeSync(fd);
+        }
+        prefix = tail[0] === 10 ? "" : "\n";
       }
-      writeFileSync2(fd, `${prefix}${lines}
-`, "utf8");
-      return size === 0;
-    } finally {
-      closeSync(fd);
+      let projectedSize = size + Buffer.byteLength(prefix);
+      const lines = runs.map((run) => {
+        const line = JSON.stringify(run);
+        projectedSize += Buffer.byteLength(line) + 1;
+        assertHistorySize(this.path, projectedSize);
+        return line;
+      });
+      return { text: `${prefix}${lines.join("\n")}
+`, hasHeader };
+    } catch (err) {
+      throw this.writeError(err);
     }
   }
   get lockPath() {
@@ -1283,7 +1330,9 @@ var HistoryStore = class _HistoryStore {
    */
   append(run) {
     this.withWriteLock(() => {
-      this.writeRecords([run], this.path);
+      const { text: text2, hasHeader } = this.prepareAppend([run]);
+      this.writeRecords(text2, this.path);
+      if (hasHeader) this.formatVersion = STORE_FORMAT_VERSION;
       if (this.loaded) this.records.push(run);
     });
   }
@@ -1295,6 +1344,8 @@ var HistoryStore = class _HistoryStore {
   /** Prepare both files before publishing either. Later writers replay an interrupted commit. */
   commitVerdicts(runs, maxRuns, prepare, evaluate) {
     return this.withWriteLock(() => {
+      const addition = runs.length > 0 ? this.prepareAppend(runs).text : void 0;
+      if (addition === void 0) checkHistorySize(this.path);
       const prepared = prepare();
       const pendingDir = path6.join(path6.dirname(this.path), PENDING_CI_DIR);
       const stagingDir = mkdtempSync(`${pendingDir}-owner-`);
@@ -1309,10 +1360,10 @@ var HistoryStore = class _HistoryStore {
         }
       }
       let candidate = this;
-      if (runs.length > 0) {
+      if (addition !== void 0) {
         candidate = new _HistoryStore(pendingDir);
         if (existsSync3(this.path)) copyFileSync(this.path, candidate.path);
-        this.writeRecords(runs, candidate.path);
+        this.writeRecords(addition, candidate.path);
         candidate.pruneLocked(maxRuns);
       }
       const history = candidate.runs();
@@ -1346,6 +1397,8 @@ var HistoryStore = class _HistoryStore {
     const snapshot = snapshotPath(pendingDir);
     const prepared = existsSync3(ready);
     if (prepared) {
+      checkHistorySize(this.path);
+      checkHistorySize(history);
       if (existsSync3(history)) renameOverSync(history, this.path);
       if (existsSync3(snapshot)) renameOverSync(snapshot, snapshotPath(storeDir));
       rmSync2(ready, { force: true });
@@ -1365,10 +1418,11 @@ var HistoryStore = class _HistoryStore {
     return prepared;
   }
   appendBatchLocked(runs) {
+    const { text: text2 } = this.prepareAppend(runs);
     const staged = `${this.path}.batch-${uniqueSuffix()}`;
     try {
       if (existsSync3(this.path)) copyFileSync(this.path, staged);
-      this.writeRecords(runs, staged);
+      this.writeRecords(text2, staged);
       renameOverSync(staged, this.path);
       this.loaded = false;
       this.records = [];
@@ -1400,17 +1454,19 @@ var HistoryStore = class _HistoryStore {
       this.releaseLock();
     }
   }
-  writeRecords(runs, file) {
+  writeRecords(text2, file) {
     try {
-      if (this.appendLines(file, runs) && file === this.path) {
-        this.formatVersion = STORE_FORMAT_VERSION;
-      }
+      writeFileSync2(file, text2, { encoding: "utf8", flag: "a" });
     } catch (err) {
-      const e = err;
-      throw new Error(
-        `cannot write history store ${this.path} (${e.code ?? "error"}) \u2014 check it is a writable regular file`
-      );
+      throw this.writeError(err);
     }
+  }
+  writeError(err) {
+    if (err instanceof HistorySizeError) return err;
+    const e = err;
+    return new Error(
+      `cannot write history store ${this.path} (${e.code ?? "error"}) \u2014 check it is a writable regular file`
+    );
   }
   /**
    * Keep only the last `maxRuns` RUNS (distinct runIds — one `run` with
@@ -1579,11 +1635,15 @@ function runDoctor(cwd, opts = {}) {
       }
     } catch (err) {
       ok = false;
-      lines.push({
-        status: "fail",
-        message: `history: unreadable \u2014 ${err.message}`,
-        hint: `check that ${store.path} is a readable regular file`
-      });
+      if (err instanceof HistorySizeError) {
+        lines.push({ status: "fail", message: err.message });
+      } else {
+        lines.push({
+          status: "fail",
+          message: `history: unreadable \u2014 ${err.message}`,
+          hint: `check that ${store.path} is a readable regular file`
+        });
+      }
     }
   } else {
     lines.push({
@@ -5853,13 +5913,27 @@ function unrecognizedReason(content) {
 }
 
 // src/util/read-text.ts
-import { readFileSync as readFileSync5 } from "fs";
+import { closeSync as closeSync2, constants, fstatSync as fstatSync2, openSync as openSync2, readSync as readSync2 } from "fs";
 import { gunzipSync } from "zlib";
-function decodeText(buf) {
-  if (buf.length >= 2 && buf[0] === 31 && buf[1] === 139) {
+var MAX_REPORT_BYTES = 128 * 1024 * 1024;
+function reportTooLarge(limit, size, decompressed = false) {
+  const limitText = limit % (1024 * 1024) === 0 ? `${limit / (1024 * 1024)} MiB` : `${limit} bytes`;
+  const subject = decompressed ? "decompressed report" : "report";
+  const actual = size === void 0 ? "" : ` (${size} bytes)`;
+  return new Error(
+    `${subject}${actual} exceeds the size limit of ${limitText} \u2014 split it into smaller reports`
+  );
+}
+function decodeText(buf, maxBytes = MAX_REPORT_BYTES) {
+  if (buf.length > maxBytes) throw reportTooLarge(maxBytes, buf.length);
+  while (buf.length >= 2 && buf[0] === 31 && buf[1] === 139) {
     try {
-      return decodeText(gunzipSync(buf, { maxOutputLength: 512 * 1024 * 1024 }));
-    } catch {
+      buf = gunzipSync(buf, { maxOutputLength: maxBytes });
+    } catch (err) {
+      if (err.code === "ERR_BUFFER_TOO_LARGE") {
+        throw reportTooLarge(maxBytes, void 0, true);
+      }
+      break;
     }
   }
   if (buf.length >= 3 && buf[0] === 239 && buf[1] === 187 && buf[2] === 191) {
@@ -5890,8 +5964,30 @@ function swap16(buf) {
   out.swap16();
   return out;
 }
-function readTextFile(file) {
-  return decodeText(readFileSync5(file));
+function readTextFile(file, maxBytes = MAX_REPORT_BYTES) {
+  const fd = openSync2(file, constants.O_RDONLY | constants.O_NONBLOCK);
+  let buffer;
+  let bytes = 0;
+  try {
+    const stat = fstatSync2(fd);
+    if (!stat.isFile()) throw new Error("report path is not a regular file");
+    if (stat.size > maxBytes) throw reportTooLarge(maxBytes, stat.size);
+    buffer = Buffer.allocUnsafe(stat.size + 1);
+    for (; ; ) {
+      const count = readSync2(fd, buffer, bytes, buffer.length - bytes, null);
+      if (count === 0) break;
+      bytes += count;
+      if (bytes > maxBytes) throw reportTooLarge(maxBytes);
+      if (bytes === buffer.length) {
+        const grown = Buffer.allocUnsafe(Math.min(maxBytes + 1, Math.max(64 * 1024, bytes * 2)));
+        buffer.copy(grown);
+        buffer = grown;
+      }
+    }
+  } finally {
+    closeSync2(fd);
+  }
+  return decodeText(buffer.subarray(0, bytes), maxBytes);
 }
 
 // src/application/ingest-reports.ts
@@ -6051,7 +6147,7 @@ import {
   existsSync as existsSync5,
   mkdirSync as mkdirSync2,
   readdirSync as readdirSync2,
-  readFileSync as readFileSync6,
+  readFileSync as readFileSync5,
   rmSync as rmSync3,
   statSync as statSync5,
   writeFileSync as writeFileSync3
@@ -6077,7 +6173,7 @@ function writeJsonAtomically(file, value) {
 function readJson(file) {
   if (!existsSync5(file)) return null;
   try {
-    return { ok: true, value: JSON.parse(readFileSync6(file, "utf8")) };
+    return { ok: true, value: JSON.parse(readFileSync5(file, "utf8")) };
   } catch {
     return { ok: false };
   }
@@ -6086,6 +6182,9 @@ function usableVerdicts(value) {
   return Array.isArray(value) && value.every(
     (v) => v !== null && typeof v === "object" && typeof v.testId === "string" && typeof v.classification === "string" && Number.isFinite(v.flakeScore)
   );
+}
+function compactBaseline(previous) {
+  return previous?.filter(isFlakyVerdict).map(({ testId, classification, flakeScore: flakeScore2 }) => ({ testId, classification, flakeScore: flakeScore2 })) ?? null;
 }
 function resolveBaseline(storeDir, runId, file = baselinePath(storeDir)) {
   const warnings = [];
@@ -6118,7 +6217,7 @@ function resolveBaseline(storeDir, runId, file = baselinePath(storeDir)) {
 function recordBaseline(storeDir, runId, previous, file = baselinePath(storeDir), keepRecent = 0) {
   if (runId === "") return;
   mkdirSync2(path10.dirname(file), { recursive: true });
-  const record = { runId, previous };
+  const record = { runId, previous: compactBaseline(previous) };
   if (keepRecent > 0) {
     const saved = readJson(file);
     if (saved?.ok && validBaselineEntry(saved.value)) {
@@ -6127,14 +6226,7 @@ function recordBaseline(storeDir, runId, previous, file = baselinePath(storeDir)
         prior,
         ...Array.isArray(prior.recent) ? prior.recent.filter(validBaselineEntry) : []
       ];
-      record.recent = recent.filter((entry) => entry.runId !== runId).slice(0, keepRecent).map((entry) => ({
-        runId: entry.runId,
-        previous: entry.previous?.map(({ testId, classification, flakeScore: flakeScore2 }) => ({
-          testId,
-          classification,
-          flakeScore: flakeScore2
-        })) ?? null
-      }));
+      record.recent = recent.filter((entry) => entry.runId !== runId).slice(0, keepRecent).map((entry) => ({ runId: entry.runId, previous: compactBaseline(entry.previous) }));
     }
   }
   writeJsonAtomically(file, record);
@@ -6143,7 +6235,7 @@ function readLegacySnapshot(file, warnings) {
   if (!existsSync5(file)) return null;
   let parsed;
   try {
-    parsed = JSON.parse(readFileSync6(file, "utf8"));
+    parsed = JSON.parse(readFileSync5(file, "utf8"));
   } catch (err) {
     warnings.push(
       `ignoring unreadable verdict snapshot ${file} (${err.message}) \u2014 no baseline this run, every current flake counts as new; it is rewritten below`
@@ -6540,13 +6632,13 @@ function registerQuarantine(program, globals, setExitCode) {
 // src/runner/wrap.ts
 import { spawn, spawnSync as spawnSync4 } from "child_process";
 import { createHash as createHash6, randomUUID as randomUUID4 } from "crypto";
-import { existsSync as existsSync7, readFileSync as readFileSync7, statSync as statSync7 } from "fs";
+import { closeSync as closeSync4, constants as constants2, existsSync as existsSync7, openSync as openSync4, readSync as readSync4, statSync as statSync7 } from "fs";
 import path17 from "path";
 
 // src/runner/git-state.ts
 import { spawnSync as spawnSync3 } from "child_process";
 import { createHash as createHash5 } from "crypto";
-import { closeSync as closeSync2, lstatSync as lstatSync3, openSync as openSync2, readlinkSync, readSync as readSync2, realpathSync as realpathSync3 } from "fs";
+import { closeSync as closeSync3, lstatSync as lstatSync3, openSync as openSync3, readlinkSync, readSync as readSync3, realpathSync as realpathSync3 } from "fs";
 import path14 from "path";
 var GIT_TIMEOUT_MS = 15e3;
 function git(cwd, args) {
@@ -6599,15 +6691,15 @@ function detectCodeState(cwd, exclude = []) {
       if (st.isSymbolicLink()) {
         h.update("symlink\0").update(readlinkSync(abs, { encoding: "buffer" }));
       } else if (st.isFile()) {
-        const fd = openSync2(abs, "r");
+        const fd = openSync3(abs, "r");
         try {
           for (; ; ) {
-            const size = readSync2(fd, buffer, 0, buffer.length, null);
+            const size = readSync3(fd, buffer, 0, buffer.length, null);
             if (size === 0) break;
             h.update(buffer.subarray(0, size));
           }
         } finally {
-          closeSync2(fd);
+          closeSync3(fd);
         }
       } else {
         return { commitSha: void 0, dirtyFiles, uncertain: true };
@@ -6785,24 +6877,39 @@ function createAttemptAdapter(runner, command, cwd, quarantineFlags) {
 function statOf(file) {
   try {
     const s = statSync7(file);
+    if (!s.isFile()) return null;
     return { size: s.size, mtimeMs: s.mtimeMs };
   } catch {
     return null;
   }
 }
-function shaOf(file) {
+function shaOf(file, fileSize, buffer) {
   try {
-    return createHash6("sha256").update(readFileSync7(file)).digest("hex");
+    const fd = openSync4(file, constants2.O_RDONLY | constants2.O_NONBLOCK);
+    try {
+      const hash = createHash6("sha256");
+      let remaining = fileSize;
+      while (remaining > 0) {
+        const size = readSync4(fd, buffer, 0, Math.min(buffer.length, remaining), null);
+        if (size === 0) break;
+        hash.update(buffer.subarray(0, size));
+        remaining -= size;
+      }
+      return hash.digest("hex");
+    } finally {
+      closeSync4(fd);
+    }
   } catch {
     return null;
   }
 }
 function snapshotReports(cwd, cfg) {
   const snapshot = /* @__PURE__ */ new Map();
+  const buffer = Buffer.allocUnsafe(128 * 1024);
   for (const file of discoverReportFiles(cwd, cfg.reports)) {
     const stat = statOf(file);
     if (!stat) continue;
-    snapshot.set(file, { ...stat, sha: shaOf(file) });
+    snapshot.set(file, { ...stat, sha: shaOf(file, stat.size, buffer) });
   }
   return snapshot;
 }
