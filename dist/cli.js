@@ -3677,7 +3677,7 @@ ${hasVerdicts ? drawerMarkup : ""}
 }
 
 // src/types.ts
-var FLAKEFINDER_VERSION = "1.2.2";
+var FLAKEFINDER_VERSION = "1.2.3";
 
 // src/report/json.ts
 var JSON_SCHEMA_VERSION = 1;

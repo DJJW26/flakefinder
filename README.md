@@ -122,7 +122,9 @@ separate histories automatically. Full input/output reference, matrix and
 monorepo recipes: [docs/github-action.md](docs/github-action.md).
 
 Start with reporting and review the results from your own suite before
-enabling `fail-on-new-flakes`. The example pins the commit tagged `v1.2.1`.
+enabling `fail-on-new-flakes`. The example pins the commit tagged `v1.2.1`. For the
+latest fixes, use the full commit SHA from the
+[current release](https://github.com/DJJW26/flakefinder/releases/latest).
 
 ## Quarantine
 
