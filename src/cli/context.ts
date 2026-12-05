@@ -20,9 +20,24 @@ export function resolveCfg(g: Globals, overrides: Partial<FlakefinderConfig> = {
   return resolveConfig(config, overrides);
 }
 
-export function gitSha(cwd: string): string | undefined {
-  const r = spawnSync('git', ['rev-parse', 'HEAD'], { cwd, encoding: 'utf8' });
-  return r.status === 0 ? r.stdout.trim() : undefined;
+const SHA_RE = /^[0-9a-f]{7,64}$/i;
+
+/**
+ * Commit SHA for existing reports: the CI system's own variable wins —
+ * GitHub's GITHUB_SHA, GitLab's CI_COMMIT_SHA — because a CI checkout may be
+ * shallow, detached, or have no git at all, and HEAD can differ from the sha
+ * the pipeline is reporting on. Falls back to `git rev-parse HEAD`.
+ */
+export function ciCommitSha(
+  cwd: string,
+  env: Record<string, string | undefined> = process.env,
+): string | undefined {
+  for (const key of ['GITHUB_SHA', 'CI_COMMIT_SHA']) {
+    const v = env[key]?.trim();
+    if (v && SHA_RE.test(v)) return v.toLowerCase();
+  }
+  const git = spawnSync('git', ['rev-parse', 'HEAD'], { cwd, encoding: 'utf8' });
+  return git.status === 0 ? git.stdout.trim() : undefined;
 }
 
 export function storeFor(g: Globals, cfg: ResolvedConfig): HistoryStore {

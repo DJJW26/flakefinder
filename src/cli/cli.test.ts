@@ -599,10 +599,11 @@ describe('ci output cannot inject workflow commands or terminal escapes (QA ACT-
     let r = { status: 0 as number | null, stdout: '', stderr: '' };
     for (const st of ['passed', 'failed', 'passed', 'failed'] as const) {
       writeFileSync(path.join(d, 'r.json'), mk(st), 'utf8');
-      r = cli(['ci', '--fail-on-new-flakes'], d);
+      r = cli(['ci', '--fail-on-new-flakes'], d, { GITHUB_ACTIONS: 'true' });
     }
     const all = `${r.stdout}\n${r.stderr}`;
     expect(all).toContain('flaky'); // the hostile test really was classified and printed
+    expect(r.stdout).toContain('::warning title=flakefinder::');
     for (const line of all.split('\n')) {
       if (line.startsWith('::'))
         expect(line.startsWith('::warning title=flakefinder::')).toBe(true);
@@ -615,7 +616,11 @@ describe('ci output cannot inject workflow commands or terminal escapes (QA ACT-
 });
 
 describe('ci annotations and table are redacted (QA ACT-3)', () => {
-  it('a ghp_ token in a flaky test name never reaches ci output', () => {
+  it.each([
+    { provider: 'GitHub Actions', githubActions: 'true', gitlabCi: undefined },
+    { provider: 'GitLab CI', githubActions: 'false', gitlabCi: 'true' },
+    { provider: 'local shell', githubActions: undefined, gitlabCi: undefined },
+  ])('redacts output and gates annotations on $provider', ({ githubActions, gitlabCi }) => {
     const d = tmp();
     const tok = 'ghp_0123456789abcdefABCDEF0123456789abcd';
     const junit = (fail: boolean): string =>
@@ -628,10 +633,15 @@ describe('ci annotations and table are redacted (QA ACT-3)', () => {
     let out = '';
     for (const fail of [false, true, false, true]) {
       writeFileSync(path.join(d, 'r.xml'), junit(fail), 'utf8');
-      const r = cli(['ci', '--fail-on-new-flakes'], d);
+      const r = cli(['ci', '--fail-on-new-flakes'], d, {
+        GITHUB_ACTIONS: githubActions,
+        GITLAB_CI: gitlabCi,
+      });
       out = `${r.stdout}\n${r.stderr}`;
     }
-    expect(out).toContain('::warning title=flakefinder::');
+    expect(out.includes('::warning title=flakefinder::')).toBe(githubActions === 'true');
+    expect(out).toContain('FLAKY (');
+    expect(existsSync(path.join(d, 'flakefinder-report.json'))).toBe(true);
     expect(out).toContain('ghp_[REDACTED]');
     expect(out).not.toContain(tok);
   });
@@ -1174,27 +1184,58 @@ it('keeps GitHub workflow baselines within the configured run retention', () => 
   expect(existsSync(baseline('100'))).toBe(true);
 });
 
-describe('ci commit sha from the CI environment (QA ACT-18)', () => {
+describe.each([
+  ['ci', ['ci']],
+  ['ingest', ['ingest', 'r.xml']],
+])('%s commit SHA from the CI environment (QA ACT-18)', (_command, args) => {
   function shaOf(d: string, env: Record<string, string | undefined>): string | undefined {
     writeFileSync(path.join(d, 'flakefinder.config.json'), '{ "reports": ["r.xml"] }', 'utf8');
     writeFileSync(path.join(d, 'r.xml'), JUNIT, 'utf8');
-    expect(cli(['ci'], d, { NO_COLOR: '1', ...env }).status).toBe(0);
+    expect(cli(args, d, { NO_COLOR: '1', ...env }).status).toBe(0);
     const recs = historyRecords(d) as unknown as { commitSha?: string }[];
     return recs[recs.length - 1]!.commitSha;
   }
-  const sha = 'a'.repeat(40);
 
-  it('GITHUB_SHA wins', () => {
-    expect(shaOf(tmp(), { GITHUB_SHA: sha, CI_COMMIT_SHA: undefined })).toBe(sha);
+  it('uses GITHUB_SHA before CI_COMMIT_SHA', () => {
+    expect(shaOf(tmp(), { GITHUB_SHA: 'a'.repeat(40), CI_COMMIT_SHA: 'b'.repeat(40) })).toBe(
+      'a'.repeat(40),
+    );
   });
 
-  it('CI_COMMIT_SHA (GitLab) is used when GITHUB_SHA is absent', () => {
-    expect(shaOf(tmp(), { GITHUB_SHA: undefined, CI_COMMIT_SHA: 'B'.repeat(40) })).toBe(
+  it.each([undefined, 'not-a-sha'])('uses CI_COMMIT_SHA when GITHUB_SHA is %s', (githubSha) => {
+    expect(shaOf(tmp(), { GITHUB_SHA: githubSha, CI_COMMIT_SHA: ` ${'B'.repeat(40)} ` })).toBe(
       'b'.repeat(40),
     );
   });
 
-  it('a malformed CI sha is ignored (falls back to git, here: none)', () => {
+  it('falls back to local HEAD when neither CI SHA is valid', () => {
+    const d = tmp();
+    const git = (args: string[]): string => {
+      const result = spawnSync('git', args, { cwd: d, encoding: 'utf8' });
+      expect(result.status, result.stderr).toBe(0);
+      return result.stdout.trim();
+    };
+    git(['init', '-q']);
+    git([
+      '-c',
+      'user.name=Flakefinder Tests',
+      '-c',
+      'user.email=flakefinder@example.invalid',
+      'commit',
+      '--allow-empty',
+      '--no-gpg-sign',
+      '-qm',
+      'test commit',
+    ]);
+
+    const head = git(['rev-parse', 'HEAD']);
+    expect(shaOf(d, { GITHUB_SHA: 'not-a-sha', CI_COMMIT_SHA: 'also-invalid' })).toBe(head);
+    expect(shaOf(d, { GITHUB_SHA: 'a'.repeat(40), CI_COMMIT_SHA: 'b'.repeat(40) })).toBe(
+      'a'.repeat(40),
+    );
+  });
+
+  it('omits the commit SHA when neither the CI environment nor Git provides one', () => {
     expect(shaOf(tmp(), { GITHUB_SHA: 'not-a-sha', CI_COMMIT_SHA: undefined })).toBeUndefined();
   });
 });

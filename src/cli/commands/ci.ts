@@ -14,26 +14,7 @@ import { renderTerminal } from '../../report/terminal.js';
 import { escapeControlChars } from '../../report/text.js';
 import { updateVerdictState } from '../../store/baseline-store.js';
 import { redact } from '../../util/redact.js';
-import { type Globals, gitSha, resolveCfg } from '../context.js';
-
-const SHA_RE = /^[0-9a-f]{7,64}$/i;
-
-/**
- * Commit sha for `ci` (QA ACT-18): the CI system's own variable wins —
- * GitHub's GITHUB_SHA, GitLab's CI_COMMIT_SHA — because a CI checkout may be
- * shallow, detached, or have no git at all, and HEAD can differ from the sha
- * the pipeline is reporting on. Falls back to `git rev-parse HEAD`.
- */
-function ciCommitSha(
-  cwd: string,
-  env: Record<string, string | undefined> = process.env,
-): string | undefined {
-  for (const key of ['GITHUB_SHA', 'CI_COMMIT_SHA']) {
-    const v = env[key]?.trim();
-    if (v && SHA_RE.test(v)) return v.toLowerCase();
-  }
-  return gitSha(cwd);
-}
+import { ciCommitSha, type Globals, resolveCfg } from '../context.js';
 
 /** Stable identity for the baseline gate. GitLab job IDs change on retry, so
  * scope the baseline to the project, pipeline, and job name instead. */
@@ -118,10 +99,12 @@ export function registerCi(
 
       console.log(renderTerminal(verdicts, { color: false, flakesOnly: false }));
 
-      for (const v of verdicts.filter(isFlakyVerdict)) {
-        console.log(
-          `::warning title=flakefinder::${ghEscape(escapeControlChars(`${redact(v.suite)} :: ${redact(v.name)} (${v.classification}, score ${v.flakeScore})`))}`,
-        );
+      if (process.env.GITHUB_ACTIONS === 'true') {
+        for (const v of verdicts.filter(isFlakyVerdict)) {
+          console.log(
+            `::warning title=flakefinder::${ghEscape(escapeControlChars(`${redact(v.suite)} :: ${redact(v.name)} (${v.classification}, score ${v.flakeScore})`))}`,
+          );
+        }
       }
 
       const reportPath = path.resolve(g.cwd, 'flakefinder-report.json');

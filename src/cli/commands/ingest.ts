@@ -6,9 +6,9 @@ import { escapeControlChars } from '../../report/text.js';
 import type { RunRecord } from '../../types.js';
 import { reconcileReportResults } from '../../util/project-results.js';
 import {
+  ciCommitSha,
   flagInt,
   type Globals,
-  gitSha,
   printStoreWarnings,
   resolveCfg,
   storeFor,
@@ -75,7 +75,7 @@ export function registerIngest(
         runId,
         attempt,
         source: opts.source as RunRecord['source'],
-        commitSha: gitSha(g.cwd),
+        commitSha: ciCommitSha(g.cwd),
       });
       const diagnostics = batch.diagnostics;
       let warnings = diagnostics.length;
