@@ -94,6 +94,7 @@ export function defaultConfig(): FlakefinderConfig {
 export class ConfigValidationError extends Error {}
 
 const KNOWN_KEYS: ReadonlySet<string> = new Set([
+  '$schema',
   'reports',
   'reportScopes',
   'storeDir',
@@ -149,6 +150,9 @@ export function validateConfig(config: FlakefinderConfig): void {
   }
   const c = config as Record<string, unknown>;
 
+  if (c.$schema !== undefined && (typeof c.$schema !== 'string' || c.$schema.trim() === '')) {
+    problems.push('$schema: expected non-empty string');
+  }
   if (c.reports !== undefined) {
     const ok =
       Array.isArray(c.reports) &&
@@ -245,6 +249,8 @@ export function resolveConfig(
 ): ResolvedConfig {
   validateConfig(config);
   validateConfig(overrides);
+  const { $schema: _fileSchema, ...fileSettings } = config;
+  const { $schema: _overrideSchema, ...overrideSettings } = overrides;
   return {
     reports: [],
     storeDir: '.flakefinder',
@@ -259,8 +265,8 @@ export function resolveConfig(
     failOnFlakes: false,
     retryMode: 'auto',
     timeoutSeconds: null,
-    ...config,
-    ...overrides,
+    ...fileSettings,
+    ...overrideSettings,
   };
 }
 

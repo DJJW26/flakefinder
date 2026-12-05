@@ -135,6 +135,8 @@ export type RetryMode = 'auto' | 'failed' | 'full';
 
 /** User-facing config (flakefinder.config.json). All fields optional. */
 export interface FlakefinderConfig {
+  /** Optional schema reference used by editors. */
+  $schema?: string;
   /** Report file globs relative to cwd (e.g. "junit*.xml", "test-results/*.json"). */
   reports?: string[];
   /** Report glob to stable identity scope, for producers that omit source files. */
@@ -156,7 +158,7 @@ export interface FlakefinderConfig {
   timeoutSeconds?: number | null;
 }
 
-export type ResolvedConfig = Required<Omit<FlakefinderConfig, 'reportScopes'>> &
+export type ResolvedConfig = Required<Omit<FlakefinderConfig, 'reportScopes' | '$schema'>> &
   Pick<FlakefinderConfig, 'reportScopes'>;
 
 /** A report-format parser. `sniff` must be cheap and side-effect free. */

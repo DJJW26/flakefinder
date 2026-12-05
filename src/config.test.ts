@@ -102,6 +102,17 @@ describe('loadConfig discovery', () => {
     const { config } = loadConfig(deep);
     expect(config.minRuns).toBe(7);
   });
+  it('accepts editor schema metadata in a JSONC file and omits it from resolved settings', () => {
+    const dir = tmpDir();
+    writeFileSync(
+      path.join(dir, CONFIG_FILE_NAME),
+      '{\n  // Editor metadata\n  "$schema": "https://example.com/flakefinder.schema.json",\n  "minRuns": 5,\n}',
+      'utf8',
+    );
+    const cfg = resolveConfig(loadConfig(dir).config, { $schema: './schema.json' });
+    expect(cfg.minRuns).toBe(5);
+    expect(cfg).not.toHaveProperty('$schema');
+  });
   it('returns null path when nothing found', () => {
     const dir = tmpDir();
     const { config, path: p } = loadConfig(dir);
@@ -202,10 +213,19 @@ describe('validateConfig (v0.2.0)', () => {
   });
 
   it('rejects unknown keys (typo protection) listing valid keys', () => {
-    expect(() => validateConfig({ minRun: 3 } as FlakefinderConfig)).toThrow(
-      /minRun.*unknown key.*valid keys/s,
-    );
+    expect(() =>
+      validateConfig({ $schema: './schema.json', minRun: 3 } as FlakefinderConfig),
+    ).toThrow(/minRun.*unknown key.*valid keys/s);
   });
+
+  it.each(['""', '"   "', 'null', '1', 'false', '[]', '{"toString": null}'])(
+    'rejects %s as editor schema metadata',
+    (value) => {
+      expect(() => resolveConfig(JSON.parse(`{"$schema": ${value}}`))).toThrow(
+        /\$schema: expected non-empty string/,
+      );
+    },
+  );
 
   it('rejects wrong types with expected-vs-got in the message', () => {
     expect(() => validateConfig({ maxRuns: '300' as unknown as number })).toThrow(
