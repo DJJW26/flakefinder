@@ -99,9 +99,8 @@ The source defines the current interfaces and exported signatures.
 
 Given chronological `Observation[]` per test (from `RunRecord`s grouped by `runId`, groups
 ordered by their earliest timestamp, attempts ascending within a group), the classifier
-uses a single evaluation time for all tests in a report; deterministic scoring
-therefore assumes that the same evaluation time is used when comparing the
-same input. Run groups with no test
+uses a single evaluation time for all tests in a report. Reproducing a score
+requires the same history and evaluation time. Run groups with no test
 results do not count toward the 30-run lookback for `gone`.
 
 - **fail family** = status `fail` or `error`. Skips are excluded from flake math.

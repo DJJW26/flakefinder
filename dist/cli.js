@@ -137,6 +137,7 @@ function stripTrailingCommas(text2) {
 var ConfigValidationError = class extends Error {
 };
 var KNOWN_KEYS = /* @__PURE__ */ new Set([
+  "$schema",
   "reports",
   "reportScopes",
   "storeDir",
@@ -178,6 +179,9 @@ function validateConfig(config) {
     }
   }
   const c = config;
+  if (c.$schema !== void 0 && (typeof c.$schema !== "string" || c.$schema.trim() === "")) {
+    problems.push("$schema: expected non-empty string");
+  }
   if (c.reports !== void 0) {
     const ok = Array.isArray(c.reports) && c.reports.every((x) => typeof x === "string" && x.trim() !== "");
     if (!ok)
@@ -240,6 +244,8 @@ function validateConfig(config) {
 function resolveConfig(config = {}, overrides = {}) {
   validateConfig(config);
   validateConfig(overrides);
+  const { $schema: _fileSchema, ...fileSettings } = config;
+  const { $schema: _overrideSchema, ...overrideSettings } = overrides;
   return {
     reports: [],
     storeDir: ".flakefinder",
@@ -254,8 +260,8 @@ function resolveConfig(config = {}, overrides = {}) {
     failOnFlakes: false,
     retryMode: "auto",
     timeoutSeconds: null,
-    ...config,
-    ...overrides
+    ...fileSettings,
+    ...overrideSettings
   };
 }
 function anchorConfigPaths(config, configDir) {
@@ -6312,9 +6318,14 @@ function resolveCfg(g, overrides = {}) {
   const { config } = loadConfig(g.cwd);
   return resolveConfig(config, overrides);
 }
-function gitSha(cwd) {
-  const r = spawnSync2("git", ["rev-parse", "HEAD"], { cwd, encoding: "utf8" });
-  return r.status === 0 ? r.stdout.trim() : void 0;
+var SHA_RE = /^[0-9a-f]{7,64}$/i;
+function ciCommitSha(cwd, env = process.env) {
+  for (const key of ["GITHUB_SHA", "CI_COMMIT_SHA"]) {
+    const v = env[key]?.trim();
+    if (v && SHA_RE.test(v)) return v.toLowerCase();
+  }
+  const git2 = spawnSync2("git", ["rev-parse", "HEAD"], { cwd, encoding: "utf8" });
+  return git2.status === 0 ? git2.stdout.trim() : void 0;
 }
 function storeFor(g, cfg) {
   return new HistoryStore(path11.resolve(g.cwd, cfg.storeDir));
@@ -6331,14 +6342,6 @@ function flagInt(flag, value, min, max, unit = "") {
 }
 
 // src/cli/commands/ci.ts
-var SHA_RE = /^[0-9a-f]{7,64}$/i;
-function ciCommitSha(cwd, env = process.env) {
-  for (const key of ["GITHUB_SHA", "CI_COMMIT_SHA"]) {
-    const v = env[key]?.trim();
-    if (v && SHA_RE.test(v)) return v.toLowerCase();
-  }
-  return gitSha(cwd);
-}
 function ciRunId(env = process.env) {
   const github = env.GITHUB_RUN_ID?.trim();
   if (github && /^\d+$/.test(github)) return github;
@@ -6407,10 +6410,12 @@ function registerCi(program, globals, setExitCode) {
     );
     for (const warning of warnings) console.warn(`flakefinder: ${warning}`);
     console.log(renderTerminal(verdicts, { color: false, flakesOnly: false }));
-    for (const v of verdicts.filter(isFlakyVerdict)) {
-      console.log(
-        `::warning title=flakefinder::${ghEscape(escapeControlChars(`${redact(v.suite)} :: ${redact(v.name)} (${v.classification}, score ${v.flakeScore})`))}`
-      );
+    if (process.env.GITHUB_ACTIONS === "true") {
+      for (const v of verdicts.filter(isFlakyVerdict)) {
+        console.log(
+          `::warning title=flakefinder::${ghEscape(escapeControlChars(`${redact(v.suite)} :: ${redact(v.name)} (${v.classification}, score ${v.flakeScore})`))}`
+        );
+      }
     }
     const reportPath = path12.resolve(g.cwd, "flakefinder-report.json");
     writeFileSync4(reportPath, renderJson(verdicts, cfg), "utf8");
@@ -6490,7 +6495,7 @@ function registerIngest(program, globals, setExitCode) {
       runId,
       attempt,
       source: opts.source,
-      commitSha: gitSha(g.cwd)
+      commitSha: ciCommitSha(g.cwd)
     });
     const diagnostics = batch.diagnostics;
     let warnings = diagnostics.length;
@@ -6527,90 +6532,111 @@ function registerIngest(program, globals, setExitCode) {
 import path13 from "path";
 var esc = escapeControlChars;
 function registerQuarantine(program, globals, setExitCode) {
-  program.command("quarantine").description("manage the quarantine list (tests excluded from runs)").argument("<action>", "list | add | remove | prune").argument("[testId]", "testId for add/remove").option("--reason <text>", "reason recorded with the entry", "flaky").action((action, testId, opts) => {
-    const g = globals();
-    const cfg = resolveCfg(g);
-    const qPath = path13.resolve(g.cwd, cfg.quarantineFile);
-    const qm = new QuarantineManager(qPath);
-    if (action === "list") {
-      const entries = qm.list();
-      if (entries.length === 0) {
-        console.log("quarantine is empty");
+  program.command("quarantine").description("manage the quarantine list (tests excluded from runs)").argument("<action>", "list | add | remove | prune").argument("[testId]", "testId for add/remove").option("--reason <text>", "reason recorded with the entry", "flaky").action(
+    (action, testId, opts, cmd) => {
+      if (action !== "list" && action !== "add" && action !== "remove" && action !== "prune") {
+        console.error(
+          `flakefinder: unknown quarantine action "${esc(action)}" (list|add|remove|prune)`
+        );
+        setExitCode(2);
         return;
       }
-      console.log(`${entries.length} quarantined test(s):`);
-      for (const e of entries) {
-        console.log(
-          `  ${esc(e.testId)}  ${esc(e.suite)} :: ${esc(e.name)}  (score ${e.flakeScore}, ${esc(String(e.reason))})`
-        );
-      }
-      const runner = cfg.runner === "auto" ? detectRunner(g.cwd) : cfg.runner;
-      if (runnerCatalog[runner].quarantine === "none") {
-        console.log(
-          `note: runner "${runner}" has no per-test exclusion \u2014 entries are informational only`
-        );
-      } else if (runner === "mocha") {
-        console.log("next run will apply quarantine alongside your Mocha filters");
-      } else {
-        console.log(`next run will add: ${esc(exclusionArgs(runner, entries, g.cwd).join(" "))}`);
-      }
-      return;
-    }
-    if (action === "add") {
-      if (!testId) {
+      if (action === "add" && !testId) {
         console.error("flakefinder: quarantine add requires a testId (see flakefinder report)");
         setExitCode(2);
         return;
       }
-      const history = storeFor(g, cfg).runs();
-      const verdicts = classifyAll(history, cfg);
-      const v = verdicts.find((x) => x.testId === testId);
-      if (!v) {
-        console.error(
-          `flakefinder: testId ${esc(testId)} not in history \u2014 run "flakefinder report --format json" to list testIds`
-        );
-        setExitCode(1);
-        return;
-      }
-      const runner = cfg.runner === "auto" ? detectRunner(g.cwd) : cfg.runner;
-      if (runnerCatalog[runner].quarantine === "names" && ambiguousQuarantineName([v.name], history)) {
-        console.error(
-          `flakefinder: quarantine cannot exclude ${JSON.stringify(v.name)} in only one file or report scope with ${runner}`
-        );
-        setExitCode(2);
-        return;
-      }
-      qm.add({
-        testId,
-        suite: v.suite,
-        name: v.name,
-        reason: opts.reason,
-        quarantinedAt: (/* @__PURE__ */ new Date()).toISOString(),
-        flakeScore: v.flakeScore
-      });
-      qm.save();
-      console.log(
-        `quarantined ${esc(v.suite)} :: ${esc(v.name)} (${v.classification}, score ${v.flakeScore})`
-      );
-      console.log(`quarantine list: ${qPath}`);
-      return;
-    }
-    if (action === "remove") {
-      if (!testId) {
+      if (action === "remove" && !testId) {
         console.error("flakefinder: quarantine remove requires a testId");
         setExitCode(2);
         return;
       }
-      if (qm.remove(testId)) {
-        qm.save();
-        console.log(`removed ${esc(testId)} from quarantine`);
-      } else {
-        console.error(`flakefinder: ${esc(testId)} is not quarantined`);
-        setExitCode(1);
+      if ((action === "list" || action === "prune") && testId !== void 0) {
+        console.error(`flakefinder: quarantine ${action} does not accept a testId`);
+        setExitCode(2);
+        return;
       }
-      return;
-    }
-    if (action === "prune") {
+      if (action !== "add" && cmd.getOptionValueSource("reason") === "cli") {
+        console.error("flakefinder: --reason is only valid for quarantine add");
+        setExitCode(2);
+        return;
+      }
+      const g = globals();
+      const cfg = resolveCfg(g);
+      const qPath = path13.resolve(g.cwd, cfg.quarantineFile);
+      const qm = new QuarantineManager(qPath);
+      if (action === "list") {
+        const entries = qm.list();
+        if (entries.length === 0) {
+          console.log("quarantine is empty");
+          return;
+        }
+        console.log(`${entries.length} quarantined test(s):`);
+        for (const e of entries) {
+          console.log(
+            `  ${esc(e.testId)}  ${esc(e.suite)} :: ${esc(e.name)}  (score ${e.flakeScore}, ${esc(String(e.reason))})`
+          );
+        }
+        const runner = cfg.runner === "auto" ? detectRunner(g.cwd) : cfg.runner;
+        if (runnerCatalog[runner].quarantine === "none") {
+          console.log(
+            `note: runner "${runner}" has no per-test exclusion \u2014 entries are informational only`
+          );
+        } else if (runner === "mocha") {
+          console.log("next run will apply quarantine alongside your Mocha filters");
+        } else {
+          console.log(
+            `next run will add: ${esc(exclusionArgs(runner, entries, g.cwd).join(" "))}`
+          );
+        }
+        return;
+      }
+      if (action === "add") {
+        const id = testId;
+        const history = storeFor(g, cfg).runs();
+        const verdicts = classifyAll(history, cfg);
+        const v = verdicts.find((x) => x.testId === id);
+        if (!v) {
+          console.error(
+            `flakefinder: testId ${esc(id)} not in history \u2014 run "flakefinder report --format json" to list testIds`
+          );
+          setExitCode(1);
+          return;
+        }
+        const runner = cfg.runner === "auto" ? detectRunner(g.cwd) : cfg.runner;
+        if (runnerCatalog[runner].quarantine === "names" && ambiguousQuarantineName([v.name], history)) {
+          console.error(
+            `flakefinder: quarantine cannot exclude ${JSON.stringify(v.name)} in only one file or report scope with ${runner}`
+          );
+          setExitCode(2);
+          return;
+        }
+        qm.add({
+          testId: id,
+          suite: v.suite,
+          name: v.name,
+          reason: opts.reason,
+          quarantinedAt: (/* @__PURE__ */ new Date()).toISOString(),
+          flakeScore: v.flakeScore
+        });
+        qm.save();
+        console.log(
+          `quarantined ${esc(v.suite)} :: ${esc(v.name)} (${v.classification}, score ${v.flakeScore})`
+        );
+        console.log(`quarantine list: ${qPath}`);
+        return;
+      }
+      if (action === "remove") {
+        const id = testId;
+        if (qm.remove(id)) {
+          qm.save();
+          console.log(`removed ${esc(id)} from quarantine`);
+        } else {
+          console.error(`flakefinder: ${esc(id)} is not quarantined`);
+          setExitCode(1);
+        }
+        return;
+      }
       const runs = storeFor(g, cfg).runs();
       const removed = qm.prune(classifyAll(runs, cfg), runs);
       if (removed.length === 0) {
@@ -6620,13 +6646,8 @@ function registerQuarantine(program, globals, setExitCode) {
       qm.save();
       console.log(`pruned ${removed.length} entr${removed.length === 1 ? "y" : "ies"}:`);
       for (const e of removed) console.log(`  ${esc(e.suite)} :: ${esc(e.name)}`);
-      return;
     }
-    console.error(
-      `flakefinder: unknown quarantine action "${esc(action)}" (list|add|remove|prune)`
-    );
-    setExitCode(2);
-  });
+  );
 }
 
 // src/runner/wrap.ts
@@ -7701,6 +7722,13 @@ ${runnerCatalog[runner].hint}`
   registerIngest(program, globals, setExitCode);
   program.command("report").description("show flake verdicts from accumulated history").option("--format <fmt>", "table | json | md", "table").option("--flakes-only", "problem classes only").option("--all", "include passing/skipped/gone entries").option("--threshold <n>", "minimum score for suspected flakes", void 0).action((opts) => {
     const g = globals();
+    if (opts.format !== "table" && opts.format !== "json" && opts.format !== "md") {
+      console.error(
+        `flakefinder: unknown format "${escapeControlChars(opts.format)}" (table|json|md)`
+      );
+      exitCode = 2;
+      return;
+    }
     let threshold;
     if (opts.threshold != null) {
       const n = flagInt("report --threshold", opts.threshold, 0, 100);
@@ -7729,11 +7757,6 @@ ${runnerCatalog[runner].hint}`
           allRows: opts.all === true
         })
       );
-      return;
-    }
-    if (opts.format !== "table") {
-      console.error(`flakefinder: unknown format "${opts.format}" (table|json|md)`);
-      exitCode = 2;
       return;
     }
     console.log(

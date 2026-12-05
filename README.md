@@ -140,7 +140,9 @@ Exclusion is done with runner flags — `pytest --deselect`, `jest -t`,
 `mocha --grep` — computed from the quarantine list at run time. flakefinder
 **never edits your test files**; remove the entry and the test is back.
 Package-manager wrappers forward the flags using the package manager's
-argument rules. For example, npm uses `--` and pnpm forwards the flags directly. Go 1.20 and later provide a `-skip` regular-expression flag, but Flakefinder's Go adapter does not inject it: entries are tracked and reported, but not auto-excluded.
+argument rules. For example, npm uses `--` and pnpm forwards the flags directly.
+Go 1.20 and later provide `go test -skip`. Flakefinder tracks and reports Go
+quarantine entries without applying the flag automatically.
 
 ## Design principles
 
@@ -152,7 +154,8 @@ argument rules. For example, npm uses `--` and pnpm forwards the flags directly.
   tests only, `1` means a failure persisted, and `2` means a usage or
   environment error.
 - **Deterministic.** Classification, scores, and confidence are transparent
-  rules over your history — no AI, no randomness, same input → same verdict.
+  rules over your history. The same history and evaluation time produce the
+  same verdict.
 
 ## FAQ
 

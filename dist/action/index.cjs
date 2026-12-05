@@ -129017,6 +129017,7 @@ function stripTrailingCommas(text2) {
 var ConfigValidationError = class extends Error {
 };
 var KNOWN_KEYS = /* @__PURE__ */ new Set([
+  "$schema",
   "reports",
   "reportScopes",
   "storeDir",
@@ -129058,6 +129059,9 @@ function validateConfig(config) {
     }
   }
   const c = config;
+  if (c.$schema !== void 0 && (typeof c.$schema !== "string" || c.$schema.trim() === "")) {
+    problems.push("$schema: expected non-empty string");
+  }
   if (c.reports !== void 0) {
     const ok2 = Array.isArray(c.reports) && c.reports.every((x) => typeof x === "string" && x.trim() !== "");
     if (!ok2)
@@ -129120,6 +129124,8 @@ function validateConfig(config) {
 function resolveConfig(config = {}, overrides = {}) {
   validateConfig(config);
   validateConfig(overrides);
+  const { $schema: _fileSchema, ...fileSettings } = config;
+  const { $schema: _overrideSchema, ...overrideSettings } = overrides;
   return {
     reports: [],
     storeDir: ".flakefinder",
@@ -129134,8 +129140,8 @@ function resolveConfig(config = {}, overrides = {}) {
     failOnFlakes: false,
     retryMode: "auto",
     timeoutSeconds: null,
-    ...config,
-    ...overrides
+    ...fileSettings,
+    ...overrideSettings
   };
 }
 function anchorConfigPaths(config, configDir) {

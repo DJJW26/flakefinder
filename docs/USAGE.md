@@ -646,9 +646,9 @@ Per runner:
   (`suite > test`) match the space-joined name `-t` sees, and a title with
   trailing whitespace still matches.
 - **Mocha** — same construction via `--grep`.
-- **Go / generic** — **no per-test exclusion exists** in `go test`; entries
-  are stored and reported (you'll see exactly which tests are quarantined)
-  but not auto-excluded. `quarantine list` says so explicitly.
+- **Go / generic** — Flakefinder stores and reports quarantine entries. The
+  Go adapter leaves selection to your command. Go 1.20 and later support
+  `go test -skip` for manual exclusion.
 
 **Prune policy (deliberately conservative).** `quarantine prune` removes an
 entry only on *positive* evidence: the verdict is `passing` with ≥ 10 runs
