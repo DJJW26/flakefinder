@@ -409,6 +409,9 @@ Prints the flakefinder version.
 
 ## Configuration reference
 
+**Unreleased.** Config files can include a nonempty `$schema` string for
+editor tooling. Flakefinder ignores it when resolving runtime settings.
+
 `flakefinder.config.json` (JSONC allowed). The file must hold a JSON
 **object**; `null`, an array, a number or a string is rejected with
 `config must be a JSON object` (exit `2`). All keys optional.

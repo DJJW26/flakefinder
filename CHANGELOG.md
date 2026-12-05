@@ -14,11 +14,12 @@
   so CI does not compare against an apparently empty history.
 - Limit report files and their gzip output to 128 MiB. Live-run fingerprints
   use bounded memory.
-
 - Emit CLI workflow annotations only on GitHub Actions and resolve report
   commit SHAs consistently in `ci` and `ingest`.
 - Reject unsupported report formats and invalid quarantine arguments before
   loading project state.
+
+- Accept editor `$schema` metadata in config files.
 
 ## 1.2.2
 

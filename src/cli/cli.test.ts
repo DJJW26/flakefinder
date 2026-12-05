@@ -74,7 +74,15 @@ function cli(
   const r = spawnSync(process.execPath, [cliPath, ...args], {
     cwd,
     encoding: 'utf8',
-    env: { ...process.env, GITHUB_RUN_ID: undefined, ...env },
+    env: {
+      ...process.env,
+      GITHUB_ACTIONS: undefined,
+      GITHUB_RUN_ID: undefined,
+      GITHUB_SHA: undefined,
+      GITLAB_CI: undefined,
+      CI_COMMIT_SHA: undefined,
+      ...env,
+    },
   });
   return { status: r.status, stdout: r.stdout, stderr: r.stderr };
 }
