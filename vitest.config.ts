@@ -4,7 +4,7 @@ export default defineConfig({
   test: {
     include: ['src/**/*.test.ts', 'tests/**/*.test.ts'],
     environment: 'node',
-    passWithNoTests: true,
+    passWithNoTests: false,
     testTimeout: 30000,
     coverage: {
       provider: 'v8',
