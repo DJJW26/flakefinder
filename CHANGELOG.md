@@ -2,13 +2,14 @@
 
 ## Unreleased
 
+## 1.2.3
+
 - Redact recognized credential patterns in Action cache uploads, including
   failure messages restored from an older cache.
 - Preserve the original new-flake comparison across GitLab job retries when
   the same history store is restored.
 - Match reports in explicitly named directories such as `coverage/` and
   `.test-results/` while keeping broad wildcard scans out of those directories.
-
 - Store only flaky tests and comparison fields in CI retry baselines.
 - Stop reads and writes of oversized histories with an actionable diagnostic
   so CI does not compare against an apparently empty history.
@@ -18,7 +19,6 @@
   commit SHAs consistently in `ci` and `ingest`.
 - Reject unsupported report formats and invalid quarantine arguments before
   loading project state.
-
 - Accept editor `$schema` metadata in config files.
 
 ## 1.2.2

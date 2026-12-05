@@ -55,17 +55,16 @@ node scripts/third-party-notices.mjs --check
 
 ## Verified repository snapshot
 
-Refs and npm metadata verified December 6, 2026, before integration of the
-unreleased review fixes.
+Refs and npm metadata verified December 6, 2026, before publishing the `1.2.3` review fixes.
 
 | Ref at snapshot | Commit or version | State |
 | --- | --- | --- |
-| `origin/main` and `v1.2.2` | `b35b6c8` | Published CLI and Action. [Release workflow](https://github.com/DJJW26/flakefinder/actions/runs/46383615791) |
+| `v1.2.2` | `b35b6c8` | Published CLI and Action. [Release workflow](https://github.com/DJJW26/flakefinder/actions/runs/46383615791) |
+| `origin/main` | `6f09c3f` | Integrated review fixes. [Release parity](https://github.com/DJJW26/flakefinder/actions/runs/47556058386) |
 | npm `latest` | `1.2.2` | Verified against the npm registry. [npm package](https://www.npmjs.com/package/flakefinder) |
 
 Pushes to `codex/review-*` branches run the same hosted parity checks as
-`main`. See the [unreleased changelog](../CHANGELOG.md#unreleased) for
-behavior available only in the source build.
+`main`. See the [1.2.3 changelog](../CHANGELOG.md#123) for these fixes.
 
 The Windows parity work was merged and its remote branch was deleted. The
 original failing Linux distribution and command are unknown. The release

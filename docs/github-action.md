@@ -5,10 +5,10 @@ report files, updates a per-branch history cache, comments on PRs with new vs
 known flakes, uploads an HTML dashboard artifact, and can fail the job when
 *new* flakes appear.
 
-Examples pin the `v1.2.1` commit. To use behavior marked **Since 1.2.2**,
-pin the full commit SHA from the
-[`v1.2.2` release](https://github.com/DJJW26/flakefinder/releases/tag/v1.2.2).
-[Release notes](../CHANGELOG.md#122)
+Examples pin the `v1.2.1` commit. To use the newer behavior described here,
+pin the full commit SHA for `v1.2.3` from
+[GitHub releases](https://github.com/DJJW26/flakefinder/releases).
+[Release notes](../CHANGELOG.md#123)
 
 ## Quick start
 
@@ -81,7 +81,7 @@ so steps in the same job should use distinct store directories.
   base or default branch's cache for the same stream. Re-runs prefer the
   previous attempt of the same workflow run. A stream with no matching
   cache starts with empty history.
-- The cache contains run records and verdict comparisons. **Unreleased:**
+- The cache contains run records and verdict comparisons. **Since 1.2.3.**
   New uploads redact recognized credential patterns from failure messages
   and stacks. The Action can restore older caches and redact their failure
   text on re-upload. Existing cache entries keep their original contents
@@ -102,7 +102,7 @@ compares against the latest snapshot for its stream.
 
 **Since 1.2.2.** The Action retains recent comparisons per stream, up to
 `history-max-runs`, so a rerun can recover its original comparison even
-after another workflow run updates the stream. **Unreleased.** New baseline
+after another workflow run updates the stream. **Since 1.2.3.** New baseline
 records retain only the flaky tests needed for comparison and preserve the
 same retry window.
 

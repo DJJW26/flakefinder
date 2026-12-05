@@ -5,8 +5,8 @@ behind the scores. For a shorter introduction see the
 [README](../README.md); for the GitHub Action see
 [GitHub Action guide](github-action.md).
 
-This guide covers flakefinder `1.2.2`. See the
-[release notes](../CHANGELOG.md#122) for changes since `1.2.1`.
+This guide covers flakefinder `1.2.3`. See the
+[release notes](../CHANGELOG.md#123) for changes since `1.2.2`.
 
 - [Installation](#installation)
 - [The 5-minute path](#the-5-minute-path)
@@ -153,7 +153,7 @@ still compares like with like, so a real flake on your edits is caught.
 tracked changes, `run` warns and omits the code-state identifier. The history
 can still provide evidence across runs.
 
-`ci` prefers its CI-provided SHA when available. **Unreleased.**
+`ci` prefers its CI-provided SHA when available. **Since 1.2.3.**
 `ingest` uses the same SHA resolution. Outside CI, both use Git HEAD.
 
 - `-R, --retries <n>` — extra attempts, an integer 0–10 (default: config
@@ -242,7 +242,7 @@ Parses report files into the history store without running anything. With no
 file arguments it uses the configured `reports` globs. The parser is detected
 per file from content.
 
-**Unreleased.** Reports are limited to 128 MiB per file, both on disk and
+**Since 1.2.3.** Reports are limited to 128 MiB per file, both on disk and
 after gzip decompression. The limit applies to the CLI and Action. If an
 oversized report is skipped, usable reports in the same batch are still
 processed. Split large reports at the test runner.
@@ -371,7 +371,7 @@ $ npx flakefinder ci [--fail-on-new-flakes]
 
 One-shot CI mode for jobs running the CLI. It ingests all configured report
 globs into the store, prints the table report, writes `flakefinder-report.json`, and saves the verdicts to
-`<storeDir>/verdicts-snapshot.json`. **Unreleased.** The CLI emits
+`<storeDir>/verdicts-snapshot.json`. **Since 1.2.3.** The CLI emits
 one `::warning` annotation per flaky test on GitHub Actions.
 
 - `--fail-on-new-flakes` — exit `1` when flakes appear that were not flaky in
@@ -383,7 +383,7 @@ one `::warning` annotation per flaky test on GitHub Actions.
   When running the CLI on GitHub Actions, keep the whole store between
   attempts. For a numeric `GITHUB_RUN_ID`, the
   `ci-baselines/` directory keeps the original comparison for that workflow
-  run within the configured `maxRuns` retention. **Unreleased:** GitLab
+  run within the configured `maxRuns` retention. **Since 1.2.3.** GitLab
   retries also reuse the original comparison when the job restores the same
   store. The comparison is keyed by GitLab instance, project, pipeline, job,
   and parallel index when present. Preserve `ci-baselines/gitlab/` between
@@ -409,7 +409,7 @@ Prints the flakefinder version.
 
 ## Configuration reference
 
-**Unreleased.** Config files can include a nonempty `$schema` string for
+**Since 1.2.3.** Config files can include a nonempty `$schema` string for
 editor tooling. Flakefinder ignores it when resolving runtime settings.
 
 `flakefinder.config.json` (JSONC allowed). The file must hold a JSON
@@ -424,7 +424,7 @@ Previously these silently misbehaved (a wrong-case runner fell back to
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `reports` | `string[]` | `[]` | Working-directory globs that support `**`, `*`, and `?`. The CLI skips `node_modules`, `.git`, `dist`, `coverage`, and hidden directories such as `.flakefinder`. Patterns without a `/` match at any depth. **Unreleased:** A literal leading path such as `coverage/junit.xml` can enter a skipped directory. Wildcard walks still skip those directories. |
+| `reports` | `string[]` | `[]` | Working-directory globs that support `**`, `*`, and `?`. The CLI skips `node_modules`, `.git`, `dist`, `coverage`, and hidden directories such as `.flakefinder`. Patterns without a `/` match at any depth. **Since 1.2.3.** A literal leading path such as `coverage/junit.xml` can enter a skipped directory. Wildcard walks still skip those directories. |
 | `reportScopes` | object mapping glob to string | unset | Give separate report families stable test IDs. Scope names may use letters, numbers, `.`, `_`, and `-`. See [Test identity](#test-identity). |
 | `storeDir` | string | `".flakefinder"` | History directory (holds `history.jsonl` and the verdict snapshot); relative to the config file's directory |
 | `maxRuns` | integer 1–100000 | `300` | Keep the last N runs when pruning after a history write. Records that share one `runId` are kept or removed together. |
@@ -786,7 +786,7 @@ empty, `doctor` reports it as a FAIL, and any command that writes history
 holds the previous classification used by `ci --fail-on-new-flakes`. The Action keeps its own snapshot as part of its
 history cache.
 
-**Unreleased.** An oversized history file stops reads and writes with an
+**Since 1.2.3.** An oversized history file stops reads and writes with an
 error instead of being treated as empty. The limit is just below the
 running Node.js process's maximum string size. Archive or trim the history
 in complete JSONL records, then lower `maxRuns` to keep the store smaller.
@@ -893,7 +893,7 @@ integration configured, `flakefinder ci` sends a merge-request note to GitLab.
 The GitHub Action caches history on GitHub and can publish a dashboard artifact
 and PR comments. Comments can include failure excerpts. JSON, Markdown, and
 HTML outputs redact recognized credential patterns. Raw failure text remains
-in the local JSONL history. **Unreleased:** New Action cache uploads redact
+in the local JSONL history. **Since 1.2.3.** New Action cache uploads redact
 recognized credential patterns from failure messages and stacks. Older
 cache entries can still contain raw failure text. Review reports and caches
 before sharing them.
