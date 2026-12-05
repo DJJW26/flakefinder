@@ -532,8 +532,9 @@ entries visible.
 
 **Since 1.2.2.** Go `-count` executions remain in report order. A mixed Go
 batch still has a failing aggregate. Independent repeats supply same-commit
-evidence when a commit is known. Retry rescues require an actual retry
-between live attempts. Older stored reports retain their recorded order.
+evidence when a commit is known, but they are not retry-rescue evidence.
+Retry rescues require an actual retry between live attempts. Older stored
+reports retain their recorded order.
 
 ## The scoring model, explained for humans
 
@@ -553,8 +554,9 @@ matter most require *proof*:
   `flaky-confirmed`; without git metadata you'll see `flaky-retry`. A
   runner's **own** retries count the same way: when a report records that
   a test failed and then passed on an in-report retry (jest `retryTimes`,
-  vitest `retry`, mocha retries, Surefire/pytest reruns, go `-count` — where
-  the parser records the attempts), that is a retry rescue too.
+  vitest `retry`, mocha retries, or Surefire/pytest reruns — where the parser
+  records the attempts), that is a retry rescue too. Go `-count` repeats are
+  independent executions in v1.2.2 and later, not retry rescues.
 - **Direction changes → up to +24 points, gated by `minRuns`.** Walking the
   history in time order across *code states* — commits when git metadata
   exists, otherwise individual runs — how many times did the test's result
@@ -869,9 +871,10 @@ CLI, pass the go redirect as **argument tokens**
 outer shell expand it — this repo's `scripts/e2e.mjs` does exactly that.
 
 **"quarantine has entries but runner go has no per-test exclusion"** —
-working as designed: `go test` has no `--deselect` equivalent. Entries stay
-tracked (and `list`/reports show them), but Go suites must be filtered
-manually (e.g. `-run` in your own scripts) until Go grows a selector.
+working as designed: Go 1.20 and later provide `go test -skip`, but the
+Flakefinder Go adapter does not inject it. Entries stay tracked (and
+`list`/reports show them), but Go suites must be filtered manually (for
+example with `-skip` or `-run` in your own scripts).
 
 **Exit code 2** — a flag/config problem, not a test result: check the error
 message above the exit (unreadable config, invalid `--retries`, empty

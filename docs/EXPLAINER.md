@@ -935,9 +935,9 @@ through three QA rounds:
   lookahead `^(?!.*(?:name1|name2))` (names regex-escaped, deduped — this
   lives in the same insertion machinery as targeted selectors, so the
   flags land on the runner's segment even in shell commands, after `--`
-  for npm wrappers); **go/generic: none** — `go test` has no per-test
-  exclusion, so entries are tracked and reported, never auto-applied, and
-  the tool says so.
+  for npm wrappers); **go/generic: none** — Go 1.20 and later provide
+  `go test -skip`, but Flakefinder's Go adapter does not inject it. Entries
+  are tracked and reported, never auto-applied, and the tool says so.
 - **The conservative prune policy** (the subtle design decision): a
   quarantined test is *excluded* from runs, so "not seen lately" is exactly
   what quarantine looks like when it's working. Treating absence as health
