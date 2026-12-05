@@ -370,7 +370,7 @@ $ npx flakefinder ci [--fail-on-new-flakes]
 ```
 
 One-shot CI mode for jobs running the CLI. It ingests all configured report
-globs into the store, prints the table report, and writes `flakefinder-report.json`, and saves the verdicts to
+globs into the store, prints the table report, writes `flakefinder-report.json`, and saves the verdicts to
 `<storeDir>/verdicts-snapshot.json`. **Unreleased.** The CLI emits
 one `::warning` annotation per flaky test on GitHub Actions.
 
