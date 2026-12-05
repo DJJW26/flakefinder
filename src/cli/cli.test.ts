@@ -867,13 +867,40 @@ function firstTestId(d: string): string {
 }
 
 describe('quarantine exit codes, output and side effects (QA CLI-11/CLI-22/CLI-30)', () => {
-  it('add/remove of an unknown testId exits 1 (a missing testId argument stays 2)', () => {
+  it('add/remove of an unknown testId exits 1', () => {
     const d = tmp();
     expect(cli(['quarantine', 'add', 'deadbeefdeadbeef'], d).status).toBe(1);
     expect(cli(['quarantine', 'remove', 'deadbeefdeadbeef'], d).status).toBe(1);
-    expect(cli(['quarantine', 'add'], d).status).toBe(2);
-    expect(cli(['quarantine', 'remove'], d).status).toBe(2);
-    expect(cli(['quarantine', 'bogus'], d).status).toBe(2);
+  });
+
+  it.each([
+    [['bogus'], 'unknown quarantine action "bogus"'],
+    [['add'], 'quarantine add requires a testId'],
+    [['remove'], 'quarantine remove requires a testId'],
+    [['list', 'test-id'], 'quarantine list does not accept a testId'],
+    [['prune', 'test-id'], 'quarantine prune does not accept a testId'],
+    [['list', '--reason', 'flaky'], '--reason is only valid for quarantine add'],
+    [['prune', '--reason=flaky'], '--reason is only valid for quarantine add'],
+    [['remove', 'test-id', '--reason', 'flaky'], '--reason is only valid for quarantine add'],
+  ])('rejects quarantine %j before reading a malformed config', (args, message) => {
+    const d = tmp();
+    writeFileSync(path.join(d, 'flakefinder.config.json'), '{ broken config', 'utf8');
+    const r = cli(['quarantine', ...args], d);
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain(message);
+    expect(r.stdout).toBe('');
+  });
+
+  it('uses the default reason when adding and accepts an explicit default reason', () => {
+    const d = tmp();
+    writeFileSync(path.join(d, 'r.xml'), JUNIT, 'utf8');
+    expect(cli(['ingest', 'r.xml'], d).status).toBe(0);
+    const id = firstTestId(d);
+    expect(cli(['quarantine', 'add', id], d).status).toBe(0);
+    expect(cli(['quarantine', 'list'], d).stdout).toMatch(/score \d+, flaky\)/);
+    expect(cli(['quarantine', 'remove', id], d).status).toBe(0);
+    expect(cli(['quarantine', 'add', id, '--reason=flaky'], d).status).toBe(0);
+    expect(cli(['quarantine', 'list'], d).stdout).toMatch(/score \d+, flaky\)/);
   });
 
   it('prune on an empty history does not create the quarantine file', () => {
