@@ -2,7 +2,7 @@ name: ci
 
 on:
   push:
-    branches: [main, fix/windows-parity, codex/release-parity, codex/architecture-run-summaries]
+    branches: [main, fix/windows-parity, codex/release-parity, codex/architecture-run-summaries, 'codex/review-*']
   pull_request:
 
 concurrency:

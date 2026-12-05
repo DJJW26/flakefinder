@@ -55,18 +55,17 @@ node scripts/third-party-notices.mjs --check
 
 ## Verified repository snapshot
 
-Refs and npm metadata verified November 30, 2026, before the audit branch
-was integrated for `1.2.2`.
+Refs and npm metadata verified December 6, 2026, before integration of the
+unreleased review fixes.
 
 | Ref at snapshot | Commit or version | State |
 | --- | --- | --- |
-| `origin/main` | `e26c5dc` | Includes architecture changes through [PR #9](https://github.com/DJJW26/flakefinder/pull/9). |
-| `v1.2.1` | `1bacd3f` | Published CLI and Action release. [Release workflow](https://github.com/DJJW26/flakefinder/actions/runs/46239385173) |
-| npm `latest` | `1.2.1` | Verified with `npm view flakefinder dist-tags`. [npm package](https://www.npmjs.com/package/flakefinder) |
-| Local architecture branch | `39792c9` | Last code commit on `codex/architecture-run-summaries` before the docs refresh. Includes the remaining architecture changes and was verified on Windows with source tests, strict fixture E2E, and npm tarball installation. |
+| `origin/main` and `v1.2.2` | `b35b6c8` | Published CLI and Action. [Release workflow](https://github.com/DJJW26/flakefinder/actions/runs/46383615791) |
+| npm `latest` | `1.2.2` | Verified against the npm registry. [npm package](https://www.npmjs.com/package/flakefinder) |
 
-The [`1.2.2` changelog](../CHANGELOG.md#122) describes the changes
-since `v1.2.1`. The release workflow uses npm Trusted Publishing.
+Pushes to `codex/review-*` branches run the same hosted parity checks as
+`main`. See the [unreleased changelog](../CHANGELOG.md#unreleased) for
+behavior available only in the source build.
 
 The Windows parity work was merged and its remote branch was deleted. The
 original failing Linux distribution and command are unknown. The release
