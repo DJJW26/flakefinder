@@ -15,6 +15,11 @@
 - Limit report files and their gzip output to 128 MiB. Live-run fingerprints
   use bounded memory.
 
+- Emit CLI workflow annotations only on GitHub Actions and resolve report
+  commit SHAs consistently in `ci` and `ingest`.
+- Reject unsupported report formats and invalid quarantine arguments before
+  loading project state.
+
 ## 1.2.2
 
 - Redact recognized credential patterns in JSON report configuration,

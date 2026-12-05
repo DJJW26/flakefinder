@@ -153,7 +153,8 @@ still compares like with like, so a real flake on your edits is caught.
 tracked changes, `run` warns and omits the code-state identifier. The history
 can still provide evidence across runs.
 
-`ingest` uses HEAD as-is. `ci` prefers its CI-provided SHA when available.
+`ci` prefers its CI-provided SHA when available. **Unreleased.**
+`ingest` uses the same SHA resolution. Outside CI, both use Git HEAD.
 
 - `-R, --retries <n>` — extra attempts, an integer 0–10 (default: config
   `liveRetries`, itself default 2; the same 0–10 range applies to both the
@@ -369,9 +370,9 @@ $ npx flakefinder ci [--fail-on-new-flakes]
 ```
 
 One-shot CI mode for jobs running the CLI. It ingests all configured report
-globs into the store, prints the table report, emits GitHub-flavored `::warning` annotations (one per
-flaky test), writes `flakefinder-report.json`, and saves the verdicts to
-`<storeDir>/verdicts-snapshot.json`.
+globs into the store, prints the table report, and writes `flakefinder-report.json`, and saves the verdicts to
+`<storeDir>/verdicts-snapshot.json`. **Unreleased.** The CLI emits
+one `::warning` annotation per flaky test on GitHub Actions.
 
 - `--fail-on-new-flakes` — exit `1` when flakes appear that were not flaky in
   the previous snapshot. Known flakes never fail the build; new ones do.
