@@ -670,8 +670,9 @@ file) restores the previous behavior exactly.
 
 ## GitHub Action recipes
 
-Minimal step after your tests (full reference:
-[docs/github-action.md](github-action.md)):
+Add Flakefinder after your tests. These recipes pin the full commit SHA for
+`v1.2.3`. See the [GitHub Action guide](github-action.md) for all inputs and
+outputs.
 
 ```yaml
 jobs:
@@ -682,7 +683,7 @@ jobs:
       - run: npm ci
       - run: npm test                      # must write report files
       - name: flakefinder
-        uses: DJJW26/flakefinder@1bacd3fab671dfadeae31ca73a050f98e026b6f9 # v1.2.1
+        uses: DJJW26/flakefinder@fb32f83849203d552d39574c9f95e17db7fb27b5 # v1.2.3
         if: always()                       # analyze even when tests fail
 ```
 
@@ -691,7 +692,7 @@ or when current reports contain no usable results.
 
 ```yaml
       - name: flakefinder
-        uses: DJJW26/flakefinder@1bacd3fab671dfadeae31ca73a050f98e026b6f9 # v1.2.1
+        uses: DJJW26/flakefinder@fb32f83849203d552d39574c9f95e17db7fb27b5 # v1.2.3
         if: always()
         with:
           fail-on-new-flakes: 'true'
@@ -706,7 +707,7 @@ or when current reports contain no usable results.
 
 ```yaml
       - name: flakefinder (services/api)
-        uses: DJJW26/flakefinder@1bacd3fab671dfadeae31ca73a050f98e026b6f9 # v1.2.1
+        uses: DJJW26/flakefinder@fb32f83849203d552d39574c9f95e17db7fb27b5 # v1.2.3
         if: always()
         with:
           working-directory: services/api
@@ -718,7 +719,7 @@ dimensions you care about if you want it stable when the matrix changes:
 
 ```yaml
       - name: flakefinder
-        uses: DJJW26/flakefinder@1bacd3fab671dfadeae31ca73a050f98e026b6f9 # v1.2.1
+        uses: DJJW26/flakefinder@fb32f83849203d552d39574c9f95e17db7fb27b5 # v1.2.3
         if: always()
         with:
           history-key: ${{ matrix.os }}-node${{ matrix.node }}

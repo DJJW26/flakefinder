@@ -5,9 +5,7 @@ report files, updates a per-branch history cache, comments on PRs with new vs
 known flakes, uploads an HTML dashboard artifact, and can fail the job when
 *new* flakes appear.
 
-Examples pin the `v1.2.1` commit. To use the newer behavior described here,
-pin the full commit SHA for `v1.2.3` from
-[GitHub releases](https://github.com/DJJW26/flakefinder/releases).
+The examples pin the full commit SHA for `v1.2.3`.
 [Release notes](../CHANGELOG.md#123)
 
 ## Quick start
@@ -29,7 +27,7 @@ jobs:
       - run: npm ci
       - run: npm test                       # your tests must write report files
       - name: flakefinder
-        uses: DJJW26/flakefinder@1bacd3fab671dfadeae31ca73a050f98e026b6f9 # v1.2.1
+        uses: DJJW26/flakefinder@fb32f83849203d552d39574c9f95e17db7fb27b5 # v1.2.3
         if: always()                        # analyze even when tests fail
 ```
 
@@ -129,7 +127,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       # …checkout, setup, run tests…
-      - uses: DJJW26/flakefinder@1bacd3fab671dfadeae31ca73a050f98e026b6f9 # v1.2.1
+      - uses: DJJW26/flakefinder@fb32f83849203d552d39574c9f95e17db7fb27b5 # v1.2.3
         if: always()
         with:
           # equivalent to the default, but stable if you later add a
@@ -225,8 +223,8 @@ from disk uses the local browser's policies.
 **Do I need the config file if I set the `reports` input?**
 No — the input overrides it. The config file is still useful for local runs.
 
-**Which version should I pin?** The examples pin the commit tagged `v1.2.1`.
-To upgrade, replace it with the full commit SHA of the release you want to run.
+**Which version should I pin?** Use the full commit SHA for the release you
+want to run. The examples use `v1.2.3`.
 
 **Private repos?** Yes; the default `GITHUB_TOKEN` works. PR comments need the
 `pull-requests: write` permission. Comment on fork PRs may fail (token

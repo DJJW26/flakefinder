@@ -96,11 +96,11 @@ branch is continuously *verified* to work — hence "continuous integration."
 
 These recipes are files in the repository itself (for GitHub: `.github/
 workflows/*.yml`). A single reusable robot recipe — like flakefinder's — is
-called a **GitHub Action**. Anyone can publish an Action, and anyone else
-can use it in their workflow with one line:
+called a **GitHub Action**. Anyone can publish an Action and reference it
+from a workflow. This example pins the full commit SHA for `v1.2.3`.
 
 ```yaml
-- uses: DJJW26/flakefinder@1bacd3fab671dfadeae31ca73a050f98e026b6f9 # v1.2.1
+- uses: DJJW26/flakefinder@fb32f83849203d552d39574c9f95e17db7fb27b5 # v1.2.3
 ```
 
 The traffic light is sacred. Entire team rituals, merge rules, and release

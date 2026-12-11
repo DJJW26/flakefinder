@@ -109,7 +109,7 @@ repo are fine. Point `flakefinder.config.json` → `reports` globs at them.
 ```yaml
       - run: npm test            # your tests write report files
       - name: flakefinder
-        uses: DJJW26/flakefinder@1bacd3fab671dfadeae31ca73a050f98e026b6f9 # v1.2.1
+        uses: DJJW26/flakefinder@fb32f83849203d552d39574c9f95e17db7fb27b5 # v1.2.3
         if: always()
         with:
           fail-on-new-flakes: 'false'
@@ -122,9 +122,8 @@ separate histories automatically. Full input/output reference, matrix and
 monorepo recipes: [docs/github-action.md](docs/github-action.md).
 
 Start with reporting and review the results from your own suite before
-enabling `fail-on-new-flakes`. The example pins the commit tagged `v1.2.1`. For the
-latest fixes, use the full commit SHA from the
-[current release](https://github.com/DJJW26/flakefinder/releases/latest).
+enabling `fail-on-new-flakes`. The example pins the full commit SHA for
+[`v1.2.3`](https://github.com/DJJW26/flakefinder/releases/tag/v1.2.3).
 
 ## Quarantine
 
