@@ -23,7 +23,13 @@ describe('parsers registry', () => {
     const fixtures = readdirSync(new URL('../../tests/parsers-fixtures/', import.meta.url), {
       withFileTypes: true,
     })
-      .filter((entry) => entry.isFile() && /\.(?:jsonl?|tap|trx|xml)$/i.test(entry.name))
+      .filter(
+        (entry) =>
+          entry.isFile() &&
+          /\.(?:jsonl?|tap|trx|xml)$/i.test(entry.name) &&
+          // Hosted Action smoke writes its own verdict report into this directory.
+          !/^flakefinder-report(?:-[^.]+)?\.json$/i.test(entry.name),
+      )
       .map((entry) => entry.name)
       .sort();
     expect(fixtures.length).toBeGreaterThan(0);
