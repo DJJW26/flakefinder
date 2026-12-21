@@ -5,8 +5,9 @@ report files, updates a per-branch history cache, comments on PRs with new vs
 known flakes, uploads an HTML dashboard artifact, and can fail the job when
 *new* flakes appear.
 
-The examples pin the full commit SHA for `v1.2.3`.
-[Release notes](../CHANGELOG.md#123)
+The examples pin the full commit SHA for `v1.2.3`. For features marked
+**Since 1.3.0**, use the full commit SHA for `v1.3.0`.
+[Release notes](../CHANGELOG.md#130)
 
 ## Quick start
 
@@ -121,14 +122,14 @@ after another workflow run updates the stream. **Since 1.2.3.** New baseline
 records retain only the flaky tests needed for comparison and preserve the
 same retry window.
 
-**Unreleased.** Baselines record the scoring version. If it differs from
+**Since 1.3.0.** Baselines record the scoring version. If it differs from
 the current scorer, the Action builds a fresh comparison and counts zero
 new flakes on that run and its retries. The CLI uses the same rule. Existing
 unversioned baseline records use scoring version 1.
 
 ### Matrix builds and `history-key`
 
-**Unreleased.** If jobs intentionally write results to one history, set
+**Since 1.3.0.** If jobs intentionally write results to one history, set
 `FLAKEFINDER_ENVIRONMENT` on the Action step to a stable label such as
 `linux-node24`. Evidence is scored within each label. The label leaves the
 cache stream key and the test IDs in the new-flake gate unchanged.
@@ -179,7 +180,7 @@ jobs:
 | `reports` | _(from config)_ | Comma-separated report globs; overrides `flakefinder.config.json` |
 | `github-token` | `${{ github.token }}` | Token used for PR comments |
 | `fail-on-new-flakes` | `false` | Fail for new flakes or when current reports yield no usable test results |
-| `skip-new-flakes-gate-on-missing-baseline` | `false` | **Unreleased.** Warn and skip the new-flake comparison gate when no usable baseline exists |
+| `skip-new-flakes-gate-on-missing-baseline` | `false` | **Since 1.3.0.** Warn and skip the new-flake comparison gate when no usable baseline exists |
 | `comment` | `true` | Update the matching PR comment or create one if it is absent |
 | `upload-dashboard` | `true` | Upload the HTML dashboard as artifact `flakefinder-dashboard-<stream>-<attempt>` |
 | `history-max-runs` | `300` | History retention (number of runs) |
@@ -193,12 +194,12 @@ message. On a fresh history, discovery must find a report even with the gate
 disabled. With the gate enabled, the current reports must contain usable
 results before the Action updates the snapshot.
 
-**Unreleased.** Enable `skip-new-flakes-gate-on-missing-baseline` if a first
+**Since 1.3.0.** Enable `skip-new-flakes-gate-on-missing-baseline` if a first
 run, unavailable cache, or lost baseline should build history without failing
 for new flakes. Reports, counts, and validation still run. An existing empty
 snapshot is a valid baseline, so new flakes can still fail the gate.
 
-**Unreleased.** PR comment reads and updates retry on short-lived API
+**Since 1.3.0.** PR comment reads and updates retry on short-lived API
 failures. Creating a comment gets one attempt because a lost response can
 follow a successful creation.
 

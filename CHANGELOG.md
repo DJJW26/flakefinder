@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.3.0
+
 - Give CLI `ci` jobs a configurable JSON report path and an option to leave
   the report file unwritten while keeping the comparison snapshot and gate.
 - Score test evidence independently for jobs that share history and set
@@ -26,6 +28,12 @@
 - Share verdict labels and ordering across report renderers. Move new-flake
   comparison into the engine and GitLab requests into the CI provider layer.
 - Exercise generated argument combinations through the platform shell.
+
+### Known dependency advisory
+
+The GitHub Action still bundles the affected Toolkit minimatch dependency.
+The [Toolkit compatibility fix](https://github.com/actions/toolkit/pull/2578)
+is tracked in the [release guide](docs/RELEASING.md#dependency-follow-up).
 
 ## 1.2.3
 

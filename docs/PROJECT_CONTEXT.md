@@ -44,7 +44,7 @@ node scripts/third-party-notices.mjs --check
 ```
 
 - [tsup.config.ts](../tsup.config.ts) builds [the CLI entry point](../src/cli/entry.ts) into `dist/cli.js` and the self-contained GitHub Action into `dist/action/index.cjs`. The CLI keeps its npm dependencies external. Build output is committed. `dist/cli.js` has Git mode `100755`.
-- Colocated Vitest tests are under `src`. `tests` also holds release-script tests and parser samples. **Unreleased.** Coverage measures the full source tree and retains the stricter gates for the engine, parsers, and history store. Contract tests check parser selection, CLI and Action verdict parity, and the import direction between core and delivery modules.
+- Colocated Vitest tests are under `src`. `tests` also holds release-script tests and parser samples. **Since 1.3.0.** Coverage measures the full source tree and retains the stricter gates for the engine, parsers, and history store. Contract tests check parser selection, CLI and Action verdict parity, and the import direction between core and delivery modules.
 - [scripts/e2e.mjs](../scripts/e2e.mjs) runs real Jest, Mocha, pytest, and Go projects from scratch directories. Set `FF_E2E_STRICT=1` to require all four. pytest and Go need to be available locally. `FF_E2E_NOBUILD=1` uses the existing built CLI.
 - [scripts/packed-smoke.mjs](../scripts/packed-smoke.mjs) accepts an absolute `.tgz` path and an expected SHA-256. It installs the tarball in a temporary directory and invokes the installed CLI shim to check ingest, report, HTML, and live retry behavior with spaced paths and redirection.
 
@@ -56,18 +56,13 @@ node scripts/third-party-notices.mjs --check
 
 ## Verified repository snapshot
 
-Refs checked December 12, 2026, before the changes listed under
-[Unreleased](../CHANGELOG.md#unreleased).
+The release base is `0980fa1`. It passed
+[hosted parity on main](https://github.com/DJJW26/flakefinder/actions/runs/50783908437).
+The [1.3.0 changelog](../CHANGELOG.md#130) describes the integrated changes.
+Use the [release page](https://github.com/DJJW26/flakefinder/releases/latest)
+and [npm package](https://www.npmjs.com/package/flakefinder) for publication status.
 
-| Ref at snapshot | Commit or version | State |
-| --- | --- | --- |
-| `v1.2.3` | `fb32f83` | Published CLI and Action. [Release workflow](https://github.com/DJJW26/flakefinder/actions/runs/47558122324) |
-| `origin/main` | `2762827` | Docs pin the Action examples to `v1.2.3`. [CI run](https://github.com/DJJW26/flakefinder/actions/runs/48799029237) |
-| npm `latest` | `1.2.3` | Verified against the npm registry. [npm package](https://www.npmjs.com/package/flakefinder) |
-
-Pushes to `codex/review-*` branches run the same hosted parity checks as
-`main`. The [Unreleased changelog](../CHANGELOG.md#unreleased) describes
-the changes undergoing integration.
+Pushes to `codex/review-*` branches run the same hosted parity checks as `main`.
 
 The Windows parity work was merged and its remote branch was deleted. The
 original failing Linux distribution and command are unknown. The release

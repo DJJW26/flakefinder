@@ -966,7 +966,7 @@ full history when filters hide rows.
 
 `{ schemaVersion, generatedAt, flakefinderVersion, config, verdicts }`
 is the machine-readable report. The CLI writes `flakefinder-report.json`
-by default in `ci` mode. **Unreleased.** Use `--json-out <file>` to change
+by default in `ci` mode. **Since 1.3.0.** Use `--json-out <file>` to change
 the path or `--no-json-out` to skip writing it. In the Action, read the
 file path from `report-json`.
 Verdict fields such as failure text are checked for credential patterns.

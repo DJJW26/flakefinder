@@ -107,7 +107,7 @@ uses a single evaluation time for all tests in a report. Reproducing a score
 requires the same history and evaluation time. Run groups with no test
 results do not count toward the 30-run lookback for `gone`.
 
-**Unreleased.** An explicit execution environment is part of the run key.
+**Since 1.3.0.** An explicit execution environment is part of the run key.
 Apply the scoring rules below independently to each environment, with legacy
 and unlabeled records sharing their own group. For an aggregate report, keep
 one verdict per test ID and use the highest-priority active classification.

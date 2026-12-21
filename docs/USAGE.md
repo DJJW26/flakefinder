@@ -5,8 +5,8 @@ behind the scores. For a shorter introduction see the
 [README](../README.md); for the GitHub Action see
 [GitHub Action guide](github-action.md).
 
-This guide covers flakefinder `1.2.3`. See the
-[release notes](../CHANGELOG.md#123) for changes since `1.2.2`.
+This guide covers flakefinder `1.3.0`. See the
+[release notes](../CHANGELOG.md#130) for changes since `1.2.3`.
 
 - [Installation](#installation)
 - [The 5-minute path](#the-5-minute-path)
@@ -89,7 +89,7 @@ Help: `flakefinder` with no command, `flakefinder --help` and
 `flakefinder help <unknown>` and an unknown command exit `2` with an error.
 
 Config discovery: `flakefinder.config.json` in `--cwd`, walking up to 3 parent
-levels. **Unreleased.** Discovery stops at a Git root when it reaches a
+levels. **Since 1.3.0.** Discovery stops at a Git root when it reaches a
 `.git` directory or worktree file. JSONC (comments) is allowed. Relative `storeDir` and `quarantineFile`
 values written in a config file resolve against **that file's directory**
 (also with `--config`), so every subdirectory shares one store; `reports`
@@ -256,11 +256,11 @@ from earlier versions are excluded from retention and scoring recency.
 - `--attempt <n>` — attempt number to record (default 1; an integer
   1–1000000). Useful for reconstructing a retry sequence from CI artifacts.
 - `--source <source>` — provenance tag stored on the run (default `report`).
-- **Unreleased.** `--format <parser>` uses one parser for the input batch.
+- **Since 1.3.0.** `--format <parser>` uses one parser for the input batch.
   Choose `junit`, `jest` (also Vitest JSON), `mocha`, `go`, `tap`, `trx`,
   `playwright`, or `pytest-json`. Without this flag, Flakefinder detects
   each file's format.
-- **Unreleased.** `--timestamp <timestamp>` assigns one recorded time to
+- **Since 1.3.0.** `--timestamp <timestamp>` assigns one recorded time to
   the whole batch when backfilling. Use a full ISO 8601 date and time with
   `Z` or a UTC offset. Scoring orders evidence by recorded time.
   Retention still follows ingestion order.
@@ -301,12 +301,12 @@ Classifies everything in the history store and prints it.
   `jq`. The same shape is written by `ci` (`flakefinder-report.json`) and the
   GitHub Action. `schemaVersion` (currently `1`) changes only when a field is
   removed, renamed or retyped; new fields can appear without a bump, so
-  ignore keys you do not know. **Unreleased.** `scoringVersion` identifies
+  ignore keys you do not know. **Since 1.3.0.** `scoringVersion` identifies
   the scoring rules independently of the report schema.
 - `--format md` — markdown (same shape as PR comments).
 - `--flakes-only` — drop the `ok:` summary line (table).
 - `--all` — include passing/skipped/gone rows (table), all tests (md).
-- **Unreleased.** `--as-of <timestamp>` scores retained records at or before
+- **Since 1.3.0.** `--as-of <timestamp>` scores retained records at or before
   a timezone-qualified ISO 8601 timestamp and uses that same time for
   score recency. Pruned and undated records are unavailable in this view.
   JSON includes `evaluatedAt` for the scoring time and keeps `generatedAt`
@@ -378,7 +378,7 @@ mechanics and the prune policy.
   `1`; a missing `testId` argument or an unknown action exits `2`.
 - `prune` writes the file only when it actually removes entries — with
   nothing to prune (e.g. an empty history) no file is created.
-- **Unreleased.** `add` accepts an owner, an HTTP(S) issue URL, and a
+- **Since 1.3.0.** `add` accepts an owner, an HTTP(S) issue URL, and a
   timezone-qualified ISO 8601 expiration time. Re-adding an entry retains
   fields you omit. At its deadline, an entry stops affecting test selection
   and the flake gate. It remains visible in `list` and `doctor`. Re-add it
@@ -400,7 +400,7 @@ globs into the store, prints the table report, writes `flakefinder-report.json` 
 `<storeDir>/verdicts-snapshot.json`. **Since 1.2.3.** The CLI emits
 one `::warning` annotation per flaky test on GitHub Actions.
 
-- **Unreleased.** `--json-out <file>` writes the JSON report to a custom path.
+- **Since 1.3.0.** `--json-out <file>` writes the JSON report to a custom path.
   Relative paths resolve under the CLI working directory, including when you
   pass `--cwd`. Flakefinder creates missing parent directories.
   `--no-json-out` skips the JSON report. Both options leave the terminal report,
@@ -426,7 +426,7 @@ provides one — `GITHUB_SHA` (GitHub Actions), then `CI_COMMIT_SHA`
 (GitLab) — and from `git rev-parse HEAD` otherwise, so shallow or git-less
 checkouts still get same-commit flip detection.
 
-**Unreleased.** If several environments write to one history, set
+**Since 1.3.0.** If several environments write to one history, set
 `FLAKEFINDER_ENVIRONMENT` to a stable label in each job, such as
 `windows-node24` or `linux-node24`. The CLI and Action record this label
 with ingested reports and score each environment independently. Leave job IDs
@@ -445,7 +445,7 @@ On **GitLab**, `flakefinder ci` additionally upserts ONE merge-request note
 `GITLAB_CI`, `CI_API_V4_URL`, `CI_PROJECT_ID`, `CI_MERGE_REQUEST_IID`, and a
 project/personal access token with `api` scope exposed as `GITLAB_TOKEN`
 (defined under Settings → CI/CD → Variables). Posting failures generate warnings
-and leave the CI gate active. **Unreleased.** Note reads and updates retry on
+and leave the CI gate active. **Since 1.3.0.** Note reads and updates retry on
 short-lived API failures. Creating a note gets one attempt.
 
 
@@ -458,7 +458,7 @@ Prints the flakefinder version.
 **Since 1.2.3.** Config files can include a nonempty `$schema` string for
 editor tooling. Flakefinder ignores it when resolving runtime settings.
 
-**Unreleased.** Use the [editor schema](../flakefinder.config.schema.json)
+**Since 1.3.0.** Use the [editor schema](../flakefinder.config.schema.json)
 for field suggestions, defaults, and validation. In a config file, point
 `$schema` at the schema file on GitHub. Use a release tag that contains
 the schema in place of `main` to pin it to a specific version.
@@ -481,7 +481,7 @@ Previously these silently misbehaved (a wrong-case runner fell back to
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `reports` | `string[]` | `[]` | Working-directory globs that support `**`, `*`, and `?`. The CLI skips `node_modules`, `.git`, `dist`, `coverage`, and hidden directories such as `.flakefinder`. Patterns without a `/` match at any depth. **Since 1.2.3.** A literal leading path such as `coverage/junit.xml` can enter a skipped directory. Wildcard walks still skip those directories. **Unreleased.** CLI globs also support flat alternatives such as `reports/{junit,results}.xml`, up to 64 combinations per pattern. |
+| `reports` | `string[]` | `[]` | Working-directory globs that support `**`, `*`, and `?`. The CLI skips `node_modules`, `.git`, `dist`, `coverage`, and hidden directories such as `.flakefinder`. Patterns without a `/` match at any depth. **Since 1.2.3.** A literal leading path such as `coverage/junit.xml` can enter a skipped directory. Wildcard walks still skip those directories. **Since 1.3.0.** CLI globs also support flat alternatives such as `reports/{junit,results}.xml`, up to 64 combinations per pattern. |
 | `reportScopes` | object mapping glob to string | unset | Give separate report families stable test IDs. Scope names may use letters, numbers, `.`, `_`, and `-`. See [Test identity](#test-identity). |
 | `storeDir` | string | `".flakefinder"` | History directory (holds `history.jsonl` and the verdict snapshot); relative to the config file's directory |
 | `maxRuns` | integer 1–100000 | `300` | Keep the last N runs when pruning after a history write. Records that share one `runId` are kept or removed together. |
@@ -878,7 +878,7 @@ deliberate — following links risks cycles and walking outside the project.
 Point globs at the real path instead. Files passed **explicitly** to
 `ingest <files…>` are read normally, links included.
 
-**Unreleased.** When no report glob matches, `ingest`, `ci`, and `doctor`
+**Since 1.3.0.** When no report glob matches, `ingest`, `ci`, and `doctor`
 show the search directory and example patterns. They report a missing or
 unusable literal directory prefix when one is found.
 

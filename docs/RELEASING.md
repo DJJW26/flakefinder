@@ -81,7 +81,7 @@ matrix changes.
 
 ## Dependency follow-up
 
-**Unreleased.** Dependabot checks npm and GitHub Actions dependencies weekly.
+**Since 1.3.0.** Dependabot checks npm and GitHub Actions dependencies weekly.
 
 - [ ] When GitHub publishes the [Toolkit compatibility fix](https://github.com/actions/toolkit/pull/2578), update `@actions/glob` and resolve a compatible
   `@actions/cache` dependency. Rebuild the Action, regenerate third-party
