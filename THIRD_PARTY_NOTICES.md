@@ -158,7 +158,7 @@ dependency changes.
 | safe-buffer | 5.1.2 | MIT |
 | safe-buffer | 5.2.1 | MIT |
 | safe-regex-test | 1.1.0 | MIT |
-| semver | 7.8.5 | ISC |
+| semver | 7.8.6 | ISC |
 | set-function-length | 1.2.2 | MIT |
 | streamx | 2.28.1 | MIT |
 | string_decoder | 1.1.1 | MIT |
@@ -5923,7 +5923,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### semver@7.8.5
+### semver@7.8.6
 
 License: ISC
 Repository: git+https://github.com/npm/node-semver.git

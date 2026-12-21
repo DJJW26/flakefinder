@@ -29,6 +29,9 @@
   comparison into the engine and GitLab requests into the CI provider layer.
 - Exercise generated argument combinations through the platform shell.
 
+- Update Vite, semver, and the artifact bundle's minimatch dependency to
+  patched versions.
+
 ### Known dependency advisory
 
 The GitHub Action still bundles the affected Toolkit minimatch dependency.

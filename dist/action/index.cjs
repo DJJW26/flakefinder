@@ -58088,6 +58088,33 @@ var require_constants8 = __commonJS({
     9007199254740991;
     var MAX_SAFE_COMPONENT_LENGTH = 16;
     var MAX_SAFE_BUILD_LENGTH = MAX_LENGTH - 6;
+    var WHITESPACE_CHARACTERS = [
+      "	",
+      "\n",
+      "\v",
+      "\f",
+      "\r",
+      " ",
+      "\xA0",
+      "\u1680",
+      "\u2000",
+      "\u2001",
+      "\u2002",
+      "\u2003",
+      "\u2004",
+      "\u2005",
+      "\u2006",
+      "\u2007",
+      "\u2008",
+      "\u2009",
+      "\u200A",
+      "\u2028",
+      "\u2029",
+      "\u202F",
+      "\u205F",
+      "\u3000",
+      "\uFEFF"
+    ];
     var RELEASE_TYPES = [
       "major",
       "premajor",
@@ -58102,6 +58129,7 @@ var require_constants8 = __commonJS({
       MAX_SAFE_COMPONENT_LENGTH,
       MAX_SAFE_BUILD_LENGTH,
       MAX_SAFE_INTEGER,
+      WHITESPACE_CHARACTERS,
       RELEASE_TYPES,
       SEMVER_SPEC_VERSION,
       FLAG_INCLUDE_PRERELEASE: 1,
@@ -59002,6 +59030,197 @@ var require_lrucache = __commonJS({
   }
 });
 
+// node_modules/semver/internal/trim-comparator-whitespace.js
+var require_trim_comparator_whitespace = __commonJS({
+  "node_modules/semver/internal/trim-comparator-whitespace.js"(exports2, module2) {
+    "use strict";
+    var {
+      MAX_LENGTH,
+      MAX_SAFE_BUILD_LENGTH,
+      WHITESPACE_CHARACTERS
+    } = require_constants8();
+    var whitespace = new Uint8Array(65536);
+    for (const char of WHITESPACE_CHARACTERS) {
+      whitespace[char.charCodeAt(0)] = 1;
+    }
+    var isWhitespace = (char) => char !== void 0 && whitespace[char.charCodeAt(0)] === 1;
+    var isVersionPrefix = (char) => char === "v" || char === "=" || isWhitespace(char);
+    var isDigit = (char) => char !== void 0 && char >= "0" && char <= "9";
+    var isLetter = (char) => char !== void 0 && (char >= "a" && char <= "z" || char >= "A" && char <= "Z");
+    var isIdentifierCharacter = (char) => isDigit(char) || isLetter(char) || char === "-";
+    var isVersionStart = (char) => isDigit(char) || char === "x" || char === "X" || char === "*";
+    var findDigitsEndIndex = (range5, start, limit, digitRuns) => {
+      if (!isDigit(range5[start])) {
+        return start;
+      }
+      if (start >= digitRuns.start && start < digitRuns.end) {
+        return Math.min(start + limit, digitRuns.end);
+      }
+      if (start >= digitRuns.previousStart && start < digitRuns.previousEnd) {
+        return Math.min(start + limit, digitRuns.previousEnd);
+      }
+      let end = start + 1;
+      while (isDigit(range5[end])) {
+        end++;
+      }
+      digitRuns.previousStart = digitRuns.start;
+      digitRuns.previousEnd = digitRuns.end;
+      digitRuns.start = start;
+      digitRuns.end = end;
+      return Math.min(start + limit, end);
+    };
+    var findVersionNumberEndIndex = (range5, start, loose, digitRuns) => {
+      if (!loose && range5[start] === "0") {
+        return start + 1;
+      }
+      return findDigitsEndIndex(range5, start, loose ? MAX_LENGTH : MAX_LENGTH + 1, digitRuns);
+    };
+    var findPrereleaseIdentifierEndIndex = (range5, start, loose, digitRuns) => {
+      const digitsEnd = findDigitsEndIndex(range5, start, MAX_LENGTH, digitRuns);
+      if (isLetter(range5[digitsEnd]) || range5[digitsEnd] === "-") {
+        let end = digitsEnd + 1;
+        const limit = end + MAX_SAFE_BUILD_LENGTH;
+        while (end < limit && isIdentifierCharacter(range5[end])) {
+          end++;
+        }
+        return end;
+      }
+      return findVersionNumberEndIndex(range5, start, loose, digitRuns);
+    };
+    var findPrereleaseEndIndex = (range5, start, loose, digitRuns) => {
+      const hyphen = range5[start] === "-";
+      if (!loose && !hyphen) {
+        return start;
+      }
+      const identifierStart = start + (hyphen ? 1 : 0);
+      let end = findPrereleaseIdentifierEndIndex(range5, identifierStart, loose, digitRuns);
+      if (end === identifierStart) {
+        if (!loose || !hyphen) {
+          return start;
+        }
+        end = findPrereleaseIdentifierEndIndex(range5, start, loose, digitRuns);
+      }
+      while (range5[end] === ".") {
+        const next = findPrereleaseIdentifierEndIndex(range5, end + 1, loose, digitRuns);
+        if (next === end + 1) {
+          break;
+        }
+        end = next;
+      }
+      return end;
+    };
+    var findBuildIdentifierEndIndex = (range5, start) => {
+      let end = start;
+      while (end - start < MAX_SAFE_BUILD_LENGTH && isIdentifierCharacter(range5[end])) {
+        end++;
+      }
+      return end;
+    };
+    var findBuildEndIndex = (range5, start) => {
+      if (range5[start] !== "+") {
+        return start;
+      }
+      let end = findBuildIdentifierEndIndex(range5, start + 1);
+      if (end === start + 1) {
+        return start;
+      }
+      while (range5[end] === ".") {
+        const next = findBuildIdentifierEndIndex(range5, end + 1);
+        if (next === end + 1) {
+          break;
+        }
+        end = next;
+      }
+      return end;
+    };
+    var findLooseFullVersionEndIndex = (range5, start, digitRuns) => {
+      let end = start;
+      for (let component = 0; component < 3; component++) {
+        const next = findVersionNumberEndIndex(range5, end, true, digitRuns);
+        if (next === end) {
+          return start;
+        }
+        end = next;
+        if (component < 2) {
+          if (range5[end] !== ".") {
+            return start;
+          }
+          end++;
+        }
+      }
+      const prereleaseEnd = findPrereleaseEndIndex(range5, end, true, digitRuns);
+      return findBuildEndIndex(range5, prereleaseEnd);
+    };
+    var findPartialVersionComponentEndIndex = (range5, start, digitRuns) => {
+      if (isDigit(range5[start])) {
+        return findVersionNumberEndIndex(range5, start, false, digitRuns);
+      }
+      return isVersionStart(range5[start]) ? start + 1 : start;
+    };
+    var findPartialVersionEndIndex = (range5, start, digitRuns) => {
+      let end = findPartialVersionComponentEndIndex(range5, start, digitRuns);
+      for (let component = 0; component < 2; component++) {
+        if (range5[end] !== ".") {
+          return end;
+        }
+        const next = findPartialVersionComponentEndIndex(range5, end + 1, digitRuns);
+        if (next === end + 1) {
+          return end;
+        }
+        end = next;
+      }
+      const prereleaseEnd = findPrereleaseEndIndex(range5, end, false, digitRuns);
+      return findBuildEndIndex(range5, prereleaseEnd);
+    };
+    var findVersionEndIndex = (range5, start, digitRuns) => {
+      const fullVersionEnd = findLooseFullVersionEndIndex(range5, start, digitRuns);
+      return fullVersionEnd !== start ? fullVersionEnd : findPartialVersionEndIndex(range5, start, digitRuns);
+    };
+    var findRemovableWhitespaceIndex = (range5, matchStart) => {
+      let position = matchStart;
+      if (isWhitespace(range5[position])) {
+        position++;
+      }
+      if (range5[position] === "<" || range5[position] === ">") {
+        position++;
+      }
+      if (range5[position] === "=") {
+        position++;
+      }
+      return isWhitespace(range5[position]) ? position : -1;
+    };
+    var trimComparatorWhitespace = (range5) => {
+      let result = "";
+      let copyFrom = 0;
+      let cursor = 0;
+      const digitRuns = { start: -1, end: -1, previousStart: -1, previousEnd: -1 };
+      while (cursor < range5.length) {
+        const matchStart = cursor;
+        if (range5[cursor] === "<" || range5[cursor] === ">") {
+          cursor++;
+        } else if (!isVersionPrefix(range5[cursor]) && !isVersionStart(range5[cursor])) {
+          cursor++;
+          continue;
+        }
+        while (cursor < range5.length && isVersionPrefix(range5[cursor])) {
+          cursor++;
+        }
+        if (!isVersionStart(range5[cursor])) {
+          continue;
+        }
+        const whitespacePosition = findRemovableWhitespaceIndex(range5, matchStart);
+        if (whitespacePosition !== -1) {
+          result += range5.slice(copyFrom, whitespacePosition);
+          copyFrom = whitespacePosition + 1;
+        }
+        cursor = findVersionEndIndex(range5, cursor, digitRuns);
+      }
+      return result + range5.slice(copyFrom);
+    };
+    module2.exports = trimComparatorWhitespace;
+  }
+});
+
 // node_modules/semver/classes/range.js
 var require_range2 = __commonJS({
   "node_modules/semver/classes/range.js"(exports2, module2) {
@@ -59083,7 +59302,7 @@ var require_range2 = __commonJS({
         const hr = loose ? re[t.HYPHENRANGELOOSE] : re[t.HYPHENRANGE];
         range5 = range5.replace(hr, hyphenReplace(this.options.includePrerelease));
         debug2("hyphen replace", range5);
-        range5 = range5.replace(re[t.COMPARATORTRIM], comparatorTrimReplace);
+        range5 = trimComparatorWhitespace(range5);
         debug2("comparator trim", range5);
         range5 = range5.replace(re[t.TILDETRIM], tildeTrimReplace);
         debug2("tilde trim", range5);
@@ -59153,11 +59372,11 @@ var require_range2 = __commonJS({
     var Comparator = require_comparator();
     var debug2 = require_debug();
     var SemVer = require_semver();
+    var trimComparatorWhitespace = require_trim_comparator_whitespace();
     var {
       safeRe: re,
       src,
       t,
-      comparatorTrimReplace,
       tildeTrimReplace,
       caretTrimReplace
     } = require_re();
@@ -133220,7 +133439,7 @@ ${hasVerdicts ? drawerMarkup : ""}
 var SCORING_VERSION = 1;
 
 // src/types.ts
-var FLAKEFINDER_VERSION = "1.2.3";
+var FLAKEFINDER_VERSION = "1.3.0";
 
 // src/report/json.ts
 var JSON_SCHEMA_VERSION = 1;

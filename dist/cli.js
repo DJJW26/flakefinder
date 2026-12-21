@@ -3908,7 +3908,7 @@ ${hasVerdicts ? drawerMarkup : ""}
 }
 
 // src/types.ts
-var FLAKEFINDER_VERSION = "1.2.3";
+var FLAKEFINDER_VERSION = "1.3.0";
 
 // src/cli/color.ts
 function shouldColor(flag, stream, env = process.env) {
