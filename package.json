@@ -48,7 +48,7 @@
   },
   "homepage": "https://github.com/DJJW26/flakefinder#readme",
   "dependencies": {
-    "commander": "^13.1.0",
+    "commander": "^15.1.0",
     "fast-xml-parser": "^5.12.1"
   },
   "devDependencies": {
@@ -59,7 +59,7 @@
     "@biomejs/biome": "^2.6.3",
     "@types/node": "^26.6.5",
     "@vitest/coverage-v8": "^5.0.5",
-    "tsup": "^8.5.1",
+    "tsup": "^9.0.0",
     "typescript": "^7.0.2",
     "vitest": "^5.0.5"
   },
