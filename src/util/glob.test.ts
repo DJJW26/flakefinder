@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { matchGlobs } from './glob.js';
+import { matchesReportGlob, matchGlobs } from './glob.js';
 
 let dirs: string[] = [];
 function makeTree(): string {
@@ -34,6 +34,40 @@ afterEach(() => {
 const rel = (root: string, p: string): string => p.slice(root.length + 1).replace(/\\/g, '/');
 
 describe('matchGlobs', () => {
+  it('expands alternatives before walking and deduplicates overlaps', () => {
+    const root = makeTree();
+    const matches = matchGlobs(root, ['{a,dist}\\{junit*,out}.{xml,json}', 'a/*.xml']);
+    expect(matches.map((p) => rel(root, p))).toEqual([
+      'a/junit1.xml',
+      'a/out.json',
+      'dist/junit-dist.xml',
+    ]);
+    expect(matchGlobs(root, ['{junit,report}.{json,xml}']).map((p) => rel(root, p))).toEqual([
+      'junit.xml',
+      'test-results/report.json',
+    ]);
+    expect(matchesReportGlob('test-results/report.json', '{junit,report}.{json,xml}')).toBe(true);
+    expect(matchesReportGlob('test-results/other.json', '{junit,report}.{json,xml}')).toBe(false);
+  });
+
+  it.each(['{a,}', '{a}', '{a,b', '{a,{b,c}}', '{1..3}', '{a,b}}'])(
+    'preserves literal %s',
+    (name) => {
+      const root = makeTree();
+      const file = path.join(root, `${name}.xml`);
+      writeFileSync(file, 'x');
+      expect(matchGlobs(root, [`${name}.xml`])).toEqual([file]);
+    },
+  );
+
+  it('caps the product at 64 alternatives without partially expanding', () => {
+    const group = '{x,y}';
+    expect(matchesReportGlob('yyyyyy.xml', `${group.repeat(6)}.xml`)).toBe(true);
+    const pattern = `${group.repeat(7)}.xml`;
+    expect(matchesReportGlob('xxxxxxx.xml', pattern)).toBe(false);
+    expect(matchesReportGlob(pattern, pattern)).toBe(true);
+  });
+
   it('bare pattern matches at any depth', () => {
     const root = makeTree();
     const matches = matchGlobs(root, ['junit*.xml']).map((p) => rel(root, p));

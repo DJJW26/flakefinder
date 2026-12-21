@@ -138,6 +138,62 @@ describe('GitLab token never follows redirects (QA ACT-11)', () => {
   });
 });
 
+describe('GitLab note request retries', () => {
+  const gl = gitlabEnvFromProcess(ENV)!;
+
+  it('honors an HTTP-date on a list retry and resends only the same note update', async () => {
+    const now = new Date('2026-01-01T00:00:00Z');
+    const retryDate = new Date(now.getTime() + 3_000).toUTCString();
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({ id: 77 }))
+      .mockResolvedValueOnce(
+        new Response(null, { status: 503, headers: { 'retry-after': retryDate } }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse([{ id: 17, body: '<!-- flakefinder:report -->', author: { id: 77 } }]),
+      )
+      .mockRejectedValueOnce(new DOMException('timed out', 'TimeoutError'))
+      .mockResolvedValueOnce(jsonResponse({ id: 17 }));
+    const sleep = vi.fn(async (_ms: number) => {});
+    const warn = vi.fn();
+    expect(
+      await upsertMrNote(gl, 'fresh', fetchImpl, warn, 15_000, { sleep, now: () => now.getTime() }),
+    ).toBe('updated');
+    expect(sleep.mock.calls).toEqual([[3_000], [250]]);
+    const calls = fetchImpl.mock.calls;
+    expect(calls.map(([, init]) => init?.method ?? 'GET')).toEqual([
+      'GET',
+      'GET',
+      'GET',
+      'PUT',
+      'PUT',
+    ]);
+    expect(calls[1]?.[0]).toBe(calls[2]?.[0]);
+    expect(calls[3]?.[0]).toBe(calls[4]?.[0]);
+    expect(calls[3]?.[1]?.body).toBe(calls[4]?.[1]?.body);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('sends a single create request even when a transient response includes Retry-After', async () => {
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({ id: 77 }))
+      .mockResolvedValueOnce(jsonResponse([]))
+      .mockResolvedValueOnce(new Response(null, { status: 503, headers: { 'retry-after': '1' } }));
+    const sleep = vi.fn(async (_ms: number) => {});
+    const warn = vi.fn();
+    expect(await upsertMrNote(gl, 'fresh', fetchImpl, warn, 15_000, { sleep })).toBe('unavailable');
+    expect(sleep).not.toHaveBeenCalled();
+    expect(fetchImpl.mock.calls.map(([, init]) => init?.method ?? 'GET')).toEqual([
+      'GET',
+      'GET',
+      'POST',
+    ]);
+    expect(warn).toHaveBeenCalledWith('GitLab: creating MR note failed: HTTP 503');
+  });
+});
+
 describe('GitLab note upsert paginates (QA ACT-10)', () => {
   const gl = gitlabEnvFromProcess(ENV)!;
   const ME = { id: 77 };

@@ -1,4 +1,4 @@
-# flakefinder — Build Plan (frozen contract v1)
+# Flakefinder contracts and original build plan
 
 > **flakefinder** detects, tracks, and quarantines flaky tests — from your terminal and from CI.
 > An npm CLI (`flakefinder`) and a separately distributed GitHub Action.
@@ -97,11 +97,24 @@ The source defines the current interfaces and exported signatures.
 
 ## 5. Detection algorithm
 
+The [scoring version](../src/engine/scoring-version.ts) identifies the rules
+used for saved comparisons and JSON reports. Bump it when a rule change makes
+old comparisons incompatible. Historical unversioned comparisons use version 1.
+
 Given chronological `Observation[]` per test (from `RunRecord`s grouped by `runId`, groups
 ordered by their earliest timestamp, attempts ascending within a group), the classifier
 uses a single evaluation time for all tests in a report. Reproducing a score
 requires the same history and evaluation time. Run groups with no test
 results do not count toward the 30-run lookback for `gone`.
+
+**Unreleased.** An explicit execution environment is part of the run key.
+Apply the scoring rules below independently to each environment, with legacy
+and unlabeled records sharing their own group. For an aggregate report, keep
+one verdict per test ID and use the highest-priority active classification.
+Count same-SHA flips, retry rescues, and direction changes within an
+environment before summing them across environments. Aggregate run counts,
+pass rates, and durations use observations from all environments. The 30-run
+lookback for `gone` spans the store so inactive environments can age out.
 
 - **fail family** = status `fail` or `error`. Skips are excluded from flake math.
 - **Executions vs runs.** An *execution* is one (`runId`, `attempt`, in-report attempt) — a
@@ -402,7 +415,7 @@ injected into DOM (build DOM via `textContent`, not innerHTML for message conten
 - Fixture determinism: flaky tests use a counter FILE (fails on odd count) so e2e is
   deterministic in CI; e2e deletes counter state before starting.
 
-## 14. Ownership map (STRICT — only edit inside your paths)
+## 14. Original ownership map
 
 | Owner | Paths |
 |---|---|
@@ -414,20 +427,12 @@ injected into DOM (build DOM via `textContent`, not innerHTML for message conten
 | **Agent A** | `action.yml`, `src/action/**`, `src/report/markdown.ts`, `.github/**`, `docs/github-action.md` |
 | **Agent F** | `fixtures/**`, `scripts/e2e.mjs`, `README.md`, `docs/USAGE.md` (draft) |
 
-Stubs already exist at every owned path with the frozen signatures — **replace the stub
-contents entirely** with your implementation. Never edit another agent's file or a frozen
-file. If you need a helper module, put it inside your own paths.
+The map records how work was divided during the initial build.
 
-## 15. Conventions & build
+## 15. Development conventions
 
-- TypeScript **strict**, ESM everywhere, **`.js` suffix on relative imports** (NodeNext).
-- No new npm dependencies without integrator approval (the dependency budget is a feature).
-- Format: biome (2-space, single quotes, semicolons, width 100). Run `npx biome check src` on
-  your files if convenient; integrator runs the final pass.
-- Node APIs only for fs/crypto/child_process. Cross-platform paths (`path.join`), no `/tmp`.
-- Verify with `npx vitest run <your-path-filter>` — do NOT run global `tsc` or `npm run build`
-  during parallel phase (siblings are incomplete; integration is the integrator's job).
-- Never run `npm install`/`npm update`, never run git commands.
+Use the [contributor guide](../CONTRIBUTING.md) for the current setup,
+portability rules, test commands, and build checks.
 
 ## 16. Historical v1.1 roadmap
 

@@ -509,6 +509,77 @@ describe('runAction (QA ACT-14)', () => {
     expect(second.rec.failed[0]).toContain('wobbly');
   });
 
+  it('reports current flakes without failing the gate on a scoring change or its retry', async () => {
+    const ws = workspace();
+    const storeDir = path.join(ws, '.flakefinder');
+    mkdirSync(storeDir);
+    writeFileSync(
+      snapshotPath(storeDir),
+      JSON.stringify([
+        { testId: 'old', classification: 'passing', flakeScore: 0, scoringVersion: 2 },
+      ]),
+    );
+    writeFileSync(
+      path.join(ws, 'junit.xml'),
+      junit('pass').replace('</testcase>', '<flakyFailure/></testcase>'),
+    );
+    for (const attempt of ['1', '2']) {
+      const { deps: d, rec } = deps(ws, {
+        INPUT_REPORTS: 'junit.xml',
+        'INPUT_FAIL-ON-NEW-FLAKES': 'true',
+        GITHUB_RUN_ID: '30',
+        GITHUB_RUN_ATTEMPT: attempt,
+      });
+      await runAction(d);
+      expect(rec.failed).toEqual([]);
+      expect(rec.outputs).toMatchObject({ 'flaky-count': 1, 'new-flaky-count': 0 });
+      expect(rec.warnings).toContainEqual(expect.stringContaining('scoring version changed'));
+    }
+  });
+
+  it.each([
+    { skip: undefined, hasBaseline: false, shouldFail: true },
+    { skip: 'true', hasBaseline: false, shouldFail: false },
+    { skip: 'true', hasBaseline: true, shouldFail: true },
+  ])(
+    'enforces the new-flakes gate with skip=$skip and baseline=$hasBaseline',
+    async ({ skip, hasBaseline, shouldFail }) => {
+      const ws = workspace();
+      const reports = junit('pass').replace('</testcase>', '<flakyFailure/></testcase>');
+      writeFileSync(path.join(ws, 'junit.xml'), reports, 'utf8');
+      if (hasBaseline) {
+        const storeDir = path.join(ws, '.flakefinder');
+        mkdirSync(storeDir);
+        writeFileSync(snapshotPath(storeDir), '[]', 'utf8');
+      }
+      const { deps: d, rec } = deps(ws, {
+        INPUT_REPORTS: 'junit.xml',
+        'INPUT_FAIL-ON-NEW-FLAKES': 'true',
+        'INPUT_SKIP-NEW-FLAKES-GATE-ON-MISSING-BASELINE': skip,
+        GITHUB_RUN_ID: '30',
+      });
+      await runAction(d);
+      expect(rec.outputs).toMatchObject({ 'flaky-count': 1, 'new-flaky-count': 1 });
+      expect(existsSync(path.join(ws, '.flakefinder', 'history.jsonl'))).toBe(true);
+      expect(existsSync(String(rec.outputs['report-json']))).toBe(true);
+      expect(rec.summaries).toHaveLength(1);
+      expect(rec.failed).toHaveLength(shouldFail ? 1 : 0);
+      const skipWarning = rec.warnings.find((m) => m.includes('skipping fail-on-new-flakes'));
+      expect(Boolean(skipWarning)).toBe(!shouldFail);
+    },
+  );
+
+  it('still rejects missing reports when the new-flakes gate can skip a missing baseline', async () => {
+    const { deps: d, rec } = deps(workspace(), {
+      INPUT_REPORTS: 'junit.xml',
+      'INPUT_FAIL-ON-NEW-FLAKES': 'true',
+      'INPUT_SKIP-NEW-FLAKES-GATE-ON-MISSING-BASELINE': 'true',
+    });
+    await runAction(d);
+    expect(rec.failed[0]).toContain('no files matched');
+    expect(rec.warnings.join('\n')).not.toContain('skipping fail-on-new-flakes');
+  });
+
   it('without fail-on-new-flakes a new flake is reported but does not fail', async () => {
     const ws = workspace();
     writeFileSync(path.join(ws, 'junit.xml'), junit('pass'), 'utf8');

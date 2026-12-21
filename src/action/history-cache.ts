@@ -77,7 +77,7 @@ function literalPatterns(files: string[]): string[] {
 
 const MIRROR_DIR = '.flakefinder-cache-v2';
 const OWNER_MARKER = 'flakefinder-redacted-cache-v2';
-const FAILURE_FIELDS = new Set(['message', 'stack', 'lastMessage']);
+const REDACTED_FIELDS = new Set(['message', 'stack', 'lastMessage', 'environment']);
 
 function mirrorDirectory(storeDir: string): string {
   const mirror = path.join(storeDir, MIRROR_DIR);
@@ -136,7 +136,7 @@ function isCacheFile(file: string): boolean {
 function sanitizeJson(text: string): string {
   try {
     const record: unknown = JSON.parse(text, (key, value: unknown) =>
-      typeof value === 'string' && FAILURE_FIELDS.has(key) ? redact(value) : value,
+      typeof value === 'string' && REDACTED_FIELDS.has(key) ? redact(value) : value,
     );
     return JSON.stringify(record);
   } catch {

@@ -17,6 +17,12 @@
  * Failures are warnings, never CI failures.
  */
 import { PR_COMMENT_MARKER } from '../report/markdown.js';
+import {
+  API_TIMEOUT_MS,
+  type CommentRequest,
+  commentRequest,
+  type RetryHooks,
+} from '../util/comment-request.js';
 
 export interface GitLabEnv {
   apiV4: string;
@@ -46,13 +52,10 @@ export async function upsertMrNote(
   body: string,
   fetchImpl: typeof fetch = fetch,
   warn: (message: string) => void = (m) => console.warn(`flakefinder: ${m}`),
-  timeoutMs = 15_000,
+  timeoutMs = API_TIMEOUT_MS,
+  retry?: RetryHooks,
 ): Promise<'created' | 'updated' | 'unavailable'> {
-  // per-request timeout: a hung API must not block the job. redirect:
-  // 'manual': following a redirect (e.g. a 302 to another origin) would
-  // resend PRIVATE-TOKEN — a 3xx is reported like any other non-2xx
-  const call = (url: string, init: RequestInit = {}): Promise<Response> =>
-    fetchImpl(url, { ...init, redirect: 'manual', signal: AbortSignal.timeout(timeoutMs) });
+  const call = commentRequest(fetchImpl, timeoutMs, retry);
   const headers = {
     'PRIVATE-TOKEN': gl.token,
     'Content-Type': 'application/json',
@@ -62,7 +65,7 @@ export async function upsertMrNote(
 
   try {
     // the token's own user: only notes it authored are candidates for update
-    const userRes = await call(`${gl.apiV4}/user`, { headers });
+    const { response: userRes } = await call(`${gl.apiV4}/user`, { headers });
     if (!userRes.ok) {
       warn(`GitLab: resolving the token's user failed: HTTP ${userRes.status}`);
       return 'unavailable';
@@ -75,7 +78,7 @@ export async function upsertMrNote(
     const existing = await findOwnNote(call, headers, notesUrl, me.id, warn);
     if (existing === 'unavailable') return 'unavailable';
     if (existing) {
-      const res = await call(`${mrUrl}/notes/${existing.id}`, {
+      const { response: res } = await call(`${mrUrl}/notes/${existing.id}`, {
         method: 'PUT',
         headers,
         body: JSON.stringify({ body }),
@@ -84,7 +87,7 @@ export async function upsertMrNote(
       warn(`GitLab: updating MR note ${existing.id} failed: HTTP ${res.status}`);
       return 'unavailable';
     }
-    const res = await call(notesUrl, {
+    const { response: res } = await call(notesUrl, {
       method: 'POST',
       headers,
       body: JSON.stringify({ body }),
@@ -112,7 +115,7 @@ export const MAX_NOTE_PAGES = 50;
  * `X-Next-Page` ends the walk; without it, a short page does.
  */
 async function findOwnNote(
-  call: (url: string, init?: RequestInit) => Promise<Response>,
+  call: CommentRequest,
   headers: Record<string, string>,
   notesUrl: string,
   myId: number,
@@ -120,7 +123,7 @@ async function findOwnNote(
 ): Promise<MrNote | undefined | 'unavailable'> {
   for (let page = 1; page <= MAX_NOTE_PAGES; ) {
     const url = `${notesUrl}?order_by=created_at&sort=asc&per_page=${NOTES_PER_PAGE}&page=${page}`;
-    const res = await call(url, { headers });
+    const { response: res } = await call(url, { headers });
     if (!res.ok) {
       warn(`GitLab: listing MR notes failed: HTTP ${res.status}`);
       return 'unavailable';

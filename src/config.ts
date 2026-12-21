@@ -86,14 +86,10 @@ function stripTrailingCommas(text: string): string {
   return out;
 }
 
-export function defaultConfig(): FlakefinderConfig {
-  return {};
-}
-
 /** Thrown when user-supplied config fails validation; message lists ALL problems. */
 export class ConfigValidationError extends Error {}
 
-const KNOWN_KEYS: ReadonlySet<string> = new Set([
+export const KNOWN_KEYS: ReadonlySet<string> = new Set([
   '$schema',
   'reports',
   'reportScopes',
@@ -110,6 +106,8 @@ const KNOWN_KEYS: ReadonlySet<string> = new Set([
   'retryMode',
   'timeoutSeconds',
 ]);
+
+export const RETRY_MODES: readonly string[] = ['auto', 'failed', 'full'];
 
 function describe(v: unknown): string {
   if (typeof v === 'string') return `"${v}" (string)`;
@@ -223,7 +221,7 @@ export function validateConfig(config: FlakefinderConfig): void {
     problems.push(`failOnFlakes: expected boolean, got ${describe(c.failOnFlakes)}`);
   }
   if (c.retryMode !== undefined) {
-    const modes: readonly string[] = ['auto', 'failed', 'full'];
+    const modes = RETRY_MODES;
     if (typeof c.retryMode !== 'string' || !modes.includes(c.retryMode)) {
       problems.push(`retryMode: expected one of ${modes.join('|')}, got ${describe(c.retryMode)}`);
     }
@@ -322,7 +320,8 @@ export function readConfigFile(file: string): FlakefinderConfig {
 }
 
 /**
- * Look for flakefinder.config.json in `cwd` and up to 3 parent directories.
+ * Look in `cwd` and up to 3 parent directories, including the nearest Git
+ * root but never its parents. Worktrees use a .git file instead of a directory.
  * `storeDir`/`quarantineFile` set in the file come back resolved against the
  * file's directory (see anchorConfigPaths).
  */
@@ -334,7 +333,7 @@ export function loadConfig(cwd: string): { config: FlakefinderConfig; path: stri
       return { config: readConfigFile(candidate), path: candidate };
     }
     const parent = path.dirname(dir);
-    if (parent === dir) break;
+    if (parent === dir || existsSync(path.join(dir, '.git'))) break;
     dir = parent;
   }
   return { config: {}, path: null };

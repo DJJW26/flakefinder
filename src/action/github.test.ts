@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { PR_COMMENT_MARKER } from '../report/markdown.js';
 import { type GithubContext, githubEnv, MAX_COMMENT_PAGES, upsertPrComment } from './github.js';
 
@@ -141,6 +141,116 @@ describe('API timeouts (QA ACT-6)', () => {
     expect(Date.now() - t0).toBeLessThan(2000);
     expect(warnings[0]).toMatch(/PR comment request failed \(TimeoutError/);
   }, 5000);
+});
+
+describe('GitHub comment request retries', () => {
+  it('retries transient list and update failures with a fresh signal and the same edit', async () => {
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockRejectedValueOnce(new TypeError('connection lost'))
+      .mockResolvedValueOnce(json([{ id: 2, body: marker, user: { type: 'Bot' } }]))
+      .mockResolvedValueOnce(json({}, 403))
+      .mockResolvedValueOnce(new Response(null, { status: 403, headers: { 'retry-after': '2' } }))
+      .mockResolvedValueOnce(json({}, 502))
+      .mockResolvedValueOnce(json({ id: 2 }));
+    const sleep = vi.fn(async (_ms: number) => {});
+    const result = await upsertPrComment('t', 'fresh', ctx, { fetchImpl, retry: { sleep } });
+    expect(result).toBe('updated');
+    expect(sleep.mock.calls).toEqual([[250], [2_000], [500]]);
+    const calls = fetchImpl.mock.calls;
+    expect(calls.map(([, init]) => init?.method ?? 'GET')).toEqual([
+      'GET',
+      'GET',
+      'GET',
+      'PATCH',
+      'PATCH',
+      'PATCH',
+    ]);
+    expect(calls[0]?.[0]).toBe(calls[1]?.[0]);
+    expect(calls.slice(3).map(([url, init]) => [url, init?.body])).toEqual(
+      Array.from({ length: 3 }, () => [
+        'https://api.example/repos/o/r/issues/comments/2',
+        '{"body":"fresh"}',
+      ]),
+    );
+    expect(new Set(calls.map(([, init]) => init?.signal)).size).toBe(6);
+    expect(calls.every(([, init]) => init?.redirect === 'manual')).toBe(true);
+  });
+
+  it('never creates a replacement after an ambiguous update failure', async () => {
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(json([{ id: 2, body: marker, user: { type: 'Bot' } }]))
+      .mockResolvedValueOnce(json({}, 403))
+      .mockResolvedValueOnce(json({}, 503))
+      .mockResolvedValueOnce(json({}, 504))
+      .mockResolvedValueOnce(json({}, 403));
+    const sleep = vi.fn(async (_ms: number) => {});
+    const warn = vi.fn();
+    expect(await upsertPrComment('t', 'fresh', ctx, { fetchImpl, retry: { sleep }, warn })).toBe(
+      'failed',
+    );
+    expect(sleep.mock.calls).toEqual([[250], [500]]);
+    expect(fetchImpl.mock.calls.map(([, init]) => init?.method ?? 'GET')).toEqual([
+      'GET',
+      'GET',
+      'PATCH',
+      'PATCH',
+      'PATCH',
+    ]);
+    expect(warn).toHaveBeenCalledWith('updating PR comment 2 failed: HTTP 403');
+  });
+
+  it('abandons the comment when Retry-After exceeds the wait budget', async () => {
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(json([]))
+      .mockResolvedValueOnce(new Response(null, { status: 429, headers: { 'retry-after': '6' } }));
+    const sleep = vi.fn(async (_ms: number) => {});
+    const warn = vi.fn();
+    expect(await upsertPrComment('t', 'fresh', ctx, { fetchImpl, retry: { sleep }, warn })).toBe(
+      'failed',
+    );
+    expect(sleep).not.toHaveBeenCalled();
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('HTTP 429'));
+  });
+
+  it.each([json({}, 401), json({}, 501), json({})])(
+    'abandons the comment when user lookup cannot establish identity (HTTP $status)',
+    async (identityResponse) => {
+      const fetchImpl = vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(json([]))
+        .mockResolvedValueOnce(identityResponse);
+      const warn = vi.fn();
+      expect(await upsertPrComment('t', 'fresh', ctx, { fetchImpl, warn })).toBe('failed');
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining("resolving the GitHub token's user"),
+      );
+    },
+  );
+
+  it('makes a single creation request after a connection failure', async () => {
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(json([]))
+      .mockResolvedValueOnce(json({}, 403))
+      .mockRejectedValueOnce(new TypeError('connection lost'));
+    const sleep = vi.fn(async (_ms: number) => {});
+    const warn = vi.fn();
+    expect(await upsertPrComment('t', 'fresh', ctx, { fetchImpl, retry: { sleep }, warn })).toBe(
+      'failed',
+    );
+    expect(sleep).not.toHaveBeenCalled();
+    expect(fetchImpl.mock.calls.map(([, init]) => init?.method ?? 'GET')).toEqual([
+      'GET',
+      'GET',
+      'POST',
+    ]);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('connection lost'));
+  });
 });
 
 describe('tokens never leave the API origin (QA ACT-11)', () => {

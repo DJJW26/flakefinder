@@ -16,6 +16,7 @@ afterEach(() => {
   for (const d of dirs) rmSync(d, { recursive: true, force: true });
   dirs = [];
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
 });
 
 function cfg(over: Partial<FlakefinderConfig> = {}) {
@@ -59,6 +60,35 @@ process.exit(n === 1 ? 1 : 0);
 `;
 
 describe('runLive', () => {
+  it('gates a live invocation on its own environment', async () => {
+    const cwd = tmpCwd();
+    const script = path.join(cwd, 'script.js');
+    const options = { retries: 1, cwd, applyQuarantine: false };
+    const settings = cfg({ failOnFlakes: true });
+    writeFileSync(script, SCRIPT_FLAKY, 'utf8');
+    vi.stubEnv('FLAKEFINDER_ENVIRONMENT', 'windows');
+    const first = await runLive(['node', 'script.js'], settings, options);
+    expect(first.verdicts).toContainEqual(
+      expect.objectContaining({ name: 'flaky test', classification: 'flaky-retry' }),
+    );
+
+    writeFileSync(
+      script,
+      SCRIPT_ALL_PASS.replace('ok.test.js', 'suite.test.js').replaceAll(
+        'stable test',
+        'flaky test',
+      ),
+      'utf8',
+    );
+    vi.stubEnv('FLAKEFINDER_ENVIRONMENT', 'linux');
+    const second = await runLive(['node', 'script.js'], settings, options);
+    expect(second.attempts[0]?.environment).toBe('linux');
+    expect(second.verdicts).toContainEqual(
+      expect.objectContaining({ name: 'flaky test', classification: 'passing' }),
+    );
+    expect(second.finalExitCode).toBe(0);
+  });
+
   it('separates retry-rescued flakes from deterministic failures', async () => {
     const cwd = tmpCwd();
     writeFileSync(path.join(cwd, 'script.js'), SCRIPT_FLAKY, 'utf8');
@@ -1040,6 +1070,40 @@ process.exit(n === 1 ? 1 : 0);
 });
 
 describe('quarantined / skip-only tests stay out of the exit gates (QA RUN-5)', () => {
+  it('restores both runner selection and exit gates when quarantine expires', async () => {
+    const cwd = tmpCwd();
+    writeFileSync(
+      path.join(cwd, 'script.js'),
+      `
+const fs = require('fs');
+fs.writeFileSync('args.json', JSON.stringify(process.argv.slice(2)));
+fs.writeFileSync('out.json', JSON.stringify({ testResults: [{
+  name: 's.test.js', status: 'failed',
+  assertionResults: [{ title: 'alpha', fullName: 'alpha', status: 'failed', ancestorTitles: [] }]
+}] }));
+`,
+    );
+    const run = () =>
+      runLive(['node', 'script.js'], cfg({ runner: 'jest' }), {
+        retries: 0,
+        cwd,
+        applyQuarantine: true,
+      });
+    const [alpha] = (await run()).verdicts;
+    const args = () => JSON.parse(readFileSync(path.join(cwd, 'args.json'), 'utf8'));
+    const quarantine = (expiresAt: string) =>
+      writeFileSync(
+        path.join(cwd, 'flakefinder.quarantine.json'),
+        JSON.stringify({ entries: [{ ...alpha, expiresAt }] }),
+      );
+    quarantine('2099-01-01T00:00:00Z');
+    expect((await run()).finalExitCode).toBe(0);
+    expect(args()).toContain('-t');
+    quarantine('2000-01-01T00:00:00Z');
+    expect((await run()).finalExitCode).toBe(1);
+    expect(args()).not.toContain('-t');
+  }, 60_000);
+
   it('a quarantined flake reported as skipped does not trip --fail-on-flake', async () => {
     const cwd = tmpCwd();
     const script = `

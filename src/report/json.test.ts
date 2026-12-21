@@ -103,12 +103,14 @@ describe('schemaVersion (QA ACT-18)', () => {
     expect(JSON_SCHEMA_VERSION).toBe(1);
     expect(Object.keys(parsed)).toEqual([
       'schemaVersion',
+      'scoringVersion',
       'generatedAt',
       'flakefinderVersion',
       'config',
       'verdicts',
     ]);
     expect(parsed.schemaVersion).toBe(1);
+    expect(parsed.scoringVersion).toBe(1);
     expect(parsed.config).toEqual(cfg);
     expect((parsed.verdicts as unknown[]).length).toBe(1);
   });

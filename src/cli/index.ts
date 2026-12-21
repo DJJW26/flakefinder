@@ -6,13 +6,11 @@ import { runDoctor } from '../doctor.js';
 import { classifyAll } from '../engine/classify.js';
 import { summarizeRuns } from '../engine/runs.js';
 import { renderDashboard } from '../report/html.js';
-import { renderJson } from '../report/json.js';
-import { renderMarkdown } from '../report/markdown.js';
-import { renderTerminal } from '../report/terminal.js';
 import { escapeControlChars } from '../report/text.js';
 import { RUNNER_NAMES, runnerCatalog } from '../runner/catalog.js';
-import type { FlakefinderConfig, ResolvedConfig, RunnerKind, TestVerdict } from '../types.js';
+import type { FlakefinderConfig, RunnerKind } from '../types.js';
 import { FLAKEFINDER_VERSION } from '../types.js';
+import { parseIsoTimestamp } from '../util/iso-timestamp.js';
 import { shouldColor } from './color.js';
 import { registerCi } from './commands/ci.js';
 import { registerIngest } from './commands/ingest.js';
@@ -21,7 +19,15 @@ import { registerRun } from './commands/run.js';
 import { flagInt, type Globals, printStoreWarnings, resolveCfg, storeFor } from './context.js';
 import { openInBrowser } from './open.js';
 
-const PROBLEM_ALWAYS: string[] = ['flaky-confirmed', 'flaky-retry', 'failing', 'new-failure'];
+import { reportFormatNames, reportFormats } from './report-formats.js';
+
+type ReportOptions = {
+  format: string;
+  flakesOnly?: boolean;
+  all?: boolean;
+  threshold?: string;
+  asOf?: string;
+};
 
 /**
  * --cwd must name an existing directory: a typo used to make `report` print
@@ -35,20 +41,6 @@ function checkCwd(dir: string): void {
     throw new Error(`--cwd ${dir} does not exist`);
   }
   if (!isDir) throw new Error(`--cwd ${dir} is not a directory`);
-}
-
-function filterVerdicts(
-  verdicts: TestVerdict[],
-  opts: { all?: boolean; threshold?: number },
-  cfg: ResolvedConfig,
-): TestVerdict[] {
-  if (opts.all) return verdicts;
-  const threshold = opts.threshold ?? cfg.flakeScoreThreshold;
-  return verdicts.filter((v) => {
-    if (PROBLEM_ALWAYS.includes(v.classification)) return true;
-    if (v.classification === 'flaky-suspected') return v.flakeScore >= threshold;
-    return false;
-  });
 }
 
 /**
@@ -148,15 +140,17 @@ export async function main(argv: string[]): Promise<number> {
   program
     .command('report')
     .description('show flake verdicts from accumulated history')
-    .option('--format <fmt>', 'table | json | md', 'table')
+    .option('--format <fmt>', reportFormatNames.join(' | '), 'table')
     .option('--flakes-only', 'problem classes only')
     .option('--all', 'include passing/skipped/gone entries')
     .option('--threshold <n>', 'minimum score for suspected flakes', undefined)
-    .action((opts: { format: string; flakesOnly?: boolean; all?: boolean; threshold?: string }) => {
+    .option('--as-of <timestamp>', 'use retained history and score it at an ISO 8601 timestamp')
+    .action((opts: ReportOptions) => {
       const g = globals();
-      if (opts.format !== 'table' && opts.format !== 'json' && opts.format !== 'md') {
+      const render = reportFormats.get(opts.format);
+      if (!render) {
         console.error(
-          `flakefinder: unknown format "${escapeControlChars(opts.format)}" (table|json|md)`,
+          `flakefinder: unknown format "${escapeControlChars(opts.format)}" (${reportFormatNames.join('|')})`,
         );
         exitCode = 2;
         return;
@@ -170,31 +164,30 @@ export async function main(argv: string[]): Promise<number> {
         }
         threshold = n;
       }
+      const asOf = opts.asOf === undefined ? undefined : parseIsoTimestamp(opts.asOf);
+      if (opts.asOf !== undefined && asOf === undefined) {
+        console.error('flakefinder: report --as-of needs an ISO 8601 timestamp with a timezone');
+        exitCode = 2;
+        return;
+      }
       const cfg = resolveCfg(g);
       const store = storeFor(g, cfg);
-      const verdicts = classifyAll(store.runs(), cfg, (message) =>
-        console.warn(`flakefinder: ${message}`),
+      const runs = store.runs();
+      const verdicts = classifyAll(
+        asOf === undefined ? runs : runs.filter((run) => Date.parse(run.timestamp) <= asOf),
+        cfg,
+        (message) => console.warn(`flakefinder: ${message}`),
+        asOf,
       );
       printStoreWarnings(store);
-      if (opts.format === 'json') {
-        console.log(renderJson(verdicts, cfg));
-        return;
-      }
-      if (opts.format === 'md') {
-        console.log(
-          renderMarkdown(filterVerdicts(verdicts, { all: opts.all, threshold }, cfg), {
-            flakesOnly: !opts.all,
-            allRows: opts.all === true,
-          }),
-        );
-        return;
-      }
       console.log(
-        renderTerminal(verdicts, {
+        render({
+          verdicts,
+          cfg,
+          asOf,
           color: shouldColor(g.color, process.stdout),
           flakesOnly: opts.flakesOnly === true,
           allRows: opts.all === true,
-          // table and md now agree: threshold gates suspected flakes; --all shows everything
           threshold: opts.all === true ? undefined : (threshold ?? cfg.flakeScoreThreshold),
         }),
       );

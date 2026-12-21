@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { TestVerdict } from '../types.js';
-import { computeFixedFlakes, computeNewFlakes } from './diff.js';
+import { computeNewFlakes } from './diff.js';
 
 function verdict(testId: string, classification: TestVerdict['classification']): TestVerdict {
   return {
@@ -53,33 +53,5 @@ describe('computeNewFlakes', () => {
     );
     const current = [verdict('a', 'flaky-confirmed')];
     expect(computeNewFlakes(current, previous)).toEqual(current);
-  });
-});
-
-describe('computeFixedFlakes', () => {
-  it('empty when previous is null', () => {
-    expect(computeFixedFlakes([verdict('a', 'passing')], null)).toEqual([]);
-  });
-});
-
-describe('computeFixedFlakes semantics', () => {
-  it('fixed = previously flaky and now not flaky (passing, failing, or absent)', () => {
-    const previous = [
-      verdict('fixed-now-passing', 'flaky-confirmed'),
-      verdict('degraded-to-failing', 'flaky-retry'),
-      verdict('removed-from-suite', 'flaky-suspected'),
-      verdict('still-flaky', 'flaky-confirmed'),
-    ];
-    const current = [
-      verdict('fixed-now-passing', 'passing'),
-      verdict('degraded-to-failing', 'failing'),
-      verdict('still-flaky', 'flaky-confirmed'),
-    ];
-    const fixed = computeFixedFlakes(current, previous)
-      .map((v) => v.testId)
-      .sort();
-    expect(fixed).toEqual(
-      ['degraded-to-failing', 'fixed-now-passing', 'removed-from-suite'].sort(),
-    );
   });
 });

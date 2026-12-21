@@ -5,7 +5,6 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   anchorConfigPaths,
   CONFIG_FILE_NAME,
-  defaultConfig,
   detectRunner,
   loadConfig,
   readConfigFile,
@@ -51,9 +50,6 @@ describe('resolveConfig defaults (PLAN §6)', () => {
     expect(cfg.liveRetries).toBe(0);
     expect(cfg.maxRuns).toBe(300);
   });
-  it('defaultConfig is empty (defaults come from resolveConfig)', () => {
-    expect(defaultConfig()).toEqual({});
-  });
 });
 
 describe('stripJsonComments', () => {
@@ -94,11 +90,32 @@ describe('loadConfig discovery', () => {
     expect(config.reports).toEqual(['junit.xml']);
     expect(p).toBe(path.join(dir, CONFIG_FILE_NAME));
   });
+  it.each(['directory', 'file'])(
+    'stops at the nearest .git %s after checking its config',
+    (kind) => {
+      const outer = tmpDir();
+      const repo = path.join(outer, 'repo');
+      const cwd = path.join(repo, 'pkg');
+      mkdirSync(cwd, { recursive: true });
+      const marker = path.join(repo, '.git');
+      if (kind === 'directory') mkdirSync(marker);
+      else writeFileSync(marker, 'gitdir: ../metadata/worktrees/repo');
+      const explicit = path.join(outer, CONFIG_FILE_NAME);
+      writeFileSync(explicit, '{"minRuns": 6}');
+      expect(loadConfig(cwd)).toEqual({ config: {}, path: null });
+      expect(loadConfig(repo).path).toBeNull();
+      expect(readConfigFile(explicit).minRuns).toBe(6);
+      writeFileSync(path.join(repo, CONFIG_FILE_NAME), '{"minRuns": 4}');
+      expect(loadConfig(cwd).config.minRuns).toBe(4);
+    },
+  );
   it('walks up to 3 levels', () => {
     const root = tmpDir();
     writeFileSync(path.join(root, CONFIG_FILE_NAME), '{"minRuns": 7}', 'utf8');
-    const deep = path.join(root, 'a', 'b');
-    mkdirSync(deep, { recursive: true });
+    const deep = path.join(root, 'a', 'b', 'c');
+    const deeper = path.join(deep, 'd');
+    mkdirSync(deeper, { recursive: true });
+    expect(loadConfig(deeper).path).toBeNull();
     const { config } = loadConfig(deep);
     expect(config.minRuns).toBe(7);
   });

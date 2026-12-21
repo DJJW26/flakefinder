@@ -1,8 +1,9 @@
 import type { DashboardRun, RunRecord, TestStatus } from '../types.js';
 import { reconcileReportResults } from '../util/project-results.js';
+import { runKey } from '../util/run-key.js';
 import { executedOutcome } from './evidence.js';
 
-type RunGroup = { start: RunRecord; time: number; records: RunRecord[] };
+type RunGroup = { key: string; start: RunRecord; time: number; records: RunRecord[] };
 
 /**
  * Order runs by their earliest timestamp, retaining file order for ties and
@@ -13,7 +14,8 @@ export function groupRuns(records: RunRecord[]): RunGroup[] {
   for (const record of records) {
     const parsed = Date.parse(record.timestamp);
     const time = Number.isFinite(parsed) ? parsed : Number.NEGATIVE_INFINITY;
-    const group = groups.get(record.runId);
+    const key = runKey(record);
+    const group = groups.get(key);
     if (group) {
       if (time < group.time) {
         group.time = time;
@@ -21,7 +23,7 @@ export function groupRuns(records: RunRecord[]): RunGroup[] {
       }
       group.records.push(record);
     } else {
-      groups.set(record.runId, { start: record, time, records: [record] });
+      groups.set(key, { key, start: record, time, records: [record] });
     }
   }
   const ordered = [...groups.values()].sort((a, b) => a.time - b.time);
@@ -52,6 +54,7 @@ export function summarizeRuns(records: RunRecord[], limit: number): DashboardRun
       runId: group.start.runId,
       timestamp: group.start.timestamp,
       commitSha: group.start.commitSha,
+      ...(group.start.environment === undefined ? {} : { environment: group.start.environment }),
       passCount,
       failCount,
     };

@@ -966,7 +966,9 @@ full history when filters hide rows.
 
 `{ schemaVersion, generatedAt, flakefinderVersion, config, verdicts }`
 is the machine-readable report. The CLI writes `flakefinder-report.json`
-in `ci` mode. In the Action, read the file path from `report-json`.
+by default in `ci` mode. **Unreleased.** Use `--json-out <file>` to change
+the path or `--no-json-out` to skip writing it. In the Action, read the
+file path from `report-json`.
 Verdict fields such as failure text are checked for credential patterns.
 
 ### `markdown.ts` — PR comments
@@ -999,7 +1001,9 @@ tricked into breaking out); all dynamic rendering goes through
 tests that feed hostile names (`</script><script>alert(1)</script>`) and
 by QA at 10,000-test scale (0.35 MB, parses clean).
 
-### `gitlab.ts` — GitLab MR notes
+### GitLab merge-request notes
+
+The [GitLab adapter](../src/integrations/gitlab.ts) owns the HTTP requests.
 
 On GitLab CI (detected via `GITLAB_CI` + `CI_API_V4_URL` +
 `CI_PROJECT_ID` + `CI_MERGE_REQUEST_IID` + a user-provided `GITLAB_TOKEN`),
@@ -1094,8 +1098,7 @@ The Action is the same pipeline, wired into GitHub's machinery:
    Each run records the baseline it used (with its run id) in
    `action-baseline.json`, so a rerun can reuse its original comparison.
    The per-stream archive retains up to `history-max-runs` baselines.
-   `computeFixedFlakes` identifies flakes that dropped out of the current
-   set. The store records the baseline before writing the fresh snapshot,
+   The store records the baseline before writing the fresh snapshot,
    with both updates serialized under the history lock.
 5. **Outputs** (`flaky-count`, `new-flaky-count`, `failing-count`,
    `report-json`) for downstream workflow steps.

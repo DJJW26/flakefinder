@@ -14578,7 +14578,7 @@ var require_fetch = __commonJS({
       fetchParams.controller.resume = async () => {
         while (true) {
           let bytes;
-          let isFailure;
+          let isFailure2;
           try {
             const { done, value } = await fetchParams.controller.next();
             if (isAborted(fetchParams)) {
@@ -14590,7 +14590,7 @@ var require_fetch = __commonJS({
               bytes = void 0;
             } else {
               bytes = err;
-              isFailure = true;
+              isFailure2 = true;
             }
           }
           if (bytes === void 0) {
@@ -14599,7 +14599,7 @@ var require_fetch = __commonJS({
             return;
           }
           timingInfo.decodedBodySize += bytes?.byteLength ?? 0;
-          if (isFailure) {
+          if (isFailure2) {
             fetchParams.controller.terminate(bytes);
             return;
           }
@@ -58624,11 +58624,11 @@ var require_diff = __commonJS({
     var diff = (version1, version22) => {
       const v1 = parse4(version1, null, true);
       const v2 = parse4(version22, null, true);
-      const comparison = v1.compare(v2);
-      if (comparison === 0) {
+      const comparison2 = v1.compare(v2);
+      if (comparison2 === 0) {
         return null;
       }
-      const v1Higher = comparison > 0;
+      const v1Higher = comparison2 > 0;
       const highVersion = v1Higher ? v1 : v2;
       const lowVersion = v1Higher ? v2 : v1;
       const highHasPre = !!highVersion.prerelease.length;
@@ -129033,6 +129033,7 @@ var KNOWN_KEYS = /* @__PURE__ */ new Set([
   "retryMode",
   "timeoutSeconds"
 ]);
+var RETRY_MODES = ["auto", "failed", "full"];
 function describe(v) {
   if (typeof v === "string") return `"${v}" (string)`;
   if (v === null) return "null";
@@ -129108,7 +129109,7 @@ function validateConfig(config) {
     problems.push(`failOnFlakes: expected boolean, got ${describe(c.failOnFlakes)}`);
   }
   if (c.retryMode !== void 0) {
-    const modes = ["auto", "failed", "full"];
+    const modes = RETRY_MODES;
     if (typeof c.retryMode !== "string" || !modes.includes(c.retryMode)) {
       problems.push(`retryMode: expected one of ${modes.join("|")}, got ${describe(c.retryMode)}`);
     }
@@ -129184,7 +129185,7 @@ function loadConfig(cwd) {
       return { config: readConfigFile(candidate), path: candidate };
     }
     const parent2 = import_node_path2.default.dirname(dir2);
-    if (parent2 === dir2) break;
+    if (parent2 === dir2 || (0, import_node_fs4.existsSync)(import_node_path2.default.join(dir2, ".git"))) break;
     dir2 = parent2;
   }
   return { config: {}, path: null };
@@ -129208,7 +129209,7 @@ function isFlakyVerdict(verdict) {
 // src/util/project-results.ts
 var statusSeverity = { skip: 0, pass: 1, fail: 2, error: 3 };
 function attemptKey(record) {
-  return JSON.stringify([record.runId, record.attempt]);
+  return JSON.stringify([record.runId, record.attempt, record.environment]);
 }
 function groupKind(result, report) {
   if (result.playwrightProject !== void 0) return "project";
@@ -129289,6 +129290,11 @@ function reconcileReportResults(records, warn) {
   });
 }
 
+// src/util/run-key.ts
+function runKey(run) {
+  return run.environment === void 0 ? `:${run.runId}` : JSON.stringify([run.environment, run.runId]);
+}
+
 // src/engine/evidence.ts
 var STATUSES = /* @__PURE__ */ new Set(["pass", "fail", "skip", "error"]);
 function executionStatuses(r) {
@@ -129322,7 +129328,8 @@ function groupRuns(records) {
   for (const record of records) {
     const parsed = Date.parse(record.timestamp);
     const time = Number.isFinite(parsed) ? parsed : Number.NEGATIVE_INFINITY;
-    const group = groups.get(record.runId);
+    const key = runKey(record);
+    const group = groups.get(key);
     if (group) {
       if (time < group.time) {
         group.time = time;
@@ -129330,7 +129337,7 @@ function groupRuns(records) {
       }
       group.records.push(record);
     } else {
-      groups.set(record.runId, { start: record, time, records: [record] });
+      groups.set(key, { key, start: record, time, records: [record] });
     }
   }
   const ordered = [...groups.values()].sort((a, b) => a.time - b.time);
@@ -129359,6 +129366,7 @@ function summarizeRuns(records, limit) {
       runId: group.start.runId,
       timestamp: group.start.timestamp,
       commitSha: group.start.commitSha,
+      ...group.start.environment === void 0 ? {} : { environment: group.start.environment },
       passCount,
       failCount
     };
@@ -129426,6 +129434,7 @@ function collectHistories(sortedRuns, warn) {
           ...aggregateStatus === void 0 ? {} : { aggregateStatus, reportedFlaky },
           ...r.independentRepeats ? { repeatBoundary: { first: sub === firstExecuted, last: sub === lastExecuted } } : {},
           commitSha: run.commitSha,
+          ...run.environment === void 0 ? {} : { environment: run.environment },
           message: r.message,
           durationMs: sub === durationIndex ? r.durationMs ?? void 0 : void 0
         });
@@ -129561,71 +129570,135 @@ function confidenceFor(classification, perRun, executions, cfg) {
   }
 }
 var SLOW_RELATIVE_FLOOR_MS = 100;
+function scoreEnvironment(observations, cfg, recentRunIds, now) {
+  const collapsed = collapsePerAttempt(observations);
+  const perRun = collapsePerRun(collapsed);
+  const lastObs = observations[observations.length - 1];
+  const sameShaFlips = countSameShaFlips(collapsed);
+  const retryRescues = countRetryRescues(collapsed);
+  const confirmed = sameShaFlips > 0 || retryRescues === 0 && collapsed.some((o) => o.reportedFlaky);
+  const dc = directionChanges(collapsed);
+  const seenRecently = observations.some((o) => recentRunIds.has(runKey(o)));
+  const bothFamilies = collapsed.some((o) => isFail(o.status)) && collapsed.some((o) => !isFail(o.status));
+  const classification = classify({
+    seenRecently,
+    perRun,
+    bothFamilies,
+    confirmed,
+    retryRescues,
+    directionChanges: dc.changes,
+    cfg
+  });
+  const score = bothFamilies ? flakeScore({
+    confirmed,
+    retryRescues,
+    directionChanges: dc.changes,
+    runsObserved: perRun.length,
+    lastChangeAt: dc.lastChangeAt,
+    now
+  }) : 0;
+  const tags3 = [];
+  if (!seenRecently) tags3.push("long-unseen");
+  const firstHalf = perRun.slice(0, Math.floor(perRun.length / 2));
+  const lastWindow = perRun.slice(-RECENT_WINDOW);
+  if (firstHalf.some((o) => isFail(o.status)) && lastWindow.length > 0 && lastWindow.every((o) => !isFail(o.status))) {
+    tags3.push("recently-fixed");
+  }
+  return {
+    environment: lastObs.environment ?? null,
+    lastObs,
+    lastStatus: lastObs.aggregateStatus ?? lastObs.status,
+    classification,
+    flakeScore: score,
+    tags: tags3,
+    confidence: confidenceFor(classification, perRun, collapsed, cfg),
+    runsObserved: perRun.length,
+    sameShaFlips,
+    retryRescues,
+    directionChanges: dc.changes,
+    collapsed
+  };
+}
+var CLASS_PRECEDENCE = {
+  "flaky-confirmed": 7,
+  "flaky-retry": 6,
+  "flaky-suspected": 5,
+  failing: 4,
+  "new-failure": 3,
+  passing: 2,
+  skipped: 1,
+  gone: 0
+};
+function compareEnvironments(a, b) {
+  return CLASS_PRECEDENCE[b.classification] - CLASS_PRECEDENCE[a.classification] || b.flakeScore - a.flakeScore || b.lastObs.timestamp.localeCompare(a.lastObs.timestamp);
+}
+function hasEnvironmentSpecificFailure(environments) {
+  const passingShas = new Set(
+    environments.filter(
+      (v) => v.environment !== null && v.classification === "passing" && v.lastStatus === "pass"
+    ).map((v) => v.lastObs.commitSha)
+  );
+  return environments.some(
+    (v) => v.environment !== null && (v.classification === "failing" || v.classification === "new-failure") && isFail(v.lastStatus) && !!v.lastObs.commitSha && passingShas.has(v.lastObs.commitSha)
+  );
+}
 function classifyAll(runs, cfg, warn, now = Date.now()) {
   if (runs.length === 0) return [];
   const groups = groupRuns(runs);
   const sorted = groups.flatMap((group) => group.records);
-  const runOrder = groups.filter((group) => group.records.some((record) => record.results.length > 0)).map((group) => group.start.runId);
+  const runOrder = groups.filter((group) => group.records.some((record) => record.results.length > 0)).map((group) => group.key);
   const recentRunIds = new Set(runOrder.slice(-GONE_AFTER_RUNS));
   const histories = collectHistories(sorted, warn);
   const verdicts = histories.map((h) => {
-    const collapsed = collapsePerAttempt(h.observations);
-    const perRun = collapsePerRun(collapsed);
+    const byEnvironment = /* @__PURE__ */ new Map();
+    for (const observation of h.observations) {
+      const observations = byEnvironment.get(observation.environment) ?? [];
+      observations.push(observation);
+      byEnvironment.set(observation.environment, observations);
+    }
+    const environments = [...byEnvironment.values()].map(
+      (observations) => scoreEnvironment(observations, cfg, recentRunIds, now)
+    );
+    const primary = environments.reduce(
+      (best, score) => compareEnvironments(best, score) <= 0 ? best : score
+    );
+    const collapsed = environments.length === 1 ? primary.collapsed : environments.flatMap((v) => v.collapsed);
     const lastObs = h.observations[h.observations.length - 1];
-    const sameShaFlips = countSameShaFlips(collapsed);
-    const retryRescues = countRetryRescues(collapsed);
-    const confirmed = sameShaFlips > 0 || retryRescues === 0 && collapsed.some((o) => o.reportedFlaky);
-    const dc = directionChanges(collapsed);
-    const seenRecently = h.observations.some((o) => recentRunIds.has(o.runId));
-    const bothFamilies = collapsed.some((o) => isFail(o.status)) && collapsed.some((o) => !isFail(o.status));
-    const classification = classify({
-      seenRecently,
-      perRun,
-      bothFamilies,
-      confirmed,
-      retryRescues,
-      directionChanges: dc.changes,
-      cfg
-    });
-    const lastFail = [...collapsed].reverse().find((o) => isFail(o.status));
-    const score = bothFamilies ? flakeScore({
-      confirmed,
-      retryRescues,
-      directionChanges: dc.changes,
-      runsObserved: perRun.length,
-      lastChangeAt: dc.lastChangeAt,
-      now
-    }) : 0;
+    const lastFail = [...primary.collapsed].reverse().find((o) => isFail(o.status));
     const { medianMs, p95Ms } = durationStats(collapsed);
     const passes = collapsed.filter((o) => !isFail(o.status)).length;
-    const tags3 = [];
-    if (!seenRecently) tags3.push("long-unseen");
-    const firstHalf = perRun.slice(0, Math.floor(perRun.length / 2));
-    const lastWindow = perRun.slice(-RECENT_WINDOW);
-    if (firstHalf.some((o) => isFail(o.status)) && lastWindow.length > 0 && lastWindow.every((o) => !isFail(o.status))) {
-      tags3.push("recently-fixed");
-    }
+    const breakdown = byEnvironment.size === 1 && byEnvironment.has(void 0) ? void 0 : environments.map(
+      ({ environment, classification, flakeScore: flakeScore2, runsObserved, lastStatus }) => ({
+        environment,
+        classification,
+        flakeScore: flakeScore2,
+        runsObserved,
+        lastStatus
+      })
+    );
     return {
       testId: h.testId,
       suite: h.suite,
       name: h.name,
       ...h.file === void 0 ? {} : { file: h.file },
       ...h.reportScope === void 0 ? {} : { reportScope: h.reportScope },
-      classification,
-      tags: tags3,
-      flakeScore: score,
-      confidence: confidenceFor(classification, perRun, collapsed, cfg),
+      classification: primary.classification,
+      tags: primary.tags,
+      flakeScore: primary.flakeScore,
+      confidence: primary.confidence,
       // over executions (retry attempts included), so a rescued run reads 50%
       passRate: collapsed.length === 0 ? 0 : passes / collapsed.length,
-      runsObserved: perRun.length,
+      runsObserved: environments.reduce((total, v) => total + v.runsObserved, 0),
       lastStatus: lastObs.aggregateStatus ?? lastObs.status,
       lastSeen: lastObs.timestamp,
       lastMessage: lastFail?.message,
       medianDurationMs: medianMs,
       p95DurationMs: p95Ms,
-      sameShaFlips,
-      retryRescues,
-      directionChanges: dc.changes
+      sameShaFlips: environments.reduce((total, v) => total + v.sameShaFlips, 0),
+      retryRescues: environments.reduce((total, v) => total + v.retryRescues, 0),
+      directionChanges: environments.reduce((total, v) => total + v.directionChanges, 0),
+      ...breakdown === void 0 ? {} : { environments: breakdown },
+      ...environments.length > 1 && hasEnvironmentSpecificFailure(environments) ? { environmentSpecificFailure: true } : {}
     };
   });
   const perSuite = /* @__PURE__ */ new Map();
@@ -129648,6 +129721,12 @@ function classifyAll(runs, cfg, warn, now = Date.now()) {
     if (slowAbsolute || slowRelative) v.tags.push("slow");
   }
   return verdicts;
+}
+
+// src/engine/diff.ts
+function computeNewFlakes(current, previous) {
+  const prevFlaky = new Set((previous ?? []).filter((v) => isFlakyVerdict(v)).map((v) => v.testId));
+  return current.filter((v) => isFlakyVerdict(v) && !prevFlaky.has(v.testId));
 }
 
 // src/parsers/index.ts
@@ -129682,12 +129761,28 @@ function globToRegExp(pattern, caseInsensitive) {
 function expandBareReportPattern(pattern) {
   return pattern.includes("/") ? pattern : `**/${pattern}`;
 }
+var MAX_ALTERNATIVES = 64;
 function normalizeGlob(pattern) {
-  return expandBareReportPattern(pattern.replace(/\\/g, "/").replace(/^\.\//, ""));
+  const glob = expandBareReportPattern(pattern.replace(/\\/g, "/").replace(/^\.\//, ""));
+  let prefixes = [""];
+  let offset = 0;
+  for (const match3 of glob.matchAll(/\{([^{}/]+)\}|[{}]/g)) {
+    const group = match3[1];
+    if (!group) return [glob];
+    const choices = group.split(",", MAX_ALTERNATIVES + 1);
+    if (choices.length < 2 || choices.includes("") || prefixes.length * choices.length > MAX_ALTERNATIVES) {
+      return [glob];
+    }
+    const literal = glob.slice(offset, match3.index);
+    prefixes = prefixes.flatMap((prefix3) => choices.map((choice) => prefix3 + literal + choice));
+    offset = match3.index + match3[0].length;
+  }
+  return offset === 0 ? [glob] : prefixes.map((prefix3) => prefix3 + glob.slice(offset));
 }
 function matchesReportGlob(relativePath, pattern) {
-  return globToRegExp(normalizeGlob(pattern), process.platform === "win32").test(
-    relativePath.replace(/\\/g, "/")
+  const file = relativePath.replace(/\\/g, "/");
+  return normalizeGlob(pattern).some(
+    (glob) => globToRegExp(glob, process.platform === "win32").test(file)
   );
 }
 
@@ -131614,6 +131709,63 @@ function redact(text2) {
   return out;
 }
 
+// src/report/classification.ts
+var CLASS_META = {
+  "flaky-confirmed": {
+    terminal: { label: "FLAKY (confirmed)", colorCode: "31" },
+    markdown: "flaky \u2705\u274C",
+    dashboard: { label: "Flaky (confirmed)", short: "Flaky", color: "confirmed" },
+    failure: false
+  },
+  "flaky-retry": {
+    terminal: { label: "FLAKY (retry-rescued)", colorCode: "33" },
+    markdown: "flaky \u{1F501}",
+    dashboard: { label: "Flaky (retry-rescued)", short: "Retry-rescued", color: "retry" },
+    failure: false
+  },
+  "flaky-suspected": {
+    terminal: { label: "FLAKY (suspected)", colorCode: "33" },
+    markdown: "flaky \u2753",
+    dashboard: { label: "Flaky (suspected)", short: "Suspected", color: "suspected" },
+    failure: false
+  },
+  failing: {
+    terminal: { label: "FAILING", colorCode: "31" },
+    markdown: "failing",
+    dashboard: { label: "Failing", short: "Failing", color: "failing" },
+    failure: true
+  },
+  "new-failure": {
+    terminal: { label: "NEW FAILURE", colorCode: "35" },
+    markdown: "new failure",
+    dashboard: { label: "New failure", short: "New failure", color: "newfail" },
+    failure: true
+  },
+  passing: {
+    terminal: { label: "PASSING", colorCode: "32" },
+    markdown: "passing",
+    dashboard: { label: "Passing", short: "Passing", color: "passing" },
+    failure: false
+  },
+  skipped: {
+    terminal: { label: "SKIPPED", colorCode: "90" },
+    markdown: "skipped",
+    dashboard: { label: "Skipped", short: "Skipped", color: "skipped" },
+    failure: false
+  },
+  gone: {
+    terminal: { label: "GONE", colorCode: "90" },
+    markdown: "gone",
+    dashboard: { label: "Gone", short: "Gone", color: "gone" },
+    failure: false
+  }
+};
+var CLASS_ORDER = Object.keys(CLASS_META);
+var PROBLEM_CLASSES = CLASS_ORDER.filter(
+  (classification) => isFlakyVerdict({ classification }) || CLASS_META[classification].failure
+);
+var OTHER_CLASSES = CLASS_ORDER.filter((c) => !PROBLEM_CLASSES.includes(c));
+
 // src/report/text.ts
 var CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g;
 function escapeControlChars(s) {
@@ -131642,13 +131794,27 @@ function redactData(data) {
       const file = v.file === void 0 ? void 0 : escapeControlChars(redact(v.file));
       const reportScope2 = v.reportScope === void 0 ? void 0 : escapeControlChars(redact(v.reportScope));
       const lastMessage = v.lastMessage ? escapeControlCharsMultiline(redact(v.lastMessage)) : v.lastMessage;
-      if (name === v.name && suite === v.suite && file === v.file && reportScope2 === v.reportScope && lastMessage === v.lastMessage)
+      const environments = v.environments?.map((entry) => ({
+        ...entry,
+        environment: entry.environment === null ? null : escapeControlChars(redact(entry.environment))
+      }));
+      if (name === v.name && suite === v.suite && file === v.file && reportScope2 === v.reportScope && lastMessage === v.lastMessage && environments === void 0)
         return v;
-      return { ...v, name, suite, file, reportScope: reportScope2, lastMessage };
+      return {
+        ...v,
+        name,
+        suite,
+        file,
+        reportScope: reportScope2,
+        lastMessage,
+        ...environments === void 0 ? {} : { environments }
+      };
     }),
-    runs: data.runs.map(
-      (r) => r.commitSha === void 0 ? r : { ...r, commitSha: escapeControlChars(r.commitSha) }
-    )
+    runs: data.runs.map((r) => ({
+      ...r,
+      ...r.commitSha === void 0 ? {} : { commitSha: escapeControlChars(r.commitSha) },
+      ...r.environment === void 0 ? {} : { environment: escapeControlChars(redact(r.environment)) }
+    }))
   };
 }
 function embedJson(data) {
@@ -132243,17 +132409,17 @@ ${lightTokens}    }
     *, *::before, *::after { transition: none !important; }
   }
 `;
+  const dashboardClasses = Object.fromEntries(
+    CLASS_ORDER.map((key, rank) => [key, { ...CLASS_META[key].dashboard, rank }])
+  );
+  const classChips = CLASS_ORDER.map((key) => {
+    const { color, label: label2 } = CLASS_META[key].dashboard;
+    return `  <button type="button" class="chip k-${color}" data-cls="${key}" aria-pressed="false"><span class="cnt" id="cnt-${key}">0</span><span class="lbl">${label2}</span></button>`;
+  }).join("\n");
   const chips = String.raw`
 <nav id="ff-chips" class="chips card" aria-label="Summary filters">
   <button type="button" class="chip k-total" data-clear="1" aria-pressed="false"><span class="cnt" id="cnt-total">0</span><span class="lbl">Tests tracked</span></button>
-  <button type="button" class="chip k-confirmed" data-cls="flaky-confirmed" aria-pressed="false"><span class="cnt" id="cnt-flaky-confirmed">0</span><span class="lbl">Flaky (confirmed)</span></button>
-  <button type="button" class="chip k-retry" data-cls="flaky-retry" aria-pressed="false"><span class="cnt" id="cnt-flaky-retry">0</span><span class="lbl">Flaky (retry-rescued)</span></button>
-  <button type="button" class="chip k-suspected" data-cls="flaky-suspected" aria-pressed="false"><span class="cnt" id="cnt-flaky-suspected">0</span><span class="lbl">Flaky (suspected)</span></button>
-  <button type="button" class="chip k-failing" data-cls="failing" aria-pressed="false"><span class="cnt" id="cnt-failing">0</span><span class="lbl">Failing</span></button>
-  <button type="button" class="chip k-newfail" data-cls="new-failure" aria-pressed="false"><span class="cnt" id="cnt-new-failure">0</span><span class="lbl">New failure</span></button>
-  <button type="button" class="chip k-passing" data-cls="passing" aria-pressed="false"><span class="cnt" id="cnt-passing">0</span><span class="lbl">Passing</span></button>
-  <button type="button" class="chip k-skipped" data-cls="skipped" aria-pressed="false"><span class="cnt" id="cnt-skipped">0</span><span class="lbl">Skipped</span></button>
-  <button type="button" class="chip k-gone" data-cls="gone" aria-pressed="false"><span class="cnt" id="cnt-gone">0</span><span class="lbl">Gone</span></button>
+${classChips}
   <span class="chip-sep" aria-hidden="true"></span>
   <button type="button" class="chip k-slow" data-tag="slow" aria-pressed="false"><span class="cnt" id="cnt-slow">0</span><span class="lbl">Slow</span></button>
   <button type="button" class="chip k-fixed" data-tag="recently-fixed" aria-pressed="false"><span class="cnt" id="cnt-recently-fixed">0</span><span class="lbl">Recently fixed</span></button>
@@ -132363,6 +132529,10 @@ ${lightTokens}    }
         <div class="tile accent-yellow"><span>Direction &Delta;</span><b id="ff-dr-dirs">0</b></div>
       </div>
     </div>
+    <div class="dr-msg-block" id="ff-dr-env-block" hidden>
+      <h3 id="ff-dr-env-heading">Execution environments</h3>
+      <pre id="ff-dr-env"></pre>
+    </div>
     <div class="dr-msg-block" id="ff-dr-msg-block">
       <h3>Last failure message</h3>
       <pre id="ff-dr-msg"></pre>
@@ -132403,17 +132573,7 @@ ${lightTokens}    }
   var runs = Array.isArray(data.runs) ? data.runs : [];
 
   // ---------- lookup maps ----------
-  var CLS = {
-    'flaky-confirmed': { label: 'Flaky (confirmed)', short: 'Flaky', color: 'confirmed' },
-    'flaky-retry': { label: 'Flaky (retry-rescued)', short: 'Retry-rescued', color: 'retry' },
-    'flaky-suspected': { label: 'Flaky (suspected)', short: 'Suspected', color: 'suspected' },
-    'failing': { label: 'Failing', short: 'Failing', color: 'failing' },
-    'new-failure': { label: 'New failure', short: 'New failure', color: 'newfail' },
-    'passing': { label: 'Passing', short: 'Passing', color: 'passing' },
-    'skipped': { label: 'Skipped', short: 'Skipped', color: 'skipped' },
-    'gone': { label: 'Gone', short: 'Gone', color: 'gone' }
-  };
-  var RANK = { 'flaky-confirmed': 0, 'flaky-retry': 1, 'flaky-suspected': 2, 'failing': 3, 'new-failure': 4, 'passing': 5, 'skipped': 6, 'gone': 7 };
+  var CLS = Object.assign(Object.create(null), ${embedJson(dashboardClasses)});
   var TAG_CLS = { slow: 'tag-slow', 'recently-fixed': 'tag-fixed', 'long-unseen': 'tag-long' };
   var STATUS_CLS = { pass: 'st-pass', fail: 'st-fail', error: 'st-error', skip: 'st-skip' };
 
@@ -132547,7 +132707,7 @@ ${lightTokens}    }
     runs: function (x) { return x.runsObserved; },
     pass: function (x) { return clamp01(x.passRate); },
     median: function (x) { return x.medianDurationMs == null ? -1 : x.medianDurationMs; },
-    'class': function (x) { return RANK[x.classification] !== undefined ? RANK[x.classification] : 99; },
+    'class': function (x) { return CLS[x.classification] ? CLS[x.classification].rank : 99; },
     name: function (x) { return (x.suite + ' / ' + x.name).toLowerCase(); }
   };
   function currentRows() {
@@ -132890,6 +133050,18 @@ ${lightTokens}    }
     tile('ff-dr-resc', String(v.retryRescues || 0), (v.retryRescues || 0) > 0);
     tile('ff-dr-dirs', String(v.directionChanges || 0), (v.directionChanges || 0) > 0);
 
+    var envBlock = $('ff-dr-env-block');
+    if (envBlock) {
+      var environments = v.environments || [];
+      envBlock.hidden = environments.length === 0;
+      $('ff-dr-env-heading').textContent = v.environmentSpecificFailure
+        ? 'Environment-specific failure' : 'Execution environments';
+      $('ff-dr-env').textContent = environments.map(function (entry) {
+        var name = entry.environment === null ? 'Unspecified' : entry.environment;
+        var cls = CLS[entry.classification] || CLS.passing;
+        return name + ' · ' + cls.label + ' · last: ' + entry.lastStatus;
+      }).join('\\n');
+    }
     var msgBlock = $('ff-dr-msg-block');
     var msgPre = $('ff-dr-msg');
     if (msgBlock && msgPre) {
@@ -133044,6 +133216,9 @@ ${hasVerdicts ? drawerMarkup : ""}
 </html>`;
 }
 
+// src/engine/scoring-version.ts
+var SCORING_VERSION = 1;
+
 // src/types.ts
 var FLAKEFINDER_VERSION = "1.2.3";
 
@@ -133087,10 +133262,12 @@ function exportConfig(cfg) {
     ...cfg.reportScopes === void 0 ? {} : { reportScopes: redactScopes(cfg.reportScopes) }
   };
 }
-function renderJson(verdicts, cfg) {
+function renderJson(verdicts, cfg, evaluatedAt) {
   const payload = {
     schemaVersion: JSON_SCHEMA_VERSION,
+    scoringVersion: SCORING_VERSION,
     generatedAt: (/* @__PURE__ */ new Date()).toISOString(),
+    ...evaluatedAt === void 0 ? {} : { evaluatedAt: new Date(evaluatedAt).toISOString() },
     flakefinderVersion: FLAKEFINDER_VERSION,
     config: exportConfig(cfg),
     verdicts: verdicts.map((v) => {
@@ -133099,9 +133276,21 @@ function renderJson(verdicts, cfg) {
       const file = v.file === void 0 ? void 0 : redact(v.file);
       const reportScope2 = v.reportScope === void 0 ? void 0 : redact(v.reportScope);
       const lastMessage = v.lastMessage ? redact(v.lastMessage) : v.lastMessage;
-      if (name === v.name && suite === v.suite && file === v.file && reportScope2 === v.reportScope && lastMessage === v.lastMessage)
+      const environments = v.environments?.map((entry) => ({
+        ...entry,
+        environment: entry.environment === null ? null : redact(entry.environment)
+      }));
+      if (name === v.name && suite === v.suite && file === v.file && reportScope2 === v.reportScope && lastMessage === v.lastMessage && environments === void 0)
         return v;
-      return { ...v, name, suite, file, reportScope: reportScope2, lastMessage };
+      return {
+        ...v,
+        name,
+        suite,
+        file,
+        reportScope: reportScope2,
+        lastMessage,
+        ...environments === void 0 ? {} : { environments }
+      };
     })
   };
   return JSON.stringify(payload, null, 2);
@@ -133122,25 +133311,8 @@ function fenceFor(content) {
   for (const m of content.matchAll(/`+/g)) longest = Math.max(longest, m[0].length);
   return "`".repeat(Math.max(3, longest + 1));
 }
-function classLabel(v) {
-  switch (v.classification) {
-    case "flaky-confirmed":
-      return "flaky \u2705\u274C";
-    case "flaky-retry":
-      return "flaky \u{1F501}";
-    case "flaky-suspected":
-      return "flaky \u2753";
-    case "failing":
-      return "failing";
-    case "new-failure":
-      return "new failure";
-    case "passing":
-      return "passing";
-    case "skipped":
-      return "skipped";
-    case "gone":
-      return "gone";
-  }
+function isFailure(v) {
+  return CLASS_META[v.classification]?.failure === true;
 }
 function table(rows) {
   const lines = [
@@ -133149,7 +133321,7 @@ function table(rows) {
   ];
   for (const { v, delta } of rows) {
     lines.push(
-      `| ${cell(v.name, 60)} | ${cell(v.suite, 40)} | ${classLabel(v)} | ${v.flakeScore} | ${v.confidence}% | ${delta} |`
+      `| ${cell(v.name, 60)} | ${cell(v.suite, 40)} | ${CLASS_META[v.classification].markdown} | ${v.flakeScore} | ${v.confidence}% | ${delta} |`
     );
   }
   return lines.join("\n");
@@ -133163,9 +133335,7 @@ function buildPrComment(verdicts, previous, opts = {}) {
   const prevScore = new Map((previous ?? []).map((v) => [v.testId, v.flakeScore]));
   const flaky = verdicts.filter(isFlakyVerdict).sort((a, b) => b.flakeScore - a.flakeScore);
   const newFlakes = flaky.filter((v) => !prevFlaky.has(v.testId));
-  const failing = verdicts.filter(
-    (v) => v.classification === "failing" || v.classification === "new-failure"
-  );
+  const failing = verdicts.filter(isFailure);
   const deltaOf = (v) => {
     if (!previous) return "\u2014";
     if (!prevFlaky.has(v.testId)) return "**new**";
@@ -133393,9 +133563,9 @@ function lastRuns(records, maxRuns) {
   const kept = /* @__PURE__ */ new Set();
   for (let i = records.length - 1; i >= 0 && kept.size < maxRuns; i--) {
     const record = records[i];
-    if (record.results.length > 0) kept.add(record.runId);
+    if (record.results.length > 0) kept.add(runKey(record));
   }
-  const retained = records.filter((r) => kept.has(r.runId));
+  const retained = records.filter((r) => kept.has(runKey(r)));
   return retained.length === records.length ? records : retained;
 }
 function isJsonObject2(value) {
@@ -133412,7 +133582,7 @@ function isTestResult(result) {
 }
 function hasValidRunData(record) {
   return typeof record.runId === "string" && typeof record.timestamp === "string" && // Older or hand-authored history can omit execution metadata.
-  (record.attempt === void 0 || Number.isInteger(record.attempt)) && isOptionalString(record.commitSha) && isOptionalString(record.branch) && isOptionalString(record.ciRunId) && isOptionalString(record.reportFile) && Array.isArray(record.results) && record.results.every(isTestResult);
+  (record.attempt === void 0 || Number.isInteger(record.attempt)) && isOptionalString(record.commitSha) && isOptionalString(record.branch) && isOptionalString(record.ciRunId) && isOptionalString(record.environment) && isOptionalString(record.reportFile) && Array.isArray(record.results) && record.results.every(isTestResult);
 }
 var HistoryStore = class _HistoryStore {
   constructor(storeDir, onWarning) {
@@ -133649,10 +133819,6 @@ var HistoryStore = class _HistoryStore {
     } catch {
     }
   }
-  loadAll() {
-    this.ensureLoaded();
-    return [...this.records];
-  }
   runs() {
     this.ensureLoaded();
     return [...this.records];
@@ -133813,8 +133979,8 @@ var HistoryStore = class _HistoryStore {
     );
   }
   /**
-   * Keep only the last `maxRuns` RUNS (distinct runIds — one `run` with
-   * retries writes one record per attempt, all sharing a runId, and they are
+   * Keep only the last `maxRuns` RUNS (one `run` with
+   * retries writes one record per attempt, all sharing an invocation, and they are
    * kept or dropped together); rewrite the file atomically.
    * Re-reads the file FRESH inside the lock: a stale in-memory snapshot
    * would silently delete records another process appended between our load
@@ -133895,6 +134061,7 @@ var HistoryStore = class _HistoryStore {
 function baselinePath(storeDir) {
   return import_node_path7.default.join(storeDir, "action-baseline.json");
 }
+var LEGACY_SCORING_VERSION = 1;
 function validBaselineEntry(value) {
   if (!value || typeof value !== "object") return false;
   const entry = value;
@@ -133908,6 +134075,23 @@ function writeJsonAtomically(file, value) {
   } finally {
     (0, import_node_fs9.rmSync)(temporary, { force: true });
   }
+}
+function scoringVersionOf({
+  scoringVersion = LEGACY_SCORING_VERSION
+}) {
+  return scoringVersion;
+}
+function comparison(previous, source, warnings, version5 = previous?.[0] ? scoringVersionOf(previous[0]) : SCORING_VERSION) {
+  if (previous === null) return { previous, source, warnings };
+  if (!Number.isSafeInteger(version5) || version5 < 1 || source !== "earlier-attempt" && previous.some((row) => scoringVersionOf(row) !== version5)) {
+    warnings.push("unreadable or mixed scoring versions \u2014 treating this as a first run");
+    return { previous: null, source, warnings };
+  }
+  if (version5 === SCORING_VERSION) return { previous, source, warnings };
+  warnings.push(
+    `scoring version changed from ${version5} to ${SCORING_VERSION} \u2014 establishing a fresh baseline; no flakes counted as new this run`
+  );
+  return { previous, source, warnings, incompatibleScoringVersion: version5 };
 }
 function readJson(file) {
   if (!(0, import_node_fs9.existsSync)(file)) return null;
@@ -133935,14 +134119,14 @@ function resolveBaseline(storeDir, runId, file = baselinePath(storeDir)) {
     warnings.push("recorded baseline unreadable; treating this as a first run");
   } else if (runId !== "" && rec?.runId === runId) {
     if (validBaselineEntry(rec)) {
-      previous = rec.previous;
-      source = "earlier-attempt";
+      return comparison(rec.previous, "earlier-attempt", warnings, scoringVersionOf(rec));
     } else {
       warnings.push("recorded baseline unreadable; treating this as a first run");
     }
   } else {
     const earlier = runId !== "" && Array.isArray(rec?.recent) ? rec.recent.find((entry) => validBaselineEntry(entry) && entry.runId === runId) : void 0;
-    if (earlier) return { previous: earlier.previous, source: "earlier-attempt", warnings };
+    if (earlier)
+      return comparison(earlier.previous, "earlier-attempt", warnings, scoringVersionOf(earlier));
     const snap = readJson(snapshotPath(storeDir));
     if (snap?.ok && usableVerdicts(snap.value)) {
       previous = snap.value;
@@ -133951,12 +134135,12 @@ function resolveBaseline(storeDir, runId, file = baselinePath(storeDir)) {
       warnings.push("previous verdict snapshot unreadable \u2014 treating this as a first run");
     }
   }
-  return { previous, source, warnings };
+  return comparison(previous, source, warnings);
 }
-function recordBaseline(storeDir, runId, previous, file = baselinePath(storeDir), keepRecent = 0) {
+function recordBaseline(storeDir, runId, previous, file = baselinePath(storeDir), keepRecent = 0, scoringVersion = SCORING_VERSION) {
   if (runId === "") return;
   (0, import_node_fs9.mkdirSync)(import_node_path7.default.dirname(file), { recursive: true });
-  const record = { runId, previous: compactBaseline(previous) };
+  const record = { runId, scoringVersion, previous: compactBaseline(previous) };
   if (keepRecent > 0) {
     const saved = readJson(file);
     if (saved?.ok && validBaselineEntry(saved.value)) {
@@ -133965,7 +134149,11 @@ function recordBaseline(storeDir, runId, previous, file = baselinePath(storeDir)
         prior,
         ...Array.isArray(prior.recent) ? prior.recent.filter(validBaselineEntry) : []
       ];
-      record.recent = recent.filter((entry) => entry.runId !== runId).slice(0, keepRecent).map((entry) => ({ runId: entry.runId, previous: compactBaseline(entry.previous) }));
+      record.recent = recent.filter((entry) => entry.runId !== runId).slice(0, keepRecent).map((entry) => ({
+        runId: entry.runId,
+        scoringVersion: scoringVersionOf(entry),
+        previous: compactBaseline(entry.previous)
+      }));
     }
   }
   writeJsonAtomically(file, record);
@@ -134018,14 +134206,15 @@ function updateVerdictState(options, records, classify2) {
     () => {
       const recordedFile = source === "action" ? baselinePath(storeDir) : gitlab || /^\d+$/.test(runId) ? import_node_path7.default.join(cliDirectory, `${runId}.json`) : void 0;
       const warnings = [];
-      const baseline = recordedFile ? resolveBaseline(storeDir, runId, recordedFile) : { previous: readLegacySnapshot(snapshot3, warnings), source: "none", warnings };
+      const baseline = recordedFile ? resolveBaseline(storeDir, runId, recordedFile) : comparison(readLegacySnapshot(snapshot3, warnings), "none", warnings);
       if (recordedFile && baseline.source !== "earlier-attempt") {
         recordBaseline(
           storeDir,
           runId,
           baseline.previous,
           recordedFile,
-          source === "action" ? maxRuns - 1 : 0
+          source === "action" ? maxRuns - 1 : 0,
+          baseline.incompatibleScoringVersion
         );
         if (source === "cli") pruneWorkflowBaselines(cliDirectory, maxRuns, runId);
       }
@@ -134034,8 +134223,14 @@ function updateVerdictState(options, records, classify2) {
     (baseline, history, warnings) => {
       const verdicts = classify2(history);
       return {
-        snapshot: JSON.stringify(verdicts),
-        result: { baseline, verdicts, history, warnings }
+        snapshot: JSON.stringify(verdicts.map((v) => ({ ...v, scoringVersion: SCORING_VERSION }))),
+        result: {
+          // Both the gate and PR/MR comments must use the same fresh comparison.
+          baseline: baseline.incompatibleScoringVersion ? { ...baseline, previous: verdicts } : baseline,
+          verdicts,
+          history,
+          warnings
+        }
       };
     }
   );
@@ -134060,15 +134255,68 @@ function cacheKeys(gh, scope = { workingDirectory: ".", historyKey: "" }) {
   };
 }
 
-// src/action/diff.ts
-function computeNewFlakes(current, previous) {
-  const prevFlaky = new Set((previous ?? []).filter((v) => isFlakyVerdict(v)).map((v) => v.testId));
-  return current.filter((v) => isFlakyVerdict(v) && !prevFlaky.has(v.testId));
-}
-
 // src/action/github.ts
 var import_node_fs10 = require("fs");
 init_core();
+
+// src/util/comment-request.ts
+var import_promises4 = require("timers/promises");
+var API_TIMEOUT_MS = 15e3;
+var MAX_ATTEMPTS = 3;
+var INITIAL_RETRY_DELAY_MS = 250;
+var MAX_RETRY_DELAY_MS = 5e3;
+var TRANSIENT_STATUSES = /* @__PURE__ */ new Set([408, 429, 500, 502, 503, 504]);
+var TRANSIENT_FETCH_ERRORS = /* @__PURE__ */ new Set(["TypeError", "TimeoutError", "AbortError"]);
+function isRateLimited(response) {
+  return response.status === 429 || response.status === 403 && (response.headers.has("retry-after") || response.headers.get("x-ratelimit-remaining") === "0");
+}
+function isTransientCommentResponse(response) {
+  return TRANSIENT_STATUSES.has(response.status) || isRateLimited(response);
+}
+function retryAfterMs(header, now) {
+  const value = header?.trim();
+  if (!value) return null;
+  if (/^\d+$/.test(value)) return Number(value) * 1e3;
+  if (!/^[a-z]{3},? /i.test(value)) return null;
+  const timestamp = Date.parse(value);
+  return Number.isFinite(timestamp) ? Math.max(0, timestamp - now()) : null;
+}
+function commentRequest(fetchImpl, timeoutMs, hooks = {}) {
+  const wait = hooks.sleep ?? import_promises4.setTimeout;
+  const now = hooks.now ?? Date.now;
+  return async (url3, init = {}) => {
+    const method = init.method ?? "GET";
+    const attempts = method === "GET" || method === "PATCH" || method === "PUT" ? MAX_ATTEMPTS : 1;
+    for (let attempt = 1; ; attempt++) {
+      const retryDelay = INITIAL_RETRY_DELAY_MS * 2 ** (attempt - 1);
+      let response;
+      try {
+        response = await fetchImpl(url3, {
+          ...init,
+          redirect: "manual",
+          signal: AbortSignal.timeout(timeoutMs)
+        });
+      } catch (error2) {
+        if (attempt === attempts || !(error2 instanceof Error) || !TRANSIENT_FETCH_ERRORS.has(error2.name)) {
+          throw error2;
+        }
+        await wait(retryDelay);
+        continue;
+      }
+      const result = { response, attempts: attempt };
+      if (attempt === attempts || !isTransientCommentResponse(response)) return result;
+      const retryAfter = retryAfterMs(response.headers.get("retry-after"), now);
+      if (retryAfter === null && response.status === 403) return result;
+      const delay4 = retryAfter ?? retryDelay;
+      if (delay4 > MAX_RETRY_DELAY_MS) return result;
+      void response.body?.cancel().catch(() => {
+      });
+      await wait(delay4);
+    }
+  };
+}
+
+// src/action/github.ts
 function githubEnv(env = process.env) {
   const [owner = "", repo = ""] = (env.GITHUB_REPOSITORY ?? "/").split("/");
   const sha = env.GITHUB_SHA ?? "";
@@ -134093,7 +134341,6 @@ function githubEnv(env = process.env) {
   return { owner, repo, sha, ref, runId, runAttempt, job, isPr, prNumber, apiUrl };
 }
 var MAX_COMMENT_PAGES = 50;
-var API_TIMEOUT_MS = 15e3;
 function sameOrigin(a, b) {
   try {
     return new URL(a).origin === new URL(b).origin;
@@ -134110,14 +134357,16 @@ function ghHeaders(token) {
   };
 }
 async function tokenLogin(apiUrl, token, call) {
-  try {
-    const res = await call(`${apiUrl}/user`, { headers: ghHeaders(token) });
-    if (!res.ok) return null;
-    const user = await res.json();
-    return typeof user.login === "string" ? user.login : null;
-  } catch {
-    return null;
+  const { response: res } = await call(`${apiUrl}/user`, { headers: ghHeaders(token) });
+  if (res.status === 403 && !isRateLimited(res)) return null;
+  if (!res.ok) {
+    throw new Error(`resolving the GitHub token's user failed: HTTP ${res.status}`);
   }
+  const user = await res.json();
+  if (typeof user?.login !== "string" || user.login === "") {
+    throw new Error("resolving the GitHub token's user failed: response contained no login");
+  }
+  return user.login;
 }
 function isOurComment(c, login, marker3) {
   if (c.body?.split("\n", 1)[0]?.trimEnd() !== marker3) return false;
@@ -134125,11 +134374,13 @@ function isOurComment(c, login, marker3) {
   return c.user?.type === "Bot";
 }
 async function upsertPrComment(token, body3, ctx, deps = {}) {
-  const fetchImpl = deps.fetchImpl ?? fetch;
   const warn = deps.warn ?? ((m) => warning(m));
-  const timeoutMs = deps.timeoutMs ?? API_TIMEOUT_MS;
   if (!ctx.isPr || ctx.prNumber === null) return "skipped";
-  const call = (url3, init = {}) => fetchImpl(url3, { ...init, redirect: "manual", signal: AbortSignal.timeout(timeoutMs) });
+  const call = commentRequest(
+    deps.fetchImpl ?? fetch,
+    deps.timeoutMs ?? API_TIMEOUT_MS,
+    deps.retry
+  );
   try {
     const marker3 = deps.stream ? `<!-- flakefinder:report:${deps.stream} -->` : PR_COMMENT_MARKER;
     return await upsert(call, warn, token, body3.replace(PR_COMMENT_MARKER, marker3), ctx, marker3);
@@ -134150,7 +134401,7 @@ async function upsert(call, warn, token, body3, ctx, marker3) {
       );
       break;
     }
-    const res2 = await call(url3, { headers: ghHeaders(token) });
+    const { response: res2 } = await call(url3, { headers: ghHeaders(token) });
     if (!res2.ok) {
       warn(`listing PR comments failed: HTTP ${res2.status}`);
       return "failed";
@@ -134166,17 +134417,21 @@ async function upsert(call, warn, token, body3, ctx, marker3) {
   const login = await tokenLogin(ctx.apiUrl, token, call);
   const existing = comments.find((c) => isOurComment(c, login, marker3));
   if (existing) {
-    const res2 = await call(`${repoPath}/issues/comments/${existing.id}`, {
+    const { response: res2, attempts } = await call(`${repoPath}/issues/comments/${existing.id}`, {
       method: "PATCH",
       headers: ghHeaders(token),
       body: JSON.stringify({ body: body3 })
     });
     if (res2.ok) return "updated";
+    if (attempts > 1 || isRateLimited(res2) || ![403, 404, 410].includes(res2.status)) {
+      warn(`updating PR comment ${existing.id} failed: HTTP ${res2.status}`);
+      return "failed";
+    }
     warn(
       `updating PR comment ${existing.id} failed: HTTP ${res2.status} \u2014 posting a new comment instead`
     );
   }
-  const res = await call(`${repoPath}/issues/${ctx.prNumber}/comments`, {
+  const { response: res } = await call(`${repoPath}/issues/${ctx.prNumber}/comments`, {
     method: "POST",
     headers: ghHeaders(token),
     body: JSON.stringify({ body: body3 })
@@ -134217,7 +134472,7 @@ function literalPatterns(files) {
 }
 var MIRROR_DIR = ".flakefinder-cache-v2";
 var OWNER_MARKER = "flakefinder-redacted-cache-v2";
-var FAILURE_FIELDS = /* @__PURE__ */ new Set(["message", "stack", "lastMessage"]);
+var REDACTED_FIELDS = /* @__PURE__ */ new Set(["message", "stack", "lastMessage", "environment"]);
 function mirrorDirectory(storeDir) {
   const mirror = import_node_path8.default.join(storeDir, MIRROR_DIR);
   if (!(0, import_node_fs11.lstatSync)(mirror, { throwIfNoEntry: false })) {
@@ -134268,7 +134523,7 @@ function sanitizeJson(text2) {
   try {
     const record = JSON.parse(
       text2,
-      (key, value) => typeof value === "string" && FAILURE_FIELDS.has(key) ? redact(value) : value
+      (key, value) => typeof value === "string" && REDACTED_FIELDS.has(key) ? redact(value) : value
     );
     return JSON.stringify(record);
   } catch {
@@ -134437,6 +134692,16 @@ function readTextFile(file, maxBytes = MAX_REPORT_BYTES) {
 }
 
 // src/application/ingest-reports.ts
+function executionEnvironment(env = process.env) {
+  const label2 = env.FLAKEFINDER_ENVIRONMENT?.trim();
+  if (!label2) return void 0;
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(label2) || redact(label2) !== label2) {
+    throw new Error(
+      "FLAKEFINDER_ENVIRONMENT must be a non-sensitive label of 1\u2013128 letters, digits, dots, underscores or hyphens, starting with a letter or digit"
+    );
+  }
+  return label2;
+}
 function reportDiagnosticMessage(diagnostic, live = false) {
   switch (diagnostic.kind) {
     case "read":
@@ -134451,7 +134716,15 @@ function reportDiagnosticMessage(diagnostic, live = false) {
       return `${diagnostic.parser}: no test results in ${diagnostic.file}`;
   }
 }
-function ingestReports(files, { cwd, reportScopes, ...context5 }) {
+function ingestReports(files, {
+  cwd,
+  reportScopes,
+  env = process.env,
+  parser: forcedParser,
+  timestamp = (/* @__PURE__ */ new Date()).toISOString(),
+  ...context5
+}) {
+  const environment = executionEnvironment(env);
   validateReportScopes(files, cwd, reportScopes);
   const reports = [];
   const diagnostics = [];
@@ -134464,7 +134737,7 @@ function ingestReports(files, { cwd, reportScopes, ...context5 }) {
       diagnostics.push({ kind: "read", file, message: err.message });
       continue;
     }
-    const parser = detectParser(content);
+    const parser = forcedParser ?? detectParser(content);
     if (!parser) {
       diagnostics.push({ kind: "unrecognized", file, message: unrecognizedReason(content) });
       continue;
@@ -134492,8 +134765,9 @@ function ingestReports(files, { cwd, reportScopes, ...context5 }) {
       file,
       record: {
         ...context5,
-        timestamp: (/* @__PURE__ */ new Date()).toISOString(),
+        timestamp,
         parsedFrom: parser.name,
+        ...environment === void 0 ? {} : { environment },
         ...parser.recordSourceFile ? { reportFile: testFileScope(file, cwd) } : {},
         results: parsed.results
       }
@@ -134506,6 +134780,7 @@ function ingestReports(files, { cwd, reportScopes, ...context5 }) {
 function ingestReports2(files, cfg, ctx) {
   const batch = ingestReports(files, {
     cwd: ctx.cwd ?? process.cwd(),
+    env: ctx.env,
     reportScopes: cfg.reportScopes,
     runId: (0, import_node_crypto10.randomUUID)(),
     attempt: 1,
@@ -134563,6 +134838,7 @@ function readInputs(get, baseDir) {
     comment: bool("comment", true),
     uploadDashboard: bool("upload-dashboard", true),
     failOnNewFlakes: bool("fail-on-new-flakes", false),
+    skipNewFlakesGateOnMissingBaseline: bool("skip-new-flakes-gate-on-missing-baseline", false),
     githubToken: get("github-token"),
     historyKey: normalizeHistoryKey(get("history-key")),
     workingDirectoryRel: import_node_path9.default.relative(baseDir, cwd).split(import_node_path9.default.sep).join("/") || "."
@@ -134703,6 +134979,7 @@ async function runAction(deps) {
   if (useCache && !recovered)
     await restoreHistory(deps.cache, core, storeDir, saveKey, restoreKeys);
   const outcome = ingestReports2(files, cfg, {
+    env: deps.env,
     cwd,
     commitSha: gh.sha,
     branch: gh.ref.replace("refs/heads/", ""),
@@ -134728,7 +135005,7 @@ async function runAction(deps) {
   );
   for (const warning2 of warnings) core.warning(warning2);
   for (const warning2 of baseline.warnings) core.warning(warning2);
-  if (baseline.source === "earlier-attempt") {
+  if (baseline.source === "earlier-attempt" && !baseline.incompatibleScoringVersion) {
     core.info("re-run detected: comparing against the baseline of this run\u2019s first attempt");
   }
   const previous = baseline.previous;
@@ -134782,8 +135059,14 @@ async function runAction(deps) {
       core.warning(`PR comment failed (check token permissions): ${err.message}`);
     }
   }
-  if (inputs.failOnNewFlakes && newFlakes.length > 0) {
-    core.setFailed(newFlakesFailure(newFlakes));
+  if (inputs.failOnNewFlakes) {
+    if (inputs.skipNewFlakesGateOnMissingBaseline && previous === null) {
+      core.warning(
+        "flakefinder: skipping fail-on-new-flakes because no usable prior verdict baseline is available. This can happen on a first run or when history is missing or unreadable."
+      );
+    } else if (newFlakes.length > 0) {
+      core.setFailed(newFlakesFailure(newFlakes));
+    }
   }
 }
 

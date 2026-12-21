@@ -10,6 +10,7 @@ import {
 } from 'node:fs';
 import path from 'node:path';
 import { isFlakyVerdict } from '../engine/classification.js';
+import { SCORING_VERSION } from '../engine/scoring-version.js';
 import type { BaselineVerdict, RunRecord, TestVerdict } from '../types.js';
 import { renameOverSync } from '../util/atomic-rename.js';
 import { HistoryStore, snapshotPath } from './history-store.js';
@@ -21,8 +22,13 @@ export function baselinePath(storeDir: string): string {
 
 interface BaselineEntry {
   runId: string;
+  scoringVersion?: number;
   previous: BaselineVerdict[] | null;
 }
+
+// Pre-versioning builds used v1. Keep this fixed when SCORING_VERSION first changes.
+const LEGACY_SCORING_VERSION = 1;
+type SnapshotRow = BaselineVerdict & { scoringVersion?: number };
 
 type BaselineFile = BaselineEntry & { recent?: BaselineEntry[] };
 
@@ -49,7 +55,41 @@ export interface Baseline {
   previous: BaselineVerdict[] | null;
   /** Where `previous` came from — for logs. */
   source: 'snapshot' | 'earlier-attempt' | 'none';
+  /** Retain the original version even when compacting removes every row. */
+  incompatibleScoringVersion?: number;
   warnings: string[];
+}
+
+function scoringVersionOf({
+  scoringVersion = LEGACY_SCORING_VERSION,
+}: {
+  scoringVersion?: number;
+}): number {
+  return scoringVersion;
+}
+
+function comparison(
+  previous: SnapshotRow[] | null,
+  source: Baseline['source'],
+  warnings: string[],
+  version = previous?.[0] ? scoringVersionOf(previous[0]) : SCORING_VERSION,
+): Baseline {
+  if (previous === null) return { previous, source, warnings };
+  // Snapshots stay arrays for older readers. An empty snapshot has no scores
+  // to invalidate. A compact retry entry can be empty even for a full snapshot.
+  if (
+    !Number.isSafeInteger(version) ||
+    version < 1 ||
+    (source !== 'earlier-attempt' && previous.some((row) => scoringVersionOf(row) !== version))
+  ) {
+    warnings.push('unreadable or mixed scoring versions — treating this as a first run');
+    return { previous: null, source, warnings };
+  }
+  if (version === SCORING_VERSION) return { previous, source, warnings };
+  warnings.push(
+    `scoring version changed from ${version} to ${SCORING_VERSION} — establishing a fresh baseline; no flakes counted as new this run`,
+  );
+  return { previous, source, warnings, incompatibleScoringVersion: version };
 }
 
 function readJson(file: string): { ok: true; value: unknown } | { ok: false } | null {
@@ -115,8 +155,7 @@ export function resolveBaseline(
     warnings.push('recorded baseline unreadable; treating this as a first run');
   } else if (runId !== '' && rec?.runId === runId) {
     if (validBaselineEntry(rec)) {
-      previous = rec.previous;
-      source = 'earlier-attempt';
+      return comparison(rec.previous, 'earlier-attempt', warnings, scoringVersionOf(rec));
     } else {
       warnings.push('recorded baseline unreadable; treating this as a first run');
     }
@@ -125,7 +164,8 @@ export function resolveBaseline(
       runId !== '' && Array.isArray(rec?.recent)
         ? rec.recent.find((entry) => validBaselineEntry(entry) && entry.runId === runId)
         : undefined;
-    if (earlier) return { previous: earlier.previous, source: 'earlier-attempt', warnings };
+    if (earlier)
+      return comparison(earlier.previous, 'earlier-attempt', warnings, scoringVersionOf(earlier));
     const snap = readJson(snapshotPath(storeDir));
     if (snap?.ok && usableVerdicts(snap.value)) {
       previous = snap.value;
@@ -134,7 +174,7 @@ export function resolveBaseline(
       warnings.push('previous verdict snapshot unreadable — treating this as a first run');
     }
   }
-  return { previous, source, warnings };
+  return comparison(previous, source, warnings);
 }
 
 /**
@@ -148,10 +188,11 @@ export function recordBaseline(
   previous: BaselineVerdict[] | null,
   file = baselinePath(storeDir),
   keepRecent = 0,
+  scoringVersion: number = SCORING_VERSION,
 ): void {
   if (runId === '') return;
   mkdirSync(path.dirname(file), { recursive: true });
-  const record: BaselineFile = { runId, previous: compactBaseline(previous) };
+  const record: BaselineFile = { runId, scoringVersion, previous: compactBaseline(previous) };
   if (keepRecent > 0) {
     const saved = readJson(file);
     if (saved?.ok && validBaselineEntry(saved.value)) {
@@ -163,7 +204,11 @@ export function recordBaseline(
       record.recent = recent
         .filter((entry) => entry.runId !== runId)
         .slice(0, keepRecent)
-        .map((entry) => ({ runId: entry.runId, previous: compactBaseline(entry.previous) }));
+        .map((entry) => ({
+          runId: entry.runId,
+          scoringVersion: scoringVersionOf(entry),
+          previous: compactBaseline(entry.previous),
+        }));
     }
   }
   writeJsonAtomically(file, record);
@@ -250,7 +295,7 @@ export function updateVerdictState(
       const warnings: string[] = [];
       const baseline: Baseline = recordedFile
         ? resolveBaseline(storeDir, runId, recordedFile)
-        : { previous: readLegacySnapshot(snapshot, warnings), source: 'none', warnings };
+        : comparison(readLegacySnapshot(snapshot, warnings), 'none', warnings);
       // A failing baseline write must leave this batch invisible to other runs.
       if (recordedFile && baseline.source !== 'earlier-attempt') {
         recordBaseline(
@@ -259,6 +304,7 @@ export function updateVerdictState(
           baseline.previous,
           recordedFile,
           source === 'action' ? maxRuns - 1 : 0,
+          baseline.incompatibleScoringVersion,
         );
         if (source === 'cli') pruneWorkflowBaselines(cliDirectory, maxRuns, runId);
       }
@@ -267,8 +313,16 @@ export function updateVerdictState(
     (baseline, history, warnings) => {
       const verdicts = classify(history);
       return {
-        snapshot: JSON.stringify(verdicts),
-        result: { baseline, verdicts, history, warnings },
+        snapshot: JSON.stringify(verdicts.map((v) => ({ ...v, scoringVersion: SCORING_VERSION }))),
+        result: {
+          // Both the gate and PR/MR comments must use the same fresh comparison.
+          baseline: baseline.incompatibleScoringVersion
+            ? { ...baseline, previous: verdicts }
+            : baseline,
+          verdicts,
+          history,
+          warnings,
+        },
       };
     },
   );

@@ -1,6 +1,13 @@
 import { existsSync, readFileSync } from 'node:fs';
 import * as core from '@actions/core';
 import { PR_COMMENT_MARKER } from '../report/markdown.js';
+import {
+  API_TIMEOUT_MS,
+  type CommentRequest,
+  commentRequest,
+  isRateLimited,
+  type RetryHooks,
+} from '../util/comment-request.js';
 
 export interface GithubContext {
   owner: string;
@@ -62,15 +69,11 @@ export interface UpsertDeps {
   warn?: (message: string) => void;
   /** Per-request timeout; a hung API must not block the job (default 15 s). */
   timeoutMs?: number;
+  retry?: RetryHooks;
 }
 
 /** Pagination cap for listing PR comments: 50 pages = 5000 comments. */
 export const MAX_COMMENT_PAGES = 50;
-
-/** Per-request timeout for GitHub/GitLab API calls. */
-export const API_TIMEOUT_MS = 15_000;
-
-type Call = (url: string, init?: RequestInit) => Promise<Response>;
 
 function sameOrigin(a: string, b: string): boolean {
   try {
@@ -94,15 +97,21 @@ function ghHeaders(token: string): Record<string, string> {
  * the default GITHUB_TOKEN and GitHub App installation tokens get 403 there;
  * their comments are authored by a Bot account.
  */
-async function tokenLogin(apiUrl: string, token: string, call: Call): Promise<string | null> {
-  try {
-    const res = await call(`${apiUrl}/user`, { headers: ghHeaders(token) });
-    if (!res.ok) return null;
-    const user = (await res.json()) as { login?: unknown };
-    return typeof user.login === 'string' ? user.login : null;
-  } catch {
-    return null;
+async function tokenLogin(
+  apiUrl: string,
+  token: string,
+  call: CommentRequest,
+): Promise<string | null> {
+  const { response: res } = await call(`${apiUrl}/user`, { headers: ghHeaders(token) });
+  if (res.status === 403 && !isRateLimited(res)) return null;
+  if (!res.ok) {
+    throw new Error(`resolving the GitHub token's user failed: HTTP ${res.status}`);
   }
+  const user = (await res.json()) as { login?: unknown } | null;
+  if (typeof user?.login !== 'string' || user.login === '') {
+    throw new Error("resolving the GitHub token's user failed: response contained no login");
+  }
+  return user.login;
 }
 
 /**
@@ -128,14 +137,13 @@ export async function upsertPrComment(
   ctx: GithubContext,
   deps: UpsertDeps = {},
 ): Promise<'created' | 'updated' | 'skipped' | 'failed'> {
-  const fetchImpl = deps.fetchImpl ?? fetch;
   const warn = deps.warn ?? ((m: string) => core.warning(m));
-  const timeoutMs = deps.timeoutMs ?? API_TIMEOUT_MS;
   if (!ctx.isPr || ctx.prNumber === null) return 'skipped';
-  // redirect: 'manual' — a redirect (even to another origin) would resend
-  // the Authorization header; a 3xx is handled like any other non-2xx
-  const call: Call = (url, init = {}) =>
-    fetchImpl(url, { ...init, redirect: 'manual', signal: AbortSignal.timeout(timeoutMs) });
+  const call = commentRequest(
+    deps.fetchImpl ?? fetch,
+    deps.timeoutMs ?? API_TIMEOUT_MS,
+    deps.retry,
+  );
   try {
     const marker = deps.stream ? `<!-- flakefinder:report:${deps.stream} -->` : PR_COMMENT_MARKER;
     return await upsert(call, warn, token, body.replace(PR_COMMENT_MARKER, marker), ctx, marker);
@@ -147,7 +155,7 @@ export async function upsertPrComment(
 }
 
 async function upsert(
-  call: Call,
+  call: CommentRequest,
   warn: (message: string) => void,
   token: string,
   body: string,
@@ -166,7 +174,7 @@ async function upsert(
       );
       break;
     }
-    const res = await call(url, { headers: ghHeaders(token) });
+    const { response: res } = await call(url, { headers: ghHeaders(token) });
     if (!res.ok) {
       warn(`listing PR comments failed: HTTP ${res.status}`);
       return 'failed';
@@ -184,17 +192,23 @@ async function upsert(
   const login = await tokenLogin(ctx.apiUrl, token, call);
   const existing = comments.find((c) => isOurComment(c, login, marker));
   if (existing) {
-    const res = await call(`${repoPath}/issues/comments/${existing.id}`, {
+    const { response: res, attempts } = await call(`${repoPath}/issues/comments/${existing.id}`, {
       method: 'PATCH',
       headers: ghHeaders(token),
       body: JSON.stringify({ body }),
     });
     if (res.ok) return 'updated';
+    // A rate limit or server failure can be temporary. Posting a replacement
+    // after an ambiguous update risks creating a second report comment.
+    if (attempts > 1 || isRateLimited(res) || ![403, 404, 410].includes(res.status)) {
+      warn(`updating PR comment ${existing.id} failed: HTTP ${res.status}`);
+      return 'failed';
+    }
     warn(
       `updating PR comment ${existing.id} failed: HTTP ${res.status} — posting a new comment instead`,
     );
   }
-  const res = await call(`${repoPath}/issues/${ctx.prNumber}/comments`, {
+  const { response: res } = await call(`${repoPath}/issues/${ctx.prNumber}/comments`, {
     method: 'POST',
     headers: ghHeaders(token),
     body: JSON.stringify({ body }),

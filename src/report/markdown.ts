@@ -1,6 +1,7 @@
 import { isFlakyVerdict } from '../engine/classification.js';
 import type { BaselineVerdict, TestVerdict } from '../types.js';
 import { redact } from '../util/redact.js';
+import { CLASS_META, OTHER_CLASSES } from './classification.js';
 import { escapeControlChars, truncateCodePoints } from './text.js';
 
 export const PR_COMMENT_MARKER = '<!-- flakefinder:report -->';
@@ -45,25 +46,8 @@ export function fenceFor(content: string): string {
   return '`'.repeat(Math.max(3, longest + 1));
 }
 
-function classLabel(v: TestVerdict): string {
-  switch (v.classification) {
-    case 'flaky-confirmed':
-      return 'flaky ✅❌';
-    case 'flaky-retry':
-      return 'flaky 🔁';
-    case 'flaky-suspected':
-      return 'flaky ❓';
-    case 'failing':
-      return 'failing';
-    case 'new-failure':
-      return 'new failure';
-    case 'passing':
-      return 'passing';
-    case 'skipped':
-      return 'skipped';
-    case 'gone':
-      return 'gone';
-  }
+function isFailure(v: TestVerdict): boolean {
+  return CLASS_META[v.classification]?.failure === true;
 }
 
 function table(rows: Array<{ v: TestVerdict; delta: string }>): string {
@@ -73,7 +57,7 @@ function table(rows: Array<{ v: TestVerdict; delta: string }>): string {
   ];
   for (const { v, delta } of rows) {
     lines.push(
-      `| ${cell(v.name, 60)} | ${cell(v.suite, 40)} | ${classLabel(v)} | ${v.flakeScore} | ${v.confidence}% | ${delta} |`,
+      `| ${cell(v.name, 60)} | ${cell(v.suite, 40)} | ${CLASS_META[v.classification].markdown} | ${v.flakeScore} | ${v.confidence}% | ${delta} |`,
     );
   }
   return lines.join('\n');
@@ -92,9 +76,7 @@ export function renderMarkdown(
   opts: { flakesOnly: boolean; allRows?: boolean },
 ): string {
   const flaky = flakeRows(verdicts);
-  const failing = verdicts.filter(
-    (v) => v.classification === 'failing' || v.classification === 'new-failure',
-  );
+  const failing = verdicts.filter(isFailure);
   const sections: string[] = ['## flakefinder report', ''];
   if (flaky.length > 0) {
     sections.push(`**Flaky tests: ${flaky.length}**`, '', table(flaky), '');
@@ -110,12 +92,7 @@ export function renderMarkdown(
     );
   }
   if (opts.allRows) {
-    const other = verdicts.filter(
-      (v) =>
-        v.classification === 'passing' ||
-        v.classification === 'skipped' ||
-        v.classification === 'gone',
-    );
+    const other = verdicts.filter((v) => OTHER_CLASSES.includes(v.classification));
     if (other.length > 0) {
       sections.push('**Other tracked tests**', '', table(other.map((v) => ({ v, delta: '' }))), '');
     }
@@ -165,9 +142,7 @@ export function buildPrComment(
   const prevScore = new Map((previous ?? []).map((v) => [v.testId, v.flakeScore]));
   const flaky = verdicts.filter(isFlakyVerdict).sort((a, b) => b.flakeScore - a.flakeScore);
   const newFlakes = flaky.filter((v) => !prevFlaky.has(v.testId));
-  const failing = verdicts.filter(
-    (v) => v.classification === 'failing' || v.classification === 'new-failure',
-  );
+  const failing = verdicts.filter(isFailure);
 
   const deltaOf = (v: TestVerdict): string => {
     if (!previous) return '—';

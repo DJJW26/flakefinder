@@ -8,8 +8,31 @@ export default defineConfig({
     testTimeout: 30000,
     coverage: {
       provider: 'v8',
-      include: ['src/engine/**', 'src/parsers/**', 'src/store/**'],
-      thresholds: { lines: 85, functions: 80, branches: 80, statements: 85 },
+      include: ['src/**/*.ts'],
+      thresholds: {
+        lines: 80,
+        functions: 80,
+        branches: 75,
+        statements: 80,
+        'src/engine/**': {
+          lines: 85,
+          functions: 80,
+          branches: 80,
+          statements: 85,
+        },
+        'src/parsers/**': {
+          lines: 85,
+          functions: 80,
+          branches: 80,
+          statements: 85,
+        },
+        'src/store/**': {
+          lines: 85,
+          functions: 80,
+          branches: 80,
+          statements: 85,
+        },
+      },
     },
   },
 });

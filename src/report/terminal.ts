@@ -1,30 +1,8 @@
+import { isFlakyVerdict } from '../engine/classification.js';
 import type { Classification, TestVerdict } from '../types.js';
 import { redact } from '../util/redact.js';
+import { CLASS_META, OTHER_CLASSES, PROBLEM_CLASSES } from './classification.js';
 import { escapeControlChars } from './text.js';
-
-interface ClassMeta {
-  label: string;
-  colorCode: string;
-}
-
-const CLASS_META: Record<Classification, ClassMeta> = {
-  'flaky-confirmed': { label: 'FLAKY (confirmed)', colorCode: '31' },
-  'flaky-retry': { label: 'FLAKY (retry-rescued)', colorCode: '33' },
-  'flaky-suspected': { label: 'FLAKY (suspected)', colorCode: '33' },
-  failing: { label: 'FAILING', colorCode: '31' },
-  'new-failure': { label: 'NEW FAILURE', colorCode: '35' },
-  passing: { label: 'PASSING', colorCode: '32' },
-  skipped: { label: 'SKIPPED', colorCode: '90' },
-  gone: { label: 'GONE', colorCode: '90' },
-};
-
-const PROBLEM_CLASSES: Classification[] = [
-  'flaky-confirmed',
-  'flaky-retry',
-  'flaky-suspected',
-  'failing',
-  'new-failure',
-];
 
 function makeColor(enabled: boolean) {
   return (code: string, s: string): string => (enabled ? `\x1b[${code}m${s}\x1b[0m` : s);
@@ -115,7 +93,7 @@ export function renderTerminal(
   for (const cls of PROBLEM_CLASSES) {
     const list = byClass.get(cls);
     if (!list || list.length === 0) continue;
-    const meta = CLASS_META[cls];
+    const meta = CLASS_META[cls].terminal;
     lines.push(color(meta.colorCode, bold(`${meta.label} — ${list.length}`)));
     for (const v of list) {
       const score = String(v.flakeScore).padStart(3);
@@ -124,18 +102,21 @@ export function renderTerminal(
       const pass = `${Math.round(v.passRate * 100)}%`.padStart(4);
       const med = fmtMs(v.medianDurationMs).padStart(6);
       const tags = v.tags.length > 0 ? dim(` [${safe(v.tags.join(', '))}]`) : '';
+      const environment = v.environmentSpecificFailure
+        ? dim(' [environment-specific failure]')
+        : '';
       lines.push(
-        `  ${color(meta.colorCode, score)}  conf ${conf}  runs ${runs}  pass ${pass}  med ${med}  ${safe(v.suite)} ${dim('::')} ${bold(truncateMiddle(safe(v.name), 48))}${tags}`,
+        `  ${color(meta.colorCode, score)}  conf ${conf}  runs ${runs}  pass ${pass}  med ${med}  ${safe(v.suite)} ${dim('::')} ${bold(truncateMiddle(safe(v.name), 48))}${tags}${environment}`,
       );
     }
     lines.push('');
   }
 
   if (opts.allRows) {
-    for (const cls of ['passing', 'skipped', 'gone'] as Classification[]) {
+    for (const cls of OTHER_CLASSES) {
       const list = byClass.get(cls);
       if (!list || list.length === 0) continue;
-      const meta = CLASS_META[cls];
+      const meta = CLASS_META[cls].terminal;
       lines.push(dim(`${meta.label} — ${list.length}`));
       const shown = cls === 'passing' ? list.slice(0, 20) : list;
       for (const v of shown) {
@@ -160,16 +141,17 @@ export function renderTerminal(
     );
   }
 
-  const flaky = PROBLEM_CLASSES.slice(0, 3).reduce((n, c) => n + (byClass.get(c)?.length ?? 0), 0);
-  if (flaky > 0) {
-    const worst = [...byClass.entries()]
-      .flatMap(([c, vs]) => (PROBLEM_CLASSES.slice(0, 3).includes(c) ? vs : []))
-      .sort((a, b) => b.flakeScore - a.flakeScore)[0];
-    lines.push('next steps:');
-    if (worst) {
-      lines.push(`  ${dim('•')} quarantine the worst offender:`);
-      lines.push(`      ${color('36', `flakefinder quarantine add ${safe(worst.testId)}`)}`);
+  // Each class is already sorted by descending score.
+  let worst: TestVerdict | undefined;
+  for (const [first] of byClass.values()) {
+    if (first && isFlakyVerdict(first) && (!worst || first.flakeScore > worst.flakeScore)) {
+      worst = first;
     }
+  }
+  if (worst) {
+    lines.push('next steps:');
+    lines.push(`  ${dim('•')} quarantine the worst offender:`);
+    lines.push(`      ${color('36', `flakefinder quarantine add ${safe(worst.testId)}`)}`);
     lines.push(`  ${dim('•')} full interactive report: ${color('36', 'flakefinder html')}`);
   }
   return lines.join('\n');

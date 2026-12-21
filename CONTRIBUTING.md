@@ -3,6 +3,8 @@
 Thanks for helping make CI less flaky. This repo is intentionally small and
 dependency-light — please keep it that way.
 
+For vulnerability reports, see the [security policy](SECURITY.md).
+
 ## Setup
 
 Use Node 24 for development. CI also runs the source tests on Ubuntu with Node

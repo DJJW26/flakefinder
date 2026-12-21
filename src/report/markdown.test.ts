@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { TestVerdict } from '../types.js';
+import { CLASS_ORDER } from './classification.js';
 import { buildPrComment, PR_COMMENT_MARKER, renderMarkdown } from './markdown.js';
 
 function verdict(over: Partial<TestVerdict> = {}): TestVerdict {
@@ -35,6 +36,32 @@ describe('renderMarkdown', () => {
     const clean = renderMarkdown([verdict({ classification: 'passing' })], { flakesOnly: false });
     expect(clean).toContain('no flakes detected');
   });
+  it('keeps report sections and labels distinct and ignores unknown classifications', () => {
+    const rows = CLASS_ORDER.map((classification) => verdict({ classification }));
+    rows.push(
+      verdict({ name: 'future', classification: 'future' as TestVerdict['classification'] }),
+    );
+    const md = renderMarkdown(rows, { flakesOnly: false, allRows: true });
+    expect(md).toContain('Flaky tests: 3');
+    expect(md).toContain('Deterministic failures: 2');
+    expect(md).not.toContain('future');
+    expect(
+      md
+        .split('\n')
+        .filter((line) => line.includes(' | 72 |'))
+        .map((line) => line.split(' | ')[2]),
+    ).toEqual([
+      'flaky ✅❌',
+      'flaky 🔁',
+      'flaky ❓',
+      'failing',
+      'new failure',
+      'passing',
+      'skipped',
+      'gone',
+    ]);
+  });
+
   it('escapes pipes in names', () => {
     const md = renderMarkdown([verdict({ name: 'a | b' })], { flakesOnly: true });
     expect(md).toContain('a \\| b');

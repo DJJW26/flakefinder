@@ -21,6 +21,7 @@ import { hostname } from 'node:os';
 import path from 'node:path';
 import type { RunRecord } from '../types.js';
 import { renameOverSync } from '../util/atomic-rename.js';
+import { runKey } from '../util/run-key.js';
 
 export const PENDING_CI_DIR = 'history.jsonl.pending';
 const PENDING_CI_OWNER = 'flakefinder-ci-transaction-v1';
@@ -173,7 +174,7 @@ export function breakStaleLock(lockPath: string, observed: string): boolean {
 }
 
 /**
- * The records of the last `maxRuns` distinct runIds, in file order. Counting
+ * The records of the last `maxRuns` distinct invocations, in file order. Counting
  * records instead used to cut a retried run in half (attempt 1 dropped,
  * attempt 2 kept), turning a retry rescue into a plain pass.
  */
@@ -181,9 +182,9 @@ export function lastRuns(records: RunRecord[], maxRuns: number): RunRecord[] {
   const kept = new Set<string>();
   for (let i = records.length - 1; i >= 0 && kept.size < maxRuns; i--) {
     const record = records[i]!;
-    if (record.results.length > 0) kept.add(record.runId);
+    if (record.results.length > 0) kept.add(runKey(record));
   }
-  const retained = records.filter((r) => kept.has(r.runId));
+  const retained = records.filter((r) => kept.has(runKey(r)));
   return retained.length === records.length ? records : retained;
 }
 
@@ -232,6 +233,7 @@ function hasValidRunData(record: Record<string, unknown>): boolean {
     isOptionalString(record.commitSha) &&
     isOptionalString(record.branch) &&
     isOptionalString(record.ciRunId) &&
+    isOptionalString(record.environment) &&
     isOptionalString(record.reportFile) &&
     Array.isArray(record.results) &&
     record.results.every(isTestResult)
@@ -512,11 +514,6 @@ export class HistoryStore {
     }
   }
 
-  loadAll(): RunRecord[] {
-    this.ensureLoaded();
-    return [...this.records];
-  }
-
   runs(): RunRecord[] {
     this.ensureLoaded();
     return [...this.records];
@@ -711,8 +708,8 @@ export class HistoryStore {
   }
 
   /**
-   * Keep only the last `maxRuns` RUNS (distinct runIds — one `run` with
-   * retries writes one record per attempt, all sharing a runId, and they are
+   * Keep only the last `maxRuns` RUNS (one `run` with
+   * retries writes one record per attempt, all sharing an invocation, and they are
    * kept or dropped together); rewrite the file atomically.
    * Re-reads the file FRESH inside the lock: a stale in-memory snapshot
    * would silently delete records another process appended between our load

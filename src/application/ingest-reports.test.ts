@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { expect, it, vi } from 'vitest';
+import { parsers } from '../parsers/index.js';
 import * as reportText from '../util/read-text.js';
 import { ingestReports } from './ingest-reports.js';
 
@@ -81,6 +82,7 @@ it('keeps valid reports when raw or gzip bytes exceed the size limit', () => {
 
     const result = ingestReports([raw, compressed, inflated, small], {
       cwd,
+      parser: parsers.find(({ name }) => name === 'junit')!,
       runId: 'one-run',
       attempt: 1,
       source: 'report',
@@ -108,5 +110,29 @@ it('keeps valid reports when raw or gzip bytes exceed the size limit', () => {
   } finally {
     reader.mockRestore();
     rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+it('takes one default timestamp for the batch even when parsing spans multiple milliseconds', () => {
+  const timestamp = '2026-12-12T12:00:00.000Z';
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date(timestamp));
+  const reader = vi.spyOn(reportText, 'readTextFile').mockImplementation(() => {
+    vi.setSystemTime(Date.now() + 1000);
+    return '<testsuite name="suite"><testcase name="test"/></testsuite>';
+  });
+  try {
+    const cwd = tmpdir();
+    const result = ingestReports([path.join(cwd, 'a.xml'), path.join(cwd, 'b.xml')], {
+      cwd,
+      runId: 'one-run',
+      attempt: 1,
+      source: 'report',
+    });
+
+    expect(result.reports.map(({ record }) => record.timestamp)).toEqual([timestamp, timestamp]);
+  } finally {
+    reader.mockRestore();
+    vi.useRealTimers();
   }
 });

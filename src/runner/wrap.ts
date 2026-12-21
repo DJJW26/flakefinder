@@ -2,7 +2,11 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, constants, existsSync, openSync, readSync, statSync } from 'node:fs';
 import path from 'node:path';
-import { ingestReports, reportDiagnosticMessage } from '../application/ingest-reports.js';
+import {
+  executionEnvironment,
+  ingestReports,
+  reportDiagnosticMessage,
+} from '../application/ingest-reports.js';
 import { discoverReportFiles } from '../application/report-discovery.js';
 import { detectRunner } from '../config.js';
 import { isFlakyVerdict } from '../engine/classification.js';
@@ -523,6 +527,7 @@ export async function runLive(
   },
 ): Promise<LiveRunResult> {
   const cwd = path.resolve(opts.cwd);
+  const environment = executionEnvironment();
   const runId = randomUUID();
   const storeDir = path.resolve(cwd, cfg.storeDir);
 
@@ -700,6 +705,7 @@ export async function runLive(
       }
       const batch = ingestReports(changedFiles, {
         cwd,
+        env: { FLAKEFINDER_ENVIRONMENT: environment },
         reportScopes: cfg.reportScopes,
         runId,
         attempt,
@@ -730,7 +736,10 @@ export async function runLive(
   store.appendBatch(observed);
   if (observed.length > 0) store.prune(cfg.maxRuns);
 
-  const all = classifyAll(store.runs(), cfg, (message) => console.warn(`flakefinder: ${message}`));
+  const environmentRuns = store.runs().filter((record) => record.environment === environment);
+  const all = classifyAll(environmentRuns, cfg, (message) =>
+    console.warn(`flakefinder: ${message}`),
+  );
   const invocationIds = new Set(attempts.flatMap((r) => r.results.map((t) => t.testId)));
   const verdicts = all.filter((v) => invocationIds.has(v.testId));
 
@@ -868,7 +877,7 @@ export function userSelectorClash(command: string[], extraArgs: string[]): boole
  */
 function loadQuarantine(file: string): QuarantineEntry[] {
   try {
-    return new QuarantineManager(file).list();
+    return new QuarantineManager(file).active();
   } catch (err) {
     console.warn(
       `flakefinder: ${(err as Error).message} — running WITHOUT quarantine exclusions (see \`flakefinder doctor\`)`,

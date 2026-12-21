@@ -3,6 +3,7 @@ import path from 'node:path';
 import { loadConfig, resolveConfig } from '../config.js';
 import { isFlakyVerdict } from '../engine/classification.js';
 import { classifyAll } from '../engine/classify.js';
+import { computeNewFlakes } from '../engine/diff.js';
 import { summarizeRuns } from '../engine/runs.js';
 import { validateReportScopes } from '../parsers/index.js';
 import { renderDashboard } from '../report/html.js';
@@ -12,7 +13,6 @@ import { updateVerdictState } from '../store/baseline-store.js';
 import { HistoryStore } from '../store/history-store.js';
 import { FLAKEFINDER_VERSION } from '../types.js';
 import { cacheKeys } from './baseline.js';
-import { computeNewFlakes } from './diff.js';
 import { githubEnv, upsertPrComment } from './github.js';
 import { type CacheApi, cacheUsable, restoreHistory, saveHistory } from './history-cache.js';
 import { ingestReports } from './ingest.js';
@@ -112,6 +112,7 @@ export async function runAction(deps: ActionDeps): Promise<void> {
 
   // 3. ingest report files
   const outcome = ingestReports(files, cfg, {
+    env: deps.env,
     cwd,
     commitSha: gh.sha,
     branch: gh.ref.replace('refs/heads/', ''),
@@ -140,7 +141,7 @@ export async function runAction(deps: ActionDeps): Promise<void> {
   );
   for (const warning of warnings) core.warning(warning);
   for (const warning of baseline.warnings) core.warning(warning);
-  if (baseline.source === 'earlier-attempt') {
+  if (baseline.source === 'earlier-attempt' && !baseline.incompatibleScoringVersion) {
     core.info('re-run detected: comparing against the baseline of this run’s first attempt');
   }
   const previous = baseline.previous;
@@ -206,7 +207,13 @@ export async function runAction(deps: ActionDeps): Promise<void> {
   }
 
   // 9. fail gate
-  if (inputs.failOnNewFlakes && newFlakes.length > 0) {
-    core.setFailed(newFlakesFailure(newFlakes));
+  if (inputs.failOnNewFlakes) {
+    if (inputs.skipNewFlakesGateOnMissingBaseline && previous === null) {
+      core.warning(
+        'flakefinder: skipping fail-on-new-flakes because no usable prior verdict baseline is available. This can happen on a first run or when history is missing or unreadable.',
+      );
+    } else if (newFlakes.length > 0) {
+      core.setFailed(newFlakesFailure(newFlakes));
+    }
   }
 }

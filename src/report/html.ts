@@ -19,6 +19,7 @@
 
 import type { DashboardData } from '../types.js';
 import { redact } from '../util/redact.js';
+import { CLASS_META, CLASS_ORDER } from './classification.js';
 import { escapeControlChars, escapeControlCharsMultiline } from './text.js';
 
 /**
@@ -46,19 +47,37 @@ function redactData(data: DashboardData): DashboardData {
       const lastMessage = v.lastMessage
         ? escapeControlCharsMultiline(redact(v.lastMessage))
         : v.lastMessage;
+      const environments = v.environments?.map((entry) => ({
+        ...entry,
+        environment:
+          entry.environment === null ? null : escapeControlChars(redact(entry.environment)),
+      }));
       if (
         name === v.name &&
         suite === v.suite &&
         file === v.file &&
         reportScope === v.reportScope &&
-        lastMessage === v.lastMessage
+        lastMessage === v.lastMessage &&
+        environments === undefined
       )
         return v;
-      return { ...v, name, suite, file, reportScope, lastMessage };
+      return {
+        ...v,
+        name,
+        suite,
+        file,
+        reportScope,
+        lastMessage,
+        ...(environments === undefined ? {} : { environments }),
+      };
     }),
-    runs: data.runs.map((r) =>
-      r.commitSha === undefined ? r : { ...r, commitSha: escapeControlChars(r.commitSha) },
-    ),
+    runs: data.runs.map((r) => ({
+      ...r,
+      ...(r.commitSha === undefined ? {} : { commitSha: escapeControlChars(r.commitSha) }),
+      ...(r.environment === undefined
+        ? {}
+        : { environment: escapeControlChars(redact(r.environment)) }),
+    })),
   };
 }
 
@@ -68,7 +87,7 @@ function redactData(data: DashboardData): DashboardData {
  * testIds) are written as JSON `\uXXXX` escapes: same value after
  * JSON.parse, but the HTML file itself never carries a raw override.
  */
-function embedJson(data: DashboardData): string {
+function embedJson(data: object): string {
   return JSON.stringify(data)
     .replace(/</g, '\\u003c')
     .replace(
@@ -667,17 +686,18 @@ ${lightTokens}    }
   }
 `;
 
+  const dashboardClasses = Object.fromEntries(
+    CLASS_ORDER.map((key, rank) => [key, { ...CLASS_META[key].dashboard, rank }]),
+  );
+  const classChips = CLASS_ORDER.map((key) => {
+    const { color, label } = CLASS_META[key].dashboard;
+    return `  <button type="button" class="chip k-${color}" data-cls="${key}" aria-pressed="false"><span class="cnt" id="cnt-${key}">0</span><span class="lbl">${label}</span></button>`;
+  }).join('\n');
+
   const chips = String.raw`
 <nav id="ff-chips" class="chips card" aria-label="Summary filters">
   <button type="button" class="chip k-total" data-clear="1" aria-pressed="false"><span class="cnt" id="cnt-total">0</span><span class="lbl">Tests tracked</span></button>
-  <button type="button" class="chip k-confirmed" data-cls="flaky-confirmed" aria-pressed="false"><span class="cnt" id="cnt-flaky-confirmed">0</span><span class="lbl">Flaky (confirmed)</span></button>
-  <button type="button" class="chip k-retry" data-cls="flaky-retry" aria-pressed="false"><span class="cnt" id="cnt-flaky-retry">0</span><span class="lbl">Flaky (retry-rescued)</span></button>
-  <button type="button" class="chip k-suspected" data-cls="flaky-suspected" aria-pressed="false"><span class="cnt" id="cnt-flaky-suspected">0</span><span class="lbl">Flaky (suspected)</span></button>
-  <button type="button" class="chip k-failing" data-cls="failing" aria-pressed="false"><span class="cnt" id="cnt-failing">0</span><span class="lbl">Failing</span></button>
-  <button type="button" class="chip k-newfail" data-cls="new-failure" aria-pressed="false"><span class="cnt" id="cnt-new-failure">0</span><span class="lbl">New failure</span></button>
-  <button type="button" class="chip k-passing" data-cls="passing" aria-pressed="false"><span class="cnt" id="cnt-passing">0</span><span class="lbl">Passing</span></button>
-  <button type="button" class="chip k-skipped" data-cls="skipped" aria-pressed="false"><span class="cnt" id="cnt-skipped">0</span><span class="lbl">Skipped</span></button>
-  <button type="button" class="chip k-gone" data-cls="gone" aria-pressed="false"><span class="cnt" id="cnt-gone">0</span><span class="lbl">Gone</span></button>
+${classChips}
   <span class="chip-sep" aria-hidden="true"></span>
   <button type="button" class="chip k-slow" data-tag="slow" aria-pressed="false"><span class="cnt" id="cnt-slow">0</span><span class="lbl">Slow</span></button>
   <button type="button" class="chip k-fixed" data-tag="recently-fixed" aria-pressed="false"><span class="cnt" id="cnt-recently-fixed">0</span><span class="lbl">Recently fixed</span></button>
@@ -792,6 +812,10 @@ ${lightTokens}    }
         <div class="tile accent-yellow"><span>Direction &Delta;</span><b id="ff-dr-dirs">0</b></div>
       </div>
     </div>
+    <div class="dr-msg-block" id="ff-dr-env-block" hidden>
+      <h3 id="ff-dr-env-heading">Execution environments</h3>
+      <pre id="ff-dr-env"></pre>
+    </div>
     <div class="dr-msg-block" id="ff-dr-msg-block">
       <h3>Last failure message</h3>
       <pre id="ff-dr-msg"></pre>
@@ -834,17 +858,7 @@ ${lightTokens}    }
   var runs = Array.isArray(data.runs) ? data.runs : [];
 
   // ---------- lookup maps ----------
-  var CLS = {
-    'flaky-confirmed': { label: 'Flaky (confirmed)', short: 'Flaky', color: 'confirmed' },
-    'flaky-retry': { label: 'Flaky (retry-rescued)', short: 'Retry-rescued', color: 'retry' },
-    'flaky-suspected': { label: 'Flaky (suspected)', short: 'Suspected', color: 'suspected' },
-    'failing': { label: 'Failing', short: 'Failing', color: 'failing' },
-    'new-failure': { label: 'New failure', short: 'New failure', color: 'newfail' },
-    'passing': { label: 'Passing', short: 'Passing', color: 'passing' },
-    'skipped': { label: 'Skipped', short: 'Skipped', color: 'skipped' },
-    'gone': { label: 'Gone', short: 'Gone', color: 'gone' }
-  };
-  var RANK = { 'flaky-confirmed': 0, 'flaky-retry': 1, 'flaky-suspected': 2, 'failing': 3, 'new-failure': 4, 'passing': 5, 'skipped': 6, 'gone': 7 };
+  var CLS = Object.assign(Object.create(null), ${embedJson(dashboardClasses)});
   var TAG_CLS = { slow: 'tag-slow', 'recently-fixed': 'tag-fixed', 'long-unseen': 'tag-long' };
   var STATUS_CLS = { pass: 'st-pass', fail: 'st-fail', error: 'st-error', skip: 'st-skip' };
 
@@ -978,7 +992,7 @@ ${lightTokens}    }
     runs: function (x) { return x.runsObserved; },
     pass: function (x) { return clamp01(x.passRate); },
     median: function (x) { return x.medianDurationMs == null ? -1 : x.medianDurationMs; },
-    'class': function (x) { return RANK[x.classification] !== undefined ? RANK[x.classification] : 99; },
+    'class': function (x) { return CLS[x.classification] ? CLS[x.classification].rank : 99; },
     name: function (x) { return (x.suite + ' / ' + x.name).toLowerCase(); }
   };
   function currentRows() {
@@ -1321,6 +1335,18 @@ ${lightTokens}    }
     tile('ff-dr-resc', String(v.retryRescues || 0), (v.retryRescues || 0) > 0);
     tile('ff-dr-dirs', String(v.directionChanges || 0), (v.directionChanges || 0) > 0);
 
+    var envBlock = $('ff-dr-env-block');
+    if (envBlock) {
+      var environments = v.environments || [];
+      envBlock.hidden = environments.length === 0;
+      $('ff-dr-env-heading').textContent = v.environmentSpecificFailure
+        ? 'Environment-specific failure' : 'Execution environments';
+      $('ff-dr-env').textContent = environments.map(function (entry) {
+        var name = entry.environment === null ? 'Unspecified' : entry.environment;
+        var cls = CLS[entry.classification] || CLS.passing;
+        return name + ' · ' + cls.label + ' · last: ' + entry.lastStatus;
+      }).join('\\n');
+    }
     var msgBlock = $('ff-dr-msg-block');
     var msgPre = $('ff-dr-msg');
     if (msgBlock && msgPre) {

@@ -1,3 +1,4 @@
+import { Script } from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import type { DashboardData, DashboardRun, TestVerdict } from '../types.js';
 import { renderDashboard } from './html.js';
@@ -249,6 +250,35 @@ describe('renderDashboard', () => {
   const data = fixtureData();
   const html = renderDashboard(data);
 
+  it('embeds environment details and valid inline JavaScript', () => {
+    const environments = [
+      {
+        environment: 'windows',
+        classification: 'new-failure',
+        flakeScore: 0,
+        runsObserved: 1,
+        lastStatus: 'fail',
+      },
+      {
+        environment: 'linux',
+        classification: 'passing',
+        flakeScore: 0,
+        runsObserved: 1,
+        lastStatus: 'pass',
+      },
+    ] satisfies NonNullable<TestVerdict['environments']>;
+    const rendered = renderDashboard({
+      ...data,
+      verdicts: [verdict({ environments, environmentSpecificFailure: true })],
+    });
+    expect(extractData(rendered)).toMatchObject({
+      verdicts: [{ environments, environmentSpecificFailure: true }],
+    });
+    const scripts = [...rendered.matchAll(/<script>([\s\S]*?)<\/script>/g)];
+    expect(scripts.length).toBeGreaterThan(0);
+    for (const [, script] of scripts) expect(() => new Script(script!)).not.toThrow();
+  });
+
   it('renders a complete HTML document', () => {
     expect(html.startsWith('<!doctype html>')).toBe(true);
     expect(html).toContain('<html');
@@ -297,9 +327,7 @@ describe('renderDashboard', () => {
       'Recently fixed',
       'Long unseen',
     ];
-    for (const label of labels) {
-      expect(region).toContain(label);
-    }
+    expect([...region.matchAll(/class="lbl">([^<]+)</g)].map((match) => match[1])).toEqual(labels);
   });
 
   it('renders the tests table scaffolding with sortable headers', () => {

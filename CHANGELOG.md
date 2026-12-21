@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+- Give CLI `ci` jobs a configurable JSON report path and an option to leave
+  the report file unwritten while keeping the comparison snapshot and gate.
+- Score test evidence independently for jobs that share history and set
+  distinct `FLAKEFINDER_ENVIRONMENT` labels.
+- Add an opt-in Action policy to warn when the new-flake gate lacks a
+  comparison baseline.
+- Retry transient GitHub PR and GitLab MR comment reads and updates.
+- Let `ingest` select a parser and record a historical timestamp for a batch.
+- Let `report --as-of` replay scores from retained history at a specific time.
+- Record quarantine owners, issue links, and deadlines. Expired entries stay
+  visible and stop affecting test selection and gates.
+- Stop automatic config discovery at Git roots. Accept flat brace alternatives
+  in CLI report globs and show more context when discovery finds no files.
+- Add parser and JSONC robustness tests and a larger opt-in history benchmark.
+- Version scoring separately from the JSON schema. An incompatible CI
+  comparison establishes a fresh baseline without counting flakes as new.
+- Drive CLI report help and rendering from one format registry. Add checks
+  for CLI and Action verdict parity, unique parser detection, and core
+  dependency boundaries.
+- Add an editor JSON Schema for Flakefinder config and a test that checks
+  it against runtime validation.
+- Share verdict labels and ordering across report renderers. Move new-flake
+  comparison into the engine and GitLab requests into the CI provider layer.
+- Exercise generated argument combinations through the platform shell.
+
 ## 1.2.3
 
 - Redact recognized credential patterns in Action cache uploads, including

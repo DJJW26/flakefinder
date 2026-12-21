@@ -31,6 +31,7 @@ describe('action inputs are validated up front (QA ACT-15)', () => {
       comment: true,
       uploadDashboard: true,
       failOnNewFlakes: false,
+      skipNewFlakesGateOnMissingBaseline: false,
       githubToken: 't',
       historyKey: '',
       workingDirectoryRel: '.',
@@ -48,6 +49,7 @@ describe('action inputs are validated up front (QA ACT-15)', () => {
         comment: 'False',
         'upload-dashboard': 'TRUE',
         'fail-on-new-flakes': 'true',
+        'skip-new-flakes-gate-on-missing-baseline': 'True',
       }),
       d,
     );
@@ -56,6 +58,7 @@ describe('action inputs are validated up front (QA ACT-15)', () => {
     expect(i.reports).toEqual(['a.xml', 'b/*.json']);
     expect(i.historyMaxRuns).toBe(50);
     expect([i.comment, i.uploadDashboard, i.failOnNewFlakes]).toEqual([false, true, true]);
+    expect(i.skipNewFlakesGateOnMissingBaseline).toBe(true);
   });
 
   it('lists every bad input at once, blaming the input (not the config)', () => {
@@ -67,6 +70,7 @@ describe('action inputs are validated up front (QA ACT-15)', () => {
           'history-max-runs': '300abc',
           comment: 'yes',
           'fail-on-new-flakes': '1',
+          'skip-new-flakes-gate-on-missing-baseline': 'yes',
         }),
         base(),
       );
@@ -78,6 +82,7 @@ describe('action inputs are validated up front (QA ACT-15)', () => {
     expect(msg).toContain('history-max-runs: expected an integer 1–100000, got "300abc"');
     expect(msg).toContain('comment: expected true or false, got "yes"');
     expect(msg).toContain('fail-on-new-flakes: expected true or false, got "1"');
+    expect(msg).toContain('skip-new-flakes-gate-on-missing-baseline: expected true or false');
   });
 
   it.each(['0', 'abc', '-5', '100001', '2.5'])('history-max-runs "%s" is rejected', (v) => {

@@ -14,6 +14,9 @@ inputs:
   fail-on-new-flakes:
     description: 'Fail the job if NEW flakes appear'
     default: 'false'
+  skip-new-flakes-gate-on-missing-baseline:
+    description: 'Warn and skip the new-flakes gate when there is no usable prior verdict baseline'
+    default: 'false'
   comment:
     description: 'Comment on pull requests'
     default: 'true'

@@ -113,6 +113,42 @@ it('rejects an invalid report format before reading config or history', () => {
   expect(report.stderr).toBe('flakefinder: unknown format "bad\\x1b\\x0aformat" (table|json|md)\n');
 });
 
+it('report --as-of uses retained records through the cutoff and fixes the scoring clock', () => {
+  const d = tmp();
+  for (const [day, sha, fail] of [
+    ['01', 'aaaaaaa', false],
+    ['02', 'bbbbbbb', true],
+    ['03', 'ccccccc', false],
+  ] as const) {
+    const testcase = fail
+      ? '<testcase name="a"><failure>failed</failure></testcase>'
+      : '<testcase name="a"/>';
+    writeFileSync(path.join(d, 'r.xml'), `<testsuite name="s">${testcase}</testsuite>`, 'utf8');
+    expect(
+      cli(['ingest', '--timestamp', `2026-01-${day}T00:00:00Z`, 'r.xml'], d, { GITHUB_SHA: sha })
+        .status,
+    ).toBe(0);
+  }
+  const historical = cli(['report', '--as-of', '2026-01-02T01:00:00+01:00', '--format', 'json'], d);
+  expect(historical.status).toBe(0);
+  expect(JSON.parse(historical.stdout)).toMatchObject({
+    evaluatedAt: '2026-01-02T00:00:00.000Z',
+    verdicts: [{ name: 'a', classification: 'new-failure', runsObserved: 2 }],
+  });
+  const recent = cli(['report', '--as-of', '2026-01-03T00:00:00Z', '--format', 'json'], d);
+  const older = cli(['report', '--as-of', '2026-03-03T00:00:00Z', '--format', 'json'], d);
+  expect(JSON.parse(recent.stdout).verdicts[0]).toMatchObject({ runsObserved: 3, flakeScore: 16 });
+  expect(JSON.parse(older.stdout).verdicts[0]).toMatchObject({ runsObserved: 3, flakeScore: 5 });
+});
+
+it('rejects an invalid report cutoff before loading config', () => {
+  const d = tmp();
+  writeFileSync(path.join(d, 'flakefinder.config.json'), '{ invalid json', 'utf8');
+  const report = cli(['report', '--as-of', '2026-02-30T00:00:00Z'], d);
+  expect(report.status).toBe(2);
+  expect(report.stderr).toContain('report --as-of needs an ISO 8601 timestamp with a timezone');
+});
+
 function historyRecords(cwd: string): { runId: string; results: unknown[] }[] {
   return readFileSync(path.join(cwd, '.flakefinder', 'history.jsonl'), 'utf8')
     .split('\n')
@@ -900,6 +936,11 @@ describe('quarantine exit codes, output and side effects (QA CLI-11/CLI-22/CLI-3
     [['list', '--reason', 'flaky'], '--reason is only valid for quarantine add'],
     [['prune', '--reason=flaky'], '--reason is only valid for quarantine add'],
     [['remove', 'test-id', '--reason', 'flaky'], '--reason is only valid for quarantine add'],
+    [['list', '--owner', 'qa'], '--owner is only valid for quarantine add'],
+    [['add', 'id', '--owner='], '--owner must be non-empty'],
+    [['add', 'id', '--issue', 'file:///tmp'], '--issue must be an HTTP'],
+    [['add', 'id', '--expires', '2027-02-30T00:00:00Z'], '--expires needs an ISO'],
+    [['add', 'id', '--expires', '2027-01-01T00:00:00'], '--expires needs an ISO'],
   ])('rejects quarantine %j before reading a malformed config', (args, message) => {
     const d = tmp();
     writeFileSync(path.join(d, 'flakefinder.config.json'), '{ broken config', 'utf8');
@@ -919,6 +960,41 @@ describe('quarantine exit codes, output and side effects (QA CLI-11/CLI-22/CLI-3
     expect(cli(['quarantine', 'remove', id], d).status).toBe(0);
     expect(cli(['quarantine', 'add', id, '--reason=flaky'], d).status).toBe(0);
     expect(cli(['quarantine', 'list'], d).stdout).toMatch(/score \d+, flaky\)/);
+  });
+
+  it('lists ownership and expiration and previews only active exclusions', () => {
+    const d = tmp();
+    writeFileSync(path.join(d, 'r.xml'), JUNIT, 'utf8');
+    writeFileSync(path.join(d, 'flakefinder.config.json'), '{"runner":"jest"}');
+    expect(cli(['ingest', 'r.xml'], d).status).toBe(0);
+    const id = firstTestId(d);
+    const add = ['quarantine', 'add', id];
+    expect(
+      cli(
+        [
+          ...add,
+          '--owner',
+          'team\x1b[2J',
+          '--issue',
+          'https://example.org/42',
+          '--expires',
+          '2000-01-01T01:00:00+01:00',
+        ],
+        d,
+      ).status,
+    ).toBe(0);
+    const list = cli(['quarantine', 'list'], d).stdout;
+    expect(list).toContain('owner: team');
+    expect(list).not.toContain('\x1b[2J');
+    expect(list).toContain('issue: https://example.org/42');
+    expect(list).toContain('expired: 2000-01-01T00:00:00.000Z');
+    expect(list).not.toContain('next run');
+    expect(cli(['doctor'], d).stdout).toContain('1 expired');
+    expect(cli([...add, '--expires', '2099-01-01T00:00:00Z'], d).status).toBe(0);
+    const renewed = cli(['quarantine', 'list'], d).stdout;
+    expect(renewed).toContain('expires: 2099');
+    expect(renewed).toContain('next run will add: -t');
+    expect(renewed).toContain('issue: https://example.org/42');
   });
 
   it('prune on an empty history does not create the quarantine file', () => {

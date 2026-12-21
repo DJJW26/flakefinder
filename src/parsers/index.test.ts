@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { detectParser, parsers, unrecognizedReason } from './index.js';
 
@@ -17,6 +17,21 @@ describe('parsers registry', () => {
       'playwright',
       'pytest-json',
     ]);
+  });
+
+  it('gives each checked-in report fixture exactly one format match', () => {
+    const fixtures = readdirSync(new URL('../../tests/parsers-fixtures/', import.meta.url), {
+      withFileTypes: true,
+    })
+      .filter((entry) => entry.isFile() && /\.(?:jsonl?|tap|trx|xml)$/i.test(entry.name))
+      .map((entry) => entry.name)
+      .sort();
+    expect(fixtures.length).toBeGreaterThan(0);
+    for (const fixture of fixtures) {
+      const input = load(fixture);
+      const matches = parsers.filter((parser) => parser.sniff(input)).map((parser) => parser.name);
+      expect(matches, fixture).toHaveLength(1);
+    }
   });
 });
 

@@ -11,6 +11,7 @@ export interface ActionInputs {
   comment: boolean;
   uploadDashboard: boolean;
   failOnNewFlakes: boolean;
+  skipNewFlakesGateOnMissingBaseline: boolean;
   githubToken: string;
   /** Extra cache-stream discriminator (e.g. the matrix values). */
   historyKey: string;
@@ -79,6 +80,7 @@ export function readInputs(get: (name: string) => string, baseDir: string): Acti
     comment: bool('comment', true),
     uploadDashboard: bool('upload-dashboard', true),
     failOnNewFlakes: bool('fail-on-new-flakes', false),
+    skipNewFlakesGateOnMissingBaseline: bool('skip-new-flakes-gate-on-missing-baseline', false),
     githubToken: get('github-token'),
     historyKey: normalizeHistoryKey(get('history-key')),
     workingDirectoryRel: path.relative(baseDir, cwd).split(path.sep).join('/') || '.',

@@ -86,6 +86,23 @@ so steps in the same job should use distinct store directories.
   until deleted or evicted. The Action can also post redacted PR comments and
   upload a dashboard artifact to GitHub.
 
+### Serialize jobs that share one cache stream
+
+Overlapping jobs can restore the same snapshot and save different histories.
+For a workflow whose runs write to the same stream, serialize them by ref.
+
+```yaml
+concurrency:
+  group: flakefinder-${{ github.workflow }}-${{ github.ref }}
+  queue: max
+```
+
+Use a shared group when several workflows write to the same stream. Keep
+separate groups for independent streams. GitHub's default single-pending
+mode can replace a pending run. Use `queue: max` on GitHub hosts that support
+it when you want multiple runs to wait.
+[GitHub concurrency reference](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency)
+
 ### What "new flake" is compared against
 
 `new-flaky-count`, the PR comment's Δ column and `fail-on-new-flakes` diff
@@ -104,7 +121,17 @@ after another workflow run updates the stream. **Since 1.2.3.** New baseline
 records retain only the flaky tests needed for comparison and preserve the
 same retry window.
 
+**Unreleased.** Baselines record the scoring version. If it differs from
+the current scorer, the Action builds a fresh comparison and counts zero
+new flakes on that run and its retries. The CLI uses the same rule. Existing
+unversioned baseline records use scoring version 1.
+
 ### Matrix builds and `history-key`
+
+**Unreleased.** If jobs intentionally write results to one history, set
+`FLAKEFINDER_ENVIRONMENT` on the Action step to a stable label such as
+`linux-node24`. Evidence is scored within each label. The label leaves the
+cache stream key and the test IDs in the new-flake gate unchanged.
 
 Every matrix leg keeps its **own** history by default. The `history-key`
 input defaults to `${{ toJSON(matrix) }}`, and its value is part of the
@@ -152,7 +179,8 @@ jobs:
 | `reports` | _(from config)_ | Comma-separated report globs; overrides `flakefinder.config.json` |
 | `github-token` | `${{ github.token }}` | Token used for PR comments |
 | `fail-on-new-flakes` | `false` | Fail for new flakes or when current reports yield no usable test results |
-| `comment` | `true` | Upsert a PR comment (found via a hidden marker, never duplicated) |
+| `skip-new-flakes-gate-on-missing-baseline` | `false` | **Unreleased.** Warn and skip the new-flake comparison gate when no usable baseline exists |
+| `comment` | `true` | Update the matching PR comment or create one if it is absent |
 | `upload-dashboard` | `true` | Upload the HTML dashboard as artifact `flakefinder-dashboard-<stream>-<attempt>` |
 | `history-max-runs` | `300` | History retention (number of runs) |
 | `working-directory` | `.` | Directory with config + reports (monorepos) |
@@ -164,6 +192,15 @@ All inputs are validated before the action does anything. Booleans must be
 message. On a fresh history, discovery must find a report even with the gate
 disabled. With the gate enabled, the current reports must contain usable
 results before the Action updates the snapshot.
+
+**Unreleased.** Enable `skip-new-flakes-gate-on-missing-baseline` if a first
+run, unavailable cache, or lost baseline should build history without failing
+for new flakes. Reports, counts, and validation still run. An existing empty
+snapshot is a valid baseline, so new flakes can still fail the gate.
+
+**Unreleased.** PR comment reads and updates retry on short-lived API
+failures. Creating a comment gets one attempt because a lost response can
+follow a successful creation.
 
 ## Outputs
 

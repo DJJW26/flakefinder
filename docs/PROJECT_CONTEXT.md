@@ -22,8 +22,8 @@ Flakefinder is a local-first TypeScript CLI and GitHub Action that detects flaky
 | CLI and setup | [src/cli/index.ts](../src/cli/index.ts) registers commands. The `run`, `ingest`, `ci`, and `quarantine` handlers live in [src/cli/commands](../src/cli/commands). [src/config.ts](../src/config.ts) validates JSONC configuration and resolves paths. [src/doctor.ts](../src/doctor.ts) diagnoses setup issues. |
 | Report input | [src/parsers/index.ts](../src/parsers/index.ts) detects JUnit XML, Jest/Vitest JSON, Mocha JSON, Go test JSON lines, TAP, TRX, Playwright JSON, and pytest JSON reports. [src/util/read-text.ts](../src/util/read-text.ts) handles report encodings and gzip. [ingest-reports.ts](../src/application/ingest-reports.ts) owns the shared ingestion flow. [CLI discovery](../src/application/report-discovery.ts) and the [Action adapter](../src/action/report-discovery.ts) share bare config pattern expansion. The Action also supports GitHub Toolkit glob syntax. Real parser samples are under `tests/parsers-fixtures`. |
 | Live runs | [src/runner/wrap.ts](../src/runner/wrap.ts) handles subprocesses, shell operators, retries, timeouts, and report discovery. [catalog.ts](../src/runner/catalog.ts) owns runner detection, report defaults, and capabilities. [prepare-attempt.ts](../src/runner/prepare-attempt.ts) coordinates runner arguments, environment, and temporary plugins. [git-state.ts](../src/runner/git-state.ts) identifies clean and dirty code states. |
-| Storage and scoring | [src/store/history-store.ts](../src/store/history-store.ts) handles atomic batch writes, malformed records, write locking, and pruning for JSONL history. [baseline-store.ts](../src/store/baseline-store.ts) serializes comparison and snapshot updates with the same lock. The default file is `.flakefinder/history.jsonl`. [src/engine/classify.ts](../src/engine/classify.ts) computes verdicts, and [stats.ts](../src/engine/stats.ts) computes duration statistics. [runs.ts](../src/engine/runs.ts) groups logical runs for scoring and dashboards. |
-| Quarantine and output | [src/quarantine/manager.ts](../src/quarantine/manager.ts) handles quarantine entries and runner exclusions. [src/report](../src/report) includes terminal, JSON, Markdown, HTML, and GitLab integration. |
+| Storage and scoring | [src/store/history-store.ts](../src/store/history-store.ts) handles atomic batch writes, malformed records, write locking, and pruning for JSONL history. [baseline-store.ts](../src/store/baseline-store.ts) serializes comparison and snapshot updates with the same lock. The default file is `.flakefinder/history.jsonl`. [src/engine/classify.ts](../src/engine/classify.ts) computes verdicts, [diff.ts](../src/engine/diff.ts) compares them with the baseline, and [stats.ts](../src/engine/stats.ts) computes duration statistics. [runs.ts](../src/engine/runs.ts) groups logical runs for scoring and dashboards. |
+| Quarantine and output | [src/quarantine/manager.ts](../src/quarantine/manager.ts) handles quarantine entries and runner exclusions. [src/report](../src/report) contains the terminal, JSON, Markdown, and HTML renderers. The [GitLab adapter](../src/integrations/gitlab.ts) handles merge-request notes. |
 | GitHub Action | [src/action/index.ts](../src/action/index.ts) wires GitHub services into [main.ts](../src/action/main.ts). The Action uses a history cache and [baseline records](../src/store/baseline-store.ts) to identify new flakes, generate summaries and artifacts, and optionally comment or fail the CI step. |
 
 ## Build and verification
@@ -39,11 +39,12 @@ npm run test:coverage
 npm run build
 npm run e2e
 npm run perf
+node scripts/perf-smoke.mjs --large
 node scripts/third-party-notices.mjs --check
 ```
 
 - [tsup.config.ts](../tsup.config.ts) builds [the CLI entry point](../src/cli/entry.ts) into `dist/cli.js` and the self-contained GitHub Action into `dist/action/index.cjs`. The CLI keeps its npm dependencies external. Build output is committed. `dist/cli.js` has Git mode `100755`.
-- Colocated Vitest tests are under `src`. `tests` also holds release-script tests and parser samples. Coverage gates apply to the engine, parsers, and history store.
+- Colocated Vitest tests are under `src`. `tests` also holds release-script tests and parser samples. **Unreleased.** Coverage measures the full source tree and retains the stricter gates for the engine, parsers, and history store. Contract tests check parser selection, CLI and Action verdict parity, and the import direction between core and delivery modules.
 - [scripts/e2e.mjs](../scripts/e2e.mjs) runs real Jest, Mocha, pytest, and Go projects from scratch directories. Set `FF_E2E_STRICT=1` to require all four. pytest and Go need to be available locally. `FF_E2E_NOBUILD=1` uses the existing built CLI.
 - [scripts/packed-smoke.mjs](../scripts/packed-smoke.mjs) accepts an absolute `.tgz` path and an expected SHA-256. It installs the tarball in a temporary directory and invokes the installed CLI shim to check ingest, report, HTML, and live retry behavior with spaced paths and redirection.
 
@@ -55,16 +56,18 @@ node scripts/third-party-notices.mjs --check
 
 ## Verified repository snapshot
 
-Refs and npm metadata verified December 6, 2026, before publishing the `1.2.3` review fixes.
+Refs checked December 12, 2026, before the changes listed under
+[Unreleased](../CHANGELOG.md#unreleased).
 
 | Ref at snapshot | Commit or version | State |
 | --- | --- | --- |
-| `v1.2.2` | `b35b6c8` | Published CLI and Action. [Release workflow](https://github.com/DJJW26/flakefinder/actions/runs/46383615791) |
-| `origin/main` | `6f09c3f` | Integrated review fixes. [Release parity](https://github.com/DJJW26/flakefinder/actions/runs/47556058386) |
-| npm `latest` | `1.2.2` | Verified against the npm registry. [npm package](https://www.npmjs.com/package/flakefinder) |
+| `v1.2.3` | `fb32f83` | Published CLI and Action. [Release workflow](https://github.com/DJJW26/flakefinder/actions/runs/47558122324) |
+| `origin/main` | `2762827` | Docs pin the Action examples to `v1.2.3`. [CI run](https://github.com/DJJW26/flakefinder/actions/runs/48799029237) |
+| npm `latest` | `1.2.3` | Verified against the npm registry. [npm package](https://www.npmjs.com/package/flakefinder) |
 
 Pushes to `codex/review-*` branches run the same hosted parity checks as
-`main`. See the [1.2.3 changelog](../CHANGELOG.md#123) for these fixes.
+`main`. The [Unreleased changelog](../CHANGELOG.md#unreleased) describes
+the changes undergoing integration.
 
 The Windows parity work was merged and its remote branch was deleted. The
 original failing Linux distribution and command are unknown. The release

@@ -1,18 +1,19 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { Command } from 'commander';
-import { computeNewFlakes } from '../../action/diff.js';
 import { ingestReports, reportDiagnosticMessage } from '../../application/ingest-reports.js';
-import { discoverReportFiles } from '../../application/report-discovery.js';
+import { discoverReportFiles, reportDiscoveryHint } from '../../application/report-discovery.js';
 import { isFlakyVerdict } from '../../engine/classification.js';
 import { classifyAll } from '../../engine/classify.js';
-import { gitlabEnvFromProcess, upsertMrNote } from '../../report/gitlab.js';
+import { computeNewFlakes } from '../../engine/diff.js';
+import { gitlabEnvFromProcess, upsertMrNote } from '../../integrations/gitlab.js';
 import { renderJson } from '../../report/json.js';
 import { buildPrComment } from '../../report/markdown.js';
 import { renderTerminal } from '../../report/terminal.js';
 import { escapeControlChars } from '../../report/text.js';
-import { updateVerdictState } from '../../store/baseline-store.js';
+import { baselinePath, updateVerdictState } from '../../store/baseline-store.js';
+import { PENDING_CI_DIR, snapshotPath } from '../../store/history-store.js';
 import { redact } from '../../util/redact.js';
 import { ciCommitSha, type Globals, resolveCfg } from '../context.js';
 
@@ -54,7 +55,12 @@ export function registerCi(
       '--fail-on-new-flakes',
       'exit 1 when flakes appear that were not flaky in the previous snapshot',
     )
-    .action(async (opts: { failOnNewFlakes?: boolean }) => {
+    .option(
+      '--json-out <file>',
+      'write the JSON report to this file (default: flakefinder-report.json)',
+    )
+    .option('--no-json-out', 'do not write a JSON report file')
+    .action(async (opts: { failOnNewFlakes?: boolean; jsonOut?: string | false }) => {
       const g = globals();
       const cfg = resolveCfg(g);
       const targets = discoverReportFiles(g.cwd, cfg.reports);
@@ -62,8 +68,58 @@ export function registerCi(
         console.error(
           'flakefinder ci: no report files matched — configure "reports" globs (flakefinder init)',
         );
+        console.error(reportDiscoveryHint(g.cwd, cfg.reports));
         setExitCode(2);
         return;
+      }
+      let reportPath =
+        opts.jsonOut === false ? undefined : path.join(g.cwd, 'flakefinder-report.json');
+      if (typeof opts.jsonOut === 'string') {
+        if (opts.jsonOut.trim() === '') {
+          console.error('flakefinder ci: --json-out needs a file path (got an empty string)');
+          setExitCode(2);
+          return;
+        }
+        const outputPath = path.resolve(g.cwd, opts.jsonOut);
+        const samePath = (a: string, b: string): boolean =>
+          process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+        const pathIsWithin = (candidate: string, directory: string): boolean => {
+          const relative = path.relative(directory, candidate);
+          return (
+            relative === '' ||
+            (relative !== '..' &&
+              !relative.startsWith(`..${path.sep}`) &&
+              !path.isAbsolute(relative))
+          );
+        };
+        const configPath = path.resolve(g.cwd, g.config ?? 'flakefinder.config.json');
+        const storePath = path.resolve(g.cwd, cfg.storeDir);
+        const protectedFiles = [
+          path.join(storePath, 'history.jsonl'),
+          `${path.join(storePath, 'history.jsonl')}.lock`,
+          snapshotPath(storePath),
+          baselinePath(storePath),
+        ];
+        const protectedDirs = [
+          path.join(storePath, PENDING_CI_DIR),
+          path.join(storePath, 'ci-baselines'),
+        ];
+        const targetsProtectedStore =
+          protectedFiles.some((file) => samePath(outputPath, file)) ||
+          protectedDirs.some((dir) => pathIsWithin(outputPath, dir));
+        if (
+          targets.some((target) => samePath(outputPath, path.resolve(target))) ||
+          samePath(outputPath, configPath) ||
+          samePath(outputPath, path.resolve(g.cwd, cfg.quarantineFile)) ||
+          targetsProtectedStore
+        ) {
+          console.error(
+            'flakefinder ci: --json-out must not overwrite an input report or project state',
+          );
+          setExitCode(2);
+          return;
+        }
+        reportPath = outputPath;
       }
       const runId = randomUUID();
       const batch = ingestReports(targets, {
@@ -107,9 +163,11 @@ export function registerCi(
         }
       }
 
-      const reportPath = path.resolve(g.cwd, 'flakefinder-report.json');
-      writeFileSync(reportPath, renderJson(verdicts, cfg), 'utf8');
-      console.log(`json report → ${reportPath}`);
+      if (reportPath) {
+        mkdirSync(path.dirname(reportPath), { recursive: true });
+        writeFileSync(reportPath, renderJson(verdicts, cfg), 'utf8');
+        console.log(`json report → ${reportPath}`);
+      }
 
       for (const warning of baseline.warnings) console.warn(`flakefinder: ${warning}`);
       const previous = baseline.previous;

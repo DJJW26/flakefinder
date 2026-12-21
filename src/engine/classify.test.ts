@@ -77,6 +77,56 @@ function verdictOf(runs: RunRecord[], name = 'test') {
 }
 
 describe('classification precedence (PLAN §5)', () => {
+  it('keeps different environments independent even when SHA and run ID match', () => {
+    const [fail, pass] = history(
+      { status: 'fail', sha: 'aaa', runId: 'matrix', attempt: 1 },
+      { status: 'pass', sha: 'aaa', runId: 'matrix', attempt: 2 },
+    );
+    const windows = { ...fail!, environment: 'windows' };
+    const linux = { ...pass!, environment: 'linux' };
+
+    expect(verdictOf([windows, linux])).toMatchObject({
+      classification: 'new-failure',
+      runsObserved: 2,
+      flakeScore: 0,
+      sameShaFlips: 0,
+      retryRescues: 0,
+      environmentSpecificFailure: true,
+      environments: [
+        { environment: 'windows', classification: 'new-failure', lastStatus: 'fail' },
+        { environment: 'linux', classification: 'passing', lastStatus: 'pass' },
+      ],
+    });
+    expect(verdictOf([windows, { ...linux, environment: 'windows' }])).toMatchObject({
+      classification: 'flaky-confirmed',
+      runsObserved: 1,
+      sameShaFlips: 1,
+      retryRescues: 1,
+    });
+    expect(verdictOf([windows, pass!])).toMatchObject({
+      classification: 'new-failure',
+      sameShaFlips: 0,
+      environments: [{ environment: 'windows' }, { environment: null }],
+    });
+  });
+
+  it('does not count direction changes between environments on different commits', () => {
+    const runs = history(
+      { status: 'pass', sha: 'aaa', daysAgo: 2 },
+      { status: 'fail', sha: 'bbb', daysAgo: 1 },
+      { status: 'pass', sha: 'ccc' },
+    ).map((record, index) => ({
+      ...record,
+      environment: index === 1 ? 'windows' : 'linux',
+    }));
+
+    expect(verdictOf(runs)).toMatchObject({
+      classification: 'new-failure',
+      directionChanges: 0,
+      flakeScore: 0,
+    });
+  });
+
   it('same-commit pass+fail → flaky-confirmed, score 50, confidence 100', () => {
     const runs = history({ status: 'fail', sha: 'aaa' }, { status: 'pass', sha: 'aaa' });
     const v = verdictOf(runs);

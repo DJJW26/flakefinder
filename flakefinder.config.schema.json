@@ -1,0 +1,102 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://raw.githubusercontent.com/DJJW26/flakefinder/main/flakefinder.config.schema.json",
+  "title": "Flakefinder configuration",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "description": "Schema location for editor completion and validation.",
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "reports": {
+      "description": "Report globs relative to the working directory.",
+      "type": "array",
+      "items": { "type": "string", "pattern": "\\S" },
+      "default": []
+    },
+    "reportScopes": {
+      "description": "Map report globs to stable names to distinguish tests from different report sources.",
+      "type": "object",
+      "propertyNames": { "pattern": "\\S" },
+      "additionalProperties": { "type": "string", "pattern": "^[\\w.-]+$" }
+    },
+    "storeDir": {
+      "description": "History directory relative to the configuration file.",
+      "type": "string",
+      "pattern": "\\S",
+      "default": ".flakefinder"
+    },
+    "maxRuns": {
+      "description": "Number of recent runs to retain when pruning history.",
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 100000,
+      "default": 300
+    },
+    "minRuns": {
+      "description": "Minimum runs required for flaky-suspected and failing classifications.",
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1000,
+      "default": 3
+    },
+    "liveRetries": {
+      "description": "Extra attempts after a failed test run.",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 10,
+      "default": 2
+    },
+    "flakeScoreThreshold": {
+      "description": "Minimum score for report inclusion. Confirmed and retry flakes are always included.",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 100,
+      "default": 30
+    },
+    "slowThresholdMs": {
+      "description": "Tag tests as slow above this median duration in milliseconds. Set to null to disable the absolute threshold.",
+      "type": ["number", "null"],
+      "exclusiveMinimum": 0,
+      "default": 10000
+    },
+    "slowMultiplier": {
+      "description": "Tag tests as slow when their p95 duration exceeds this multiple of the suite median.",
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "default": 5
+    },
+    "quarantineFile": {
+      "description": "Quarantine file path relative to the configuration file.",
+      "type": "string",
+      "pattern": "\\S",
+      "default": "flakefinder.quarantine.json"
+    },
+    "runner": {
+      "description": "Test runner to use. Select auto to detect it from project files.",
+      "type": "string",
+      "enum": ["auto", "pytest", "jest", "mocha", "go", "generic"],
+      "default": "auto"
+    },
+    "failOnFlakes": {
+      "description": "Exit with a nonzero status when run detects flakes.",
+      "type": "boolean",
+      "default": false
+    },
+    "retryMode": {
+      "description": "Retry failed tests when supported (auto), warn on fallback (failed), or rerun the whole command (full).",
+      "type": "string",
+      "enum": ["auto", "failed", "full"],
+      "default": "auto"
+    },
+    "timeoutSeconds": {
+      "description": "Per-attempt time limit in seconds. Set to null for unlimited time.",
+      "type": ["integer", "null"],
+      "minimum": 1,
+      "maximum": 2147483,
+      "default": null
+    }
+  }
+}

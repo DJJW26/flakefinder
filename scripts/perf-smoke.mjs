@@ -1,9 +1,7 @@
 /**
- * Performance smoke (B5): regenerates a worst-case history store (300 runs ×
- * 500 tests = 150,000 observations, ~13 MB) and asserts the CLI's report and
- * dashboard paths stay within generous CI budgets. The same populated store
- * is used to time small and large CI writes, including two competing writers. Failing this means a performance
- * regression shipped — fail loudly.
+ * Default CI smoke uses 150,000 observations. Run node scripts/perf-smoke.mjs --large
+ * for 450,000 observations and proportionally larger time budgets. Both
+ * profiles exercise report, dashboard and CI writes, including contention.
  */
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
@@ -16,10 +14,11 @@ import { promisify } from 'node:util';
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const CLI = path.join(ROOT, 'dist', 'cli.js');
 const RUNS = 300;
-const TESTS = 500;
-const BUDGET_REPORT_MS = 5_000;
-const BUDGET_HTML_MS = 5_000;
-const BUDGET_INGEST_MS = 5_000;
+const scale = process.argv.slice(2).includes('--large') ? 3 : 1;
+const TESTS = 500 * scale;
+const BUDGET_REPORT_MS = 5_000 * scale;
+const BUDGET_HTML_MS = 5_000 * scale;
+const BUDGET_INGEST_MS = 5_000 * scale;
 const runCli = promisify(execFile);
 
 function reportWorkspace(parent, name, count, storeDir) {

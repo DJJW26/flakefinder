@@ -3,6 +3,11 @@ import path from 'node:path';
 import { titleAlternation } from '../runner/adapters.js';
 import type { QuarantineEntry, RunnerKind, RunRecord, TestVerdict } from '../types.js';
 import { renameOverSync } from '../util/atomic-rename.js';
+import { parseIsoTimestamp } from '../util/iso-timestamp.js';
+
+export function isQuarantineActive(entry: QuarantineEntry, now: number): boolean {
+  return entry.expiresAt === undefined || Date.parse(entry.expiresAt) > now;
+}
 
 /** Name selectors cannot safely quarantine one of several recorded scoped tests. */
 export function ambiguousQuarantineName(names: string[], runs: RunRecord[]): string | undefined {
@@ -49,9 +54,12 @@ function applyOp(entries: QuarantineEntry[], op: QuarantineOp): QuarantineEntry[
   // re-adding refreshes reason/score but keeps the ORIGINAL quarantine date:
   // the 90-day age-out and "since quarantine" logic must not be reset
   const prior = entries.find((e) => e.testId === op.entry.testId);
-  const entry = prior?.quarantinedAt
-    ? { ...op.entry, quarantinedAt: prior.quarantinedAt }
-    : op.entry;
+  // Merge onto the fresh record so omitted metadata and extension fields survive.
+  const entry = {
+    ...prior,
+    ...op.entry,
+    quarantinedAt: prior?.quarantinedAt || op.entry.quarantinedAt,
+  };
   return [...entries.filter((e) => e.testId !== op.entry.testId), entry];
 }
 
@@ -355,6 +363,12 @@ export class QuarantineManager {
             throw new Error(`entry #${i + 1} has no string "${field}"`);
           }
         }
+        if (
+          e.expiresAt !== undefined &&
+          (typeof e.expiresAt !== 'string' || parseIsoTimestamp(e.expiresAt) === undefined)
+        ) {
+          throw new Error(`entry #${i + 1} needs an ISO timestamp with a timezone for "expiresAt"`);
+        }
       });
       return { ...obj, version: 1, entries: obj.entries as QuarantineEntry[] };
     } catch (err) {
@@ -369,6 +383,10 @@ export class QuarantineManager {
 
   list(): QuarantineEntry[] {
     return [...this.file.entries];
+  }
+
+  active(now = Date.now()): QuarantineEntry[] {
+    return this.file.entries.filter((entry) => isQuarantineActive(entry, now));
   }
 
   /** Add or replace an entry (same testId); a re-add keeps the original quarantinedAt. */
@@ -614,8 +632,4 @@ export function deselectedNodeIds(args: string[]): string[] {
   const ids: string[] = [];
   for (let i = 0; i < args.length - 1; i++) if (args[i] === '--deselect') ids.push(args[i + 1]!);
   return ids;
-}
-
-export function quarantinePathFor(cwd: string, quarantineFile: string): string {
-  return path.resolve(cwd, quarantineFile);
 }

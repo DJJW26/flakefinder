@@ -3,7 +3,7 @@ import type { RunRecord, TestCaseResult, TestStatus } from '../types.js';
 export const statusSeverity: Record<TestStatus, number> = { skip: 0, pass: 1, fail: 2, error: 3 };
 
 function attemptKey(record: RunRecord): string {
-  return JSON.stringify([record.runId, record.attempt]);
+  return JSON.stringify([record.runId, record.attempt, record.environment]);
 }
 
 type Group = {
@@ -72,7 +72,7 @@ export function reconcileReportResults(
     }
   }
   for (const [attempt, count] of conflictCounts) {
-    const [runId, attemptNumber] = JSON.parse(attempt) as [string, number];
+    const [runId, attemptNumber] = JSON.parse(attempt) as [string, number, string | null];
     warn?.(
       `run ${JSON.stringify(runId)} attempt ${attemptNumber}: ${count} test identit${count === 1 ? 'y has' : 'ies have'} conflicting rows across JUnit reports without file information. Kept the strongest result. Add file paths or distinct reportScopes.`,
     );

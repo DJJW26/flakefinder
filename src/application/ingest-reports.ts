@@ -4,8 +4,9 @@ import {
   unrecognizedReason,
   validateReportScopes,
 } from '../parsers/index.js';
-import type { ResolvedConfig, RunRecord } from '../types.js';
+import type { ReportParser, ResolvedConfig, RunRecord } from '../types.js';
 import { readTextFile } from '../util/read-text.js';
+import { redact } from '../util/redact.js';
 import { testFileScope } from '../util/test-id.js';
 
 type RunContext = Pick<
@@ -14,7 +15,21 @@ type RunContext = Pick<
 > & {
   cwd: string;
   reportScopes?: ResolvedConfig['reportScopes'];
+  env?: NodeJS.ProcessEnv;
+  parser?: ReportParser;
+  timestamp?: RunRecord['timestamp'];
 };
+
+export function executionEnvironment(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const label = env.FLAKEFINDER_ENVIRONMENT?.trim();
+  if (!label) return undefined;
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(label) || redact(label) !== label) {
+    throw new Error(
+      'FLAKEFINDER_ENVIRONMENT must be a non-sensitive label of 1–128 letters, digits, dots, underscores or hyphens, starting with a letter or digit',
+    );
+  }
+  return label;
+}
 
 type ReportDiagnostic =
   | { kind: 'read' | 'unrecognized'; file: string; message: string }
@@ -37,7 +52,18 @@ export function reportDiagnosticMessage(diagnostic: ReportDiagnostic, live = fal
 }
 
 /** Parse a complete batch before the caller applies its persistence and gate policies. */
-export function ingestReports(files: string[], { cwd, reportScopes, ...context }: RunContext) {
+export function ingestReports(
+  files: string[],
+  {
+    cwd,
+    reportScopes,
+    env = process.env,
+    parser: forcedParser,
+    timestamp = new Date().toISOString(),
+    ...context
+  }: RunContext,
+) {
+  const environment = executionEnvironment(env);
   validateReportScopes(files, cwd, reportScopes);
   const reports: { file: string; record: RunRecord }[] = [];
   const diagnostics: ReportDiagnostic[] = [];
@@ -50,7 +76,7 @@ export function ingestReports(files: string[], { cwd, reportScopes, ...context }
       diagnostics.push({ kind: 'read', file, message: (err as Error).message });
       continue;
     }
-    const parser = detectParser(content);
+    const parser = forcedParser ?? detectParser(content);
     if (!parser) {
       diagnostics.push({ kind: 'unrecognized', file, message: unrecognizedReason(content) });
       continue;
@@ -78,8 +104,9 @@ export function ingestReports(files: string[], { cwd, reportScopes, ...context }
       file,
       record: {
         ...context,
-        timestamp: new Date().toISOString(),
+        timestamp,
         parsedFrom: parser.name,
+        ...(environment === undefined ? {} : { environment }),
         ...(parser.recordSourceFile ? { reportFile: testFileScope(file, cwd) } : {}),
         results: parsed.results,
       },

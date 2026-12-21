@@ -94,7 +94,7 @@ describe('history size limit', () => {
     vi.mocked(copyFileSync).mockClear();
 
     expect(() => fresh.runs()).toThrow(HistorySizeError);
-    expect(() => fresh.loadAll()).toThrow(/history store too large.+Archive or trim/);
+    expect(() => fresh.runs()).toThrow(/history store too large.+Archive or trim/);
     expect(() => fresh.append(next)).toThrow(HistorySizeError);
     expect(() => fresh.appendBatch([next])).toThrow(HistorySizeError);
     expect(() => fresh.prune(1)).toThrow(HistorySizeError);
@@ -178,14 +178,14 @@ describe('HistoryStore', () => {
     },
   );
 
-  it('append → new instance loadAll round-trip', () => {
+  it('append → new instance runs round-trip', () => {
     const a = tmpStore();
     const first = record('r1', 'pass');
     const second = record('r2', 'fail');
     a.append(first);
     a.append(second);
     const b = new HistoryStore(path.dirname(a.path));
-    const loaded = b.loadAll();
+    const loaded = b.runs();
     expect(loaded).toHaveLength(2);
     expect(loaded[0]).toEqual(first);
     expect(loaded[1]).toEqual(second);
@@ -201,7 +201,7 @@ describe('HistoryStore', () => {
       a.append(next);
 
       const fresh = new HistoryStore(path.dirname(a.path));
-      expect(fresh.loadAll()).toEqual(torn ? [next] : [earlier, next]);
+      expect(fresh.runs()).toEqual(torn ? [next] : [earlier, next]);
       expect(fresh.warnings).toHaveLength(torn ? 1 : 0);
     },
   );
@@ -212,7 +212,7 @@ describe('HistoryStore', () => {
     a.append(good);
     appendFileSync(a.path, '{ this is not json\n', 'utf8');
     const b = new HistoryStore(path.dirname(a.path));
-    const loaded = b.loadAll();
+    const loaded = b.runs();
     expect(loaded).toHaveLength(1);
     expect(loaded[0]).toEqual(good);
     expect(b.warnings.length).toBeGreaterThan(0);
@@ -245,14 +245,14 @@ describe('HistoryStore', () => {
     a.prune(2); // keeps r4, r5
     a.append(record('r6', 'pass'));
     const fresh = new HistoryStore(path.dirname(a.path));
-    expect(fresh.loadAll().map((r) => r.runId)).toEqual(['r4', 'r5', 'r6']);
+    expect(fresh.runs().map((r) => r.runId)).toEqual(['r4', 'r5', 'r6']);
   });
 
   it('warnings cap at 10 entries', () => {
     const a = tmpStore();
     for (let i = 0; i < 25; i++) appendFileSync(a.path, `garbage-${i}\n`, 'utf8');
     const b = new HistoryStore(path.dirname(a.path));
-    b.loadAll();
+    b.runs();
     expect(b.warnings).toHaveLength(10);
   });
 
@@ -283,15 +283,15 @@ describe('store format header (v0.2.0)', () => {
     writeFileSync(a.path, body, 'utf8');
     const b = new HistoryStore(path.dirname(a.path));
     expect(b.formatVersion).toBeNull();
-    expect(b.loadAll()).toHaveLength(1);
-    expect(b.loadAll()[0]!.runId).toBe('legacy');
+    expect(b.runs()).toHaveLength(1);
+    expect(b.runs()[0]!.runId).toBe('legacy');
   });
 
   it('defaults a missing legacy attempt to the initial execution', () => {
     const a = tmpStore();
     const { attempt: _attempt, ...legacy } = record('legacy', 'fail');
     writeFileSync(a.path, JSON.stringify(legacy));
-    expect(a.loadAll()[0]).toEqual({ ...legacy, attempt: 1 });
+    expect(a.runs()[0]).toEqual({ ...legacy, attempt: 1 });
   });
 
   it('prune inserts the header on rewrite of a legacy store', () => {
@@ -318,7 +318,7 @@ describe('store robustness (review round)', () => {
     appendFileSync(a.path, `${JSON.stringify({ version: 1 })}\n`, 'utf8');
     a.append(record('r2', 'fail'));
     const b = new HistoryStore(path.dirname(a.path));
-    expect(b.loadAll().map((r) => r.runId)).toEqual(['r1', 'r2']);
+    expect(b.runs().map((r) => r.runId)).toEqual(['r1', 'r2']);
     expect(b.warnings.some((w) => w.includes('schema marker'))).toBe(true);
   });
 
@@ -332,7 +332,7 @@ describe('store robustness (review round)', () => {
       'utf8',
     );
     const b = new HistoryStore(path.dirname(a.path));
-    expect(b.loadAll().map((r) => r.runId)).toEqual(['good']);
+    expect(b.runs().map((r) => r.runId)).toEqual(['good']);
     expect(b.warnings.length).toBeGreaterThanOrEqual(2);
   });
 
@@ -350,7 +350,7 @@ describe('store robustness (review round)', () => {
     const lines = [{ version: 1 }, ...malformed, good];
     writeFileSync(store.path, `${lines.map((line) => JSON.stringify(line)).join('\n')}\n`, 'utf8');
 
-    expect(store.loadAll()).toEqual([good]);
+    expect(store.runs()).toEqual([good]);
     expect(store.formatVersion).toBe(1);
     expect(store.warnings).toHaveLength(malformed.length);
     for (const [index, warning] of store.warnings.entries()) {
@@ -365,7 +365,7 @@ describe('store robustness (review round)', () => {
     body[0] = JSON.stringify({ version: 999 });
     writeFileSync(a.path, body.join('\n'), 'utf8');
     const b = new HistoryStore(path.dirname(a.path));
-    b.loadAll();
+    b.runs();
     expect(b.warnings[0]).toContain('newer than this flakefinder');
   });
 });
@@ -378,7 +378,7 @@ describe('store concurrency lock (C1)', () => {
     expect(existsSync(`${a.path}.lock`)).toBe(false); // released
     const b = new HistoryStore(path.dirname(a.path));
     b.append(record('r3', 'fail')); // not blocked
-    expect(b.loadAll().map((r) => r.runId)).toEqual(['r1', 'r2', 'r3']);
+    expect(b.runs().map((r) => r.runId)).toEqual(['r1', 'r2', 'r3']);
   });
 
   it('errors with an actionable message when a fresh lock is held', () => {
@@ -532,7 +532,7 @@ describe('prune keeps the format header (R5 #1)', () => {
     a.prune(3);
     expect(headerOf(a.path)).toEqual({ version: 1 });
     const fresh = new HistoryStore(path.dirname(a.path));
-    expect(fresh.loadAll().map((r) => r.runId)).toEqual(['r5', 'r6', 'r7']);
+    expect(fresh.runs().map((r) => r.runId)).toEqual(['r5', 'r6', 'r7']);
     expect(fresh.formatVersion).toBe(1);
     expect(fresh.warnings).toEqual([]);
   });
@@ -575,7 +575,7 @@ describe('prune never restores stale data (R5 #3)', () => {
     a.prune(2);
     expect(a.runs()).toEqual([]);
     const fresh = new HistoryStore(path.dirname(a.path));
-    expect(fresh.loadAll()).toEqual([]);
+    expect(fresh.runs()).toEqual([]);
   });
 
   it('a store that became unreadable under the lock is not rewritten', () => {

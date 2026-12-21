@@ -9,6 +9,7 @@ import type {
   TestVerdict,
 } from '../types.js';
 import { reconcileReportResults } from '../util/project-results.js';
+import { runKey } from '../util/run-key.js';
 import { effectiveRunStatus, executionStatuses, reportedAggregate } from './evidence.js';
 import { groupRuns } from './runs.js';
 import { durationStats, median } from './stats.js';
@@ -89,6 +90,7 @@ function collectHistories(
             ? { repeatBoundary: { first: sub === firstExecuted, last: sub === lastExecuted } }
             : {}),
           commitSha: run.commitSha,
+          ...(run.environment === undefined ? {} : { environment: run.environment }),
           message: r.message,
           durationMs: sub === durationIndex ? (r.durationMs ?? undefined) : undefined,
         });
@@ -322,6 +324,109 @@ function confidenceFor(
  */
 export const SLOW_RELATIVE_FLOOR_MS = 100;
 
+function scoreEnvironment(
+  observations: Execution[],
+  cfg: ResolvedConfig,
+  recentRunIds: ReadonlySet<string>,
+  now: number,
+) {
+  const collapsed = collapsePerAttempt(observations);
+  const perRun = collapsePerRun(collapsed);
+  const lastObs = observations[observations.length - 1]!;
+  const sameShaFlips = countSameShaFlips(collapsed);
+  const retryRescues = countRetryRescues(collapsed);
+  // A runner-confirmed mixed outcome can be pass → fail, with no rescue.
+  const confirmed =
+    sameShaFlips > 0 || (retryRescues === 0 && collapsed.some((o) => o.reportedFlaky));
+  const dc = directionChanges(collapsed);
+  const seenRecently = observations.some((o) => recentRunIds.has(runKey(o)));
+  const bothFamilies =
+    collapsed.some((o) => isFail(o.status)) && collapsed.some((o) => !isFail(o.status));
+  const classification = classify({
+    seenRecently,
+    perRun,
+    bothFamilies,
+    confirmed,
+    retryRescues,
+    directionChanges: dc.changes,
+    cfg,
+  });
+  const score = bothFamilies
+    ? flakeScore({
+        confirmed,
+        retryRescues,
+        directionChanges: dc.changes,
+        runsObserved: perRun.length,
+        lastChangeAt: dc.lastChangeAt,
+        now,
+      })
+    : 0;
+  const tags: TestTag[] = [];
+  if (!seenRecently) tags.push('long-unseen');
+  const firstHalf = perRun.slice(0, Math.floor(perRun.length / 2));
+  const lastWindow = perRun.slice(-RECENT_WINDOW);
+  if (
+    firstHalf.some((o) => isFail(o.status)) &&
+    lastWindow.length > 0 &&
+    lastWindow.every((o) => !isFail(o.status))
+  ) {
+    tags.push('recently-fixed');
+  }
+  return {
+    environment: lastObs.environment ?? null,
+    lastObs,
+    lastStatus: lastObs.aggregateStatus ?? lastObs.status,
+    classification,
+    flakeScore: score,
+    tags,
+    confidence: confidenceFor(classification, perRun, collapsed, cfg),
+    runsObserved: perRun.length,
+    sameShaFlips,
+    retryRescues,
+    directionChanges: dc.changes,
+    collapsed,
+  };
+}
+
+type ScoredEnvironment = ReturnType<typeof scoreEnvironment>;
+
+const CLASS_PRECEDENCE: Record<Classification, number> = {
+  'flaky-confirmed': 7,
+  'flaky-retry': 6,
+  'flaky-suspected': 5,
+  failing: 4,
+  'new-failure': 3,
+  passing: 2,
+  skipped: 1,
+  gone: 0,
+};
+
+function compareEnvironments(a: ScoredEnvironment, b: ScoredEnvironment): number {
+  return (
+    CLASS_PRECEDENCE[b.classification] - CLASS_PRECEDENCE[a.classification] ||
+    b.flakeScore - a.flakeScore ||
+    b.lastObs.timestamp.localeCompare(a.lastObs.timestamp)
+  );
+}
+
+function hasEnvironmentSpecificFailure(environments: ScoredEnvironment[]): boolean {
+  const passingShas = new Set(
+    environments
+      .filter(
+        (v) => v.environment !== null && v.classification === 'passing' && v.lastStatus === 'pass',
+      )
+      .map((v) => v.lastObs.commitSha),
+  );
+  return environments.some(
+    (v) =>
+      v.environment !== null &&
+      (v.classification === 'failing' || v.classification === 'new-failure') &&
+      isFail(v.lastStatus) &&
+      !!v.lastObs.commitSha &&
+      passingShas.has(v.lastObs.commitSha),
+  );
+}
+
 /**
  * Classify every test seen in `runs`. Implements PLAN §5 exactly — the
  * classification precedence, score arithmetic, confidence formulas and tags
@@ -339,62 +444,41 @@ export function classifyAll(
   const sorted = groups.flatMap((group) => group.records);
   const runOrder = groups
     .filter((group) => group.records.some((record) => record.results.length > 0))
-    .map((group) => group.start.runId);
+    .map((group) => group.key);
   const recentRunIds = new Set(runOrder.slice(-GONE_AFTER_RUNS));
   const histories = collectHistories(sorted, warn);
 
   const verdicts: TestVerdict[] = histories.map((h) => {
-    const collapsed = collapsePerAttempt(h.observations);
-    // runs: one per invocation (its final execution) — run counts and windows
-    const perRun = collapsePerRun(collapsed);
+    const byEnvironment = new Map<string | undefined, Execution[]>();
+    for (const observation of h.observations) {
+      const observations = byEnvironment.get(observation.environment) ?? [];
+      observations.push(observation);
+      byEnvironment.set(observation.environment, observations);
+    }
+    const environments = [...byEnvironment.values()].map((observations) =>
+      scoreEnvironment(observations, cfg, recentRunIds, now),
+    );
+    const primary = environments.reduce((best, score) =>
+      compareEnvironments(best, score) <= 0 ? best : score,
+    );
+    const collapsed =
+      environments.length === 1 ? primary.collapsed : environments.flatMap((v) => v.collapsed);
     const lastObs = h.observations[h.observations.length - 1]!;
-
-    const sameShaFlips = countSameShaFlips(collapsed);
-    const retryRescues = countRetryRescues(collapsed);
-    // A runner-confirmed mixed outcome can be pass → fail, with no rescue.
-    const confirmed =
-      sameShaFlips > 0 || (retryRescues === 0 && collapsed.some((o) => o.reportedFlaky));
-    const dc = directionChanges(collapsed);
-    const seenRecently = h.observations.some((o) => recentRunIds.has(o.runId));
-    const bothFamilies =
-      collapsed.some((o) => isFail(o.status)) && collapsed.some((o) => !isFail(o.status));
-
-    const classification = classify({
-      seenRecently,
-      perRun,
-      bothFamilies,
-      confirmed,
-      retryRescues,
-      directionChanges: dc.changes,
-      cfg,
-    });
-
-    const lastFail = [...collapsed].reverse().find((o) => isFail(o.status));
-    const score = bothFamilies
-      ? flakeScore({
-          confirmed,
-          retryRescues,
-          directionChanges: dc.changes,
-          runsObserved: perRun.length,
-          lastChangeAt: dc.lastChangeAt,
-          now,
-        })
-      : 0;
-
+    const lastFail = [...primary.collapsed].reverse().find((o) => isFail(o.status));
     const { medianMs, p95Ms } = durationStats(collapsed);
     const passes = collapsed.filter((o) => !isFail(o.status)).length;
-
-    const tags: TestTag[] = [];
-    if (!seenRecently) tags.push('long-unseen');
-    const firstHalf = perRun.slice(0, Math.floor(perRun.length / 2));
-    const lastWindow = perRun.slice(-RECENT_WINDOW);
-    if (
-      firstHalf.some((o) => isFail(o.status)) &&
-      lastWindow.length > 0 &&
-      lastWindow.every((o) => !isFail(o.status))
-    ) {
-      tags.push('recently-fixed');
-    }
+    const breakdown =
+      byEnvironment.size === 1 && byEnvironment.has(undefined)
+        ? undefined
+        : environments.map(
+            ({ environment, classification, flakeScore, runsObserved, lastStatus }) => ({
+              environment,
+              classification,
+              flakeScore,
+              runsObserved,
+              lastStatus,
+            }),
+          );
 
     return {
       testId: h.testId,
@@ -402,21 +486,25 @@ export function classifyAll(
       name: h.name,
       ...(h.file === undefined ? {} : { file: h.file }),
       ...(h.reportScope === undefined ? {} : { reportScope: h.reportScope }),
-      classification,
-      tags,
-      flakeScore: score,
-      confidence: confidenceFor(classification, perRun, collapsed, cfg),
+      classification: primary.classification,
+      tags: primary.tags,
+      flakeScore: primary.flakeScore,
+      confidence: primary.confidence,
       // over executions (retry attempts included), so a rescued run reads 50%
       passRate: collapsed.length === 0 ? 0 : passes / collapsed.length,
-      runsObserved: perRun.length,
+      runsObserved: environments.reduce((total, v) => total + v.runsObserved, 0),
       lastStatus: lastObs.aggregateStatus ?? lastObs.status,
       lastSeen: lastObs.timestamp,
       lastMessage: lastFail?.message,
       medianDurationMs: medianMs,
       p95DurationMs: p95Ms,
-      sameShaFlips,
-      retryRescues,
-      directionChanges: dc.changes,
+      sameShaFlips: environments.reduce((total, v) => total + v.sameShaFlips, 0),
+      retryRescues: environments.reduce((total, v) => total + v.retryRescues, 0),
+      directionChanges: environments.reduce((total, v) => total + v.directionChanges, 0),
+      ...(breakdown === undefined ? {} : { environments: breakdown }),
+      ...(environments.length > 1 && hasEnvironmentSpecificFailure(environments)
+        ? { environmentSpecificFailure: true as const }
+        : {}),
     } satisfies TestVerdict;
   });
 

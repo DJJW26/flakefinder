@@ -2,12 +2,12 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { computeNewFlakes } from '../engine/diff.js';
 import { buildPrComment } from '../report/markdown.js';
 import { updateVerdictState } from '../store/baseline-store.js';
 import { snapshotPath } from '../store/history-store.js';
 import type { TestVerdict } from '../types.js';
 import { baselinePath, cacheKeys, recordBaseline, resolveBaseline } from './baseline.js';
-import { computeNewFlakes } from './diff.js';
 
 let dirs: string[] = [];
 afterEach(() => {
@@ -174,8 +174,14 @@ describe('stored comparison baselines', () => {
       updateVerdictState({ storeDir: dir, source, runId, maxRuns: 3 }, [], () => current);
     const first = run();
     expect(first.baseline.source).toBe('snapshot');
-    expect(JSON.parse(readFileSync(snapshotPath(dir), 'utf8'))).toEqual(current);
-    expect(JSON.parse(readFileSync(baselineFile, 'utf8'))).toEqual({ runId, previous: compact });
+    expect(JSON.parse(readFileSync(snapshotPath(dir), 'utf8'))).toEqual(
+      current.map((row) => ({ ...row, scoringVersion: 1 })),
+    );
+    expect(JSON.parse(readFileSync(baselineFile, 'utf8'))).toEqual({
+      runId,
+      scoringVersion: 1,
+      previous: compact,
+    });
 
     const retry = run();
     expect(retry.baseline).toEqual({ previous: compact, source: 'earlier-attempt', warnings: [] });
@@ -185,6 +191,49 @@ describe('stored comparison baselines', () => {
     const retryComment = buildPrComment(current, retry.baseline.previous);
     expect(retryComment).toBe(buildPrComment(current, first.baseline.previous));
     expect(retryComment).toContain('↓25');
+  });
+
+  it.each([
+    ['action', '7'],
+    ['cli', '7'],
+    ['cli', gitlabRunId],
+    ['cli', ''],
+  ] as const)(
+    'resets incompatible %s comparisons for "%s" and resumes on the next run',
+    (source, runId) => {
+      const dir = storeDir();
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(snapshotPath(dir), JSON.stringify([{ ...legacy[0], scoringVersion: 2 }]));
+      const run = (id: string, rows = current) =>
+        updateVerdictState({ storeDir: dir, source, runId: id, maxRuns: 3 }, [], () => rows);
+      const first = run(runId);
+      expect(first.baseline.warnings[0]).toContain('scoring version changed from 2 to 1');
+      expect(computeNewFlakes(current, first.baseline.previous)).toEqual([]);
+      const added = v('added', 'flaky-retry');
+      const next = run('8', [...current, added]);
+      expect(next.baseline.warnings).toEqual([]);
+      expect(computeNewFlakes(next.verdicts, next.baseline.previous)).toEqual([added]);
+      if (runId) {
+        const retry = run(runId);
+        expect(retry.baseline.source).toBe('earlier-attempt');
+        expect(retry.baseline.warnings).toEqual(first.baseline.warnings);
+        expect(computeNewFlakes(current, retry.baseline.previous)).toEqual([]);
+      }
+    },
+  );
+
+  it('does not grant a reset for malformed or mixed scoring versions', () => {
+    const dir = storeDir();
+    mkdirSync(dir, { recursive: true });
+    for (const version of [null, '2', 0, 1.5, 2]) {
+      writeFileSync(
+        snapshotPath(dir),
+        JSON.stringify([legacy[0], { ...knownFlake, scoringVersion: version }]),
+      );
+      const baseline = resolveBaseline(dir, '9');
+      expect(baseline.previous).toBeNull();
+      expect(baseline.warnings[0]).toContain('unreadable');
+    }
   });
 
   it('compacts legacy Action archives and retains null and empty comparisons', () => {
@@ -205,11 +254,12 @@ describe('stored comparison baselines', () => {
     recordBaseline(dir, '4', [], baselinePath(dir), 3);
     expect(JSON.parse(readFileSync(baselinePath(dir), 'utf8'))).toEqual({
       runId: '4',
+      scoringVersion: 1,
       previous: [],
       recent: [
-        { runId: '3', previous: compact },
-        { runId: '2', previous: [] },
-        { runId: '1', previous: null },
+        { runId: '3', scoringVersion: 1, previous: compact },
+        { runId: '2', scoringVersion: 1, previous: [] },
+        { runId: '1', scoringVersion: 1, previous: null },
       ],
     });
     expect(resolveBaseline(dir, '3').previous).toEqual(compact);

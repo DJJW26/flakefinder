@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import type { Command } from 'commander';
 import { ingestReports, reportDiagnosticMessage } from '../../application/ingest-reports.js';
-import { discoverReportFiles } from '../../application/report-discovery.js';
+import { discoverReportFiles, reportDiscoveryHint } from '../../application/report-discovery.js';
+import { parsers } from '../../parsers/index.js';
 import { escapeControlChars } from '../../report/text.js';
 import type { RunRecord } from '../../types.js';
+import { parseIsoTimestamp } from '../../util/iso-timestamp.js';
 import { reconcileReportResults } from '../../util/project-results.js';
 import {
   ciCommitSha,
@@ -20,6 +22,15 @@ import {
  * all-punctuation id (`----------`) is rejected; capped at 128 characters.
  */
 const RUN_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const PARSER_NAMES = parsers.map(({ name }) => name).join(', ');
+
+interface IngestOptions {
+  attempt: string;
+  source: string;
+  runId?: string;
+  format?: string;
+  timestamp?: string;
+}
 
 export function registerIngest(
   program: Command,
@@ -32,16 +43,38 @@ export function registerIngest(
     .argument('[files...]', 'report files (omit to use configured globs)')
     .option('--attempt <n>', 'attempt number to record', '1')
     .option('--source <source>', 'live | report | action', 'report')
+    .option('--format <parser>', `override format detection for every file (${PARSER_NAMES})`)
+    .option('--timestamp <ISO>', 'record a run date and time with a timezone (default: now)')
     .option(
       '--run-id <id>',
       'share a runId across ingests so fail→pass counts as a retry rescue (e.g. per CI job)',
     )
-    .action((files: string[], opts: { attempt: string; source: string; runId?: string }) => {
+    .action((files: string[], opts: IngestOptions) => {
       const g = globals();
       const attempt = flagInt('ingest --attempt', opts.attempt, 1, 1_000_000);
       if (attempt === null) {
         setExitCode(2);
         return;
+      }
+      const parser = parsers.find(({ name }) => name === opts.format);
+      if (opts.format !== undefined && parser === undefined) {
+        console.error(
+          `flakefinder: --format must be one of ${PARSER_NAMES} (got "${escapeControlChars(opts.format)}")`,
+        );
+        setExitCode(2);
+        return;
+      }
+      let timestamp: string | undefined;
+      if (opts.timestamp !== undefined) {
+        const parsed = parseIsoTimestamp(opts.timestamp);
+        if (parsed === undefined) {
+          console.error(
+            `flakefinder: --timestamp must be an ISO date and time with a timezone, e.g. 2026-01-01T12:00:00Z (got "${escapeControlChars(opts.timestamp)}")`,
+          );
+          setExitCode(2);
+          return;
+        }
+        timestamp = new Date(parsed).toISOString();
       }
       const cfg = resolveCfg(g);
       if (!['live', 'report', 'action'].includes(opts.source)) {
@@ -54,6 +87,7 @@ export function registerIngest(
         console.error(
           'flakefinder: no report files matched — pass files explicitly or set "reports" globs (see flakefinder init)',
         );
+        console.error(reportDiscoveryHint(g.cwd, cfg.reports));
         setExitCode(2);
         return;
       }
@@ -72,6 +106,8 @@ export function registerIngest(
       const batch = ingestReports(targets, {
         cwd: g.cwd,
         reportScopes: cfg.reportScopes,
+        parser,
+        timestamp,
         runId,
         attempt,
         source: opts.source as RunRecord['source'],
@@ -97,8 +133,13 @@ export function registerIngest(
       }
       if (batch.observations > 0) store.prune(cfg.maxRuns);
       printStoreWarnings(store);
+      const environment = batch.reports[0]?.record.environment;
       reconcileReportResults(
-        store.runs().filter((r) => r.runId === runId && r.attempt === attempt),
+        store
+          .runs()
+          .filter(
+            (r) => r.runId === runId && r.attempt === attempt && r.environment === environment,
+          ),
         (message) => {
           warnings++;
           console.warn(`flakefinder: ${message}`);

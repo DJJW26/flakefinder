@@ -10,6 +10,7 @@ export interface IngestContext {
   commitSha?: string;
   branch?: string;
   ciRunId?: string;
+  env?: NodeJS.ProcessEnv;
 }
 
 export interface IngestOutcome {
@@ -29,6 +30,7 @@ export function ingestReports(
 ): IngestOutcome {
   const batch = readReports(files, {
     cwd: ctx.cwd ?? process.cwd(),
+    env: ctx.env,
     reportScopes: cfg.reportScopes,
     runId: randomUUID(),
     attempt: 1,

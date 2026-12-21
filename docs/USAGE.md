@@ -89,7 +89,8 @@ Help: `flakefinder` with no command, `flakefinder --help` and
 `flakefinder help <unknown>` and an unknown command exit `2` with an error.
 
 Config discovery: `flakefinder.config.json` in `--cwd`, walking up to 3 parent
-levels. JSONC (comments) is allowed. Relative `storeDir` and `quarantineFile`
+levels. **Unreleased.** Discovery stops at a Git root when it reaches a
+`.git` directory or worktree file. JSONC (comments) is allowed. Relative `storeDir` and `quarantineFile`
 values written in a config file resolve against **that file's directory**
 (also with `--config`), so every subdirectory shares one store; `reports`
 globs and the built-in defaults stay relative to `--cwd`.
@@ -236,6 +237,7 @@ script that itself exits 127 is still an ordinary failure.
 
 ```console
 $ npx flakefinder ingest [files…] [--attempt <n>] [--source <live|report|action>] [--run-id <id>]
+$ npx flakefinder ingest --format junit --timestamp 2026-01-02T10:00:00Z archived.xml
 ```
 
 Parses report files into the history store without running anything. With no
@@ -254,6 +256,14 @@ from earlier versions are excluded from retention and scoring recency.
 - `--attempt <n>` — attempt number to record (default 1; an integer
   1–1000000). Useful for reconstructing a retry sequence from CI artifacts.
 - `--source <source>` — provenance tag stored on the run (default `report`).
+- **Unreleased.** `--format <parser>` uses one parser for the input batch.
+  Choose `junit`, `jest` (also Vitest JSON), `mocha`, `go`, `tap`, `trx`,
+  `playwright`, or `pytest-json`. Without this flag, Flakefinder detects
+  each file's format.
+- **Unreleased.** `--timestamp <timestamp>` assigns one recorded time to
+  the whole batch when backfilling. Use a full ISO 8601 date and time with
+  `Z` or a UTC offset. Scoring orders evidence by recorded time.
+  Retention still follows ingestion order.
 - `--run-id <id>` — reuse one `runId` across several `ingest` invocations, so
   a fail on `--attempt 1` followed by a pass on `--attempt 2` counts as a
   retry rescue exactly as it would under `run` (+40 score; `flaky-retry`, or
@@ -279,6 +289,7 @@ files are listed as warnings.
 
 ```console
 $ npx flakefinder report [--format table|json|md] [--flakes-only] [--all] [--threshold <n>]
+$ npx flakefinder report --as-of 2026-01-03T00:00:00Z --format json
 ```
 
 Classifies everything in the history store and prints it.
@@ -290,10 +301,16 @@ Classifies everything in the history store and prints it.
   `jq`. The same shape is written by `ci` (`flakefinder-report.json`) and the
   GitHub Action. `schemaVersion` (currently `1`) changes only when a field is
   removed, renamed or retyped; new fields can appear without a bump, so
-  ignore keys you do not know.
+  ignore keys you do not know. **Unreleased.** `scoringVersion` identifies
+  the scoring rules independently of the report schema.
 - `--format md` — markdown (same shape as PR comments).
 - `--flakes-only` — drop the `ok:` summary line (table).
 - `--all` — include passing/skipped/gone rows (table), all tests (md).
+- **Unreleased.** `--as-of <timestamp>` scores retained records at or before
+  a timezone-qualified ISO 8601 timestamp and uses that same time for
+  score recency. Pruned and undated records are unavailable in this view.
+  JSON includes `evaluatedAt` for the scoring time and keeps `generatedAt`
+  for the time the file was rendered.
 - `--threshold <n>` — minimum score (an integer 0–100) for `flaky-suspected` inclusion; applied
   identically to the table and md formats. Confirmed/retry flakes and
   failures are always included. Default: config `flakeScoreThreshold`. The
@@ -347,6 +364,7 @@ on it.
 ```console
 $ npx flakefinder quarantine list
 $ npx flakefinder quarantine add <testId> [--reason "<text>"]
+$ npx flakefinder quarantine add <testId> --owner test-team --issue https://example.com/issues/42 --expires 2027-01-31T00:00:00Z
 $ npx flakefinder quarantine remove <testId>
 $ npx flakefinder quarantine prune
 ```
@@ -360,6 +378,12 @@ mechanics and the prune policy.
   `1`; a missing `testId` argument or an unknown action exits `2`.
 - `prune` writes the file only when it actually removes entries — with
   nothing to prune (e.g. an empty history) no file is created.
+- **Unreleased.** `add` accepts an owner, an HTTP(S) issue URL, and a
+  timezone-qualified ISO 8601 expiration time. Re-adding an entry retains
+  fields you omit. At its deadline, an entry stops affecting test selection
+  and the flake gate. It remains visible in `list` and `doctor`. Re-add it
+  with a new deadline to renew it, or remove it and re-add it without a
+  deadline to make it indefinite.
 - `list` and `prune` print test names, ids and reasons with control
   characters made visible (`\x1b`, `\x0d`, …), never raw.
 
@@ -367,13 +391,20 @@ mechanics and the prune policy.
 
 ```console
 $ npx flakefinder ci [--fail-on-new-flakes]
+$ npx flakefinder ci --json-out reports/flakefinder-linux.json
+$ npx flakefinder ci --no-json-out
 ```
 
 One-shot CI mode for jobs running the CLI. It ingests all configured report
-globs into the store, prints the table report, writes `flakefinder-report.json`, and saves the verdicts to
+globs into the store, prints the table report, writes `flakefinder-report.json` by default, and saves the verdicts to
 `<storeDir>/verdicts-snapshot.json`. **Since 1.2.3.** The CLI emits
 one `::warning` annotation per flaky test on GitHub Actions.
 
+- **Unreleased.** `--json-out <file>` writes the JSON report to a custom path.
+  Relative paths resolve under the CLI working directory, including when you
+  pass `--cwd`. Flakefinder creates missing parent directories.
+  `--no-json-out` skips the JSON report. Both options leave the terminal report,
+  comparison snapshot, and CI gate active.
 - `--fail-on-new-flakes` — exit `1` when flakes appear that were not flaky in
   the previous snapshot. Known flakes never fail the build; new ones do.
   With no snapshot (first run) every current flake is new. A corrupt or
@@ -395,12 +426,27 @@ provides one — `GITHUB_SHA` (GitHub Actions), then `CI_COMMIT_SHA`
 (GitLab) — and from `git rev-parse HEAD` otherwise, so shallow or git-less
 checkouts still get same-commit flip detection.
 
+**Unreleased.** If several environments write to one history, set
+`FLAKEFINDER_ENVIRONMENT` to a stable label in each job, such as
+`windows-node24` or `linux-node24`. The CLI and Action record this label
+with ingested reports and score each environment independently. Leave job IDs
+and retry numbers out of the label so retries stay in the same environment.
+Unset or blank labels share an unlabeled history, including older records.
+Use 1–128 characters from letters, digits, dots, underscores, and hyphens.
+Start with a letter or digit and keep credentials out of the label.
+Reports retain one test ID and show the per-environment results in JSON and
+the dashboard. A current failure in one labeled environment and a pass in
+another at the same commit can appear as an environment-specific failure.
+The live `run` gate uses the invocation's environment. The `ci`
+new-flake gate still compares test IDs across the whole history store.
+
 On **GitLab**, `flakefinder ci` additionally upserts ONE merge-request note
 (marker-scoped, never duplicated) when these CI variables exist:
 `GITLAB_CI`, `CI_API_V4_URL`, `CI_PROJECT_ID`, `CI_MERGE_REQUEST_IID`, and a
 project/personal access token with `api` scope exposed as `GITLAB_TOKEN`
-(defined under Settings → CI/CD → Variables). Posting failures are warnings,
-never job failures — the annotations and exit codes work regardless.
+(defined under Settings → CI/CD → Variables). Posting failures generate warnings
+and leave the CI gate active. **Unreleased.** Note reads and updates retry on
+short-lived API failures. Creating a note gets one attempt.
 
 
 ### `version`
@@ -411,6 +457,17 @@ Prints the flakefinder version.
 
 **Since 1.2.3.** Config files can include a nonempty `$schema` string for
 editor tooling. Flakefinder ignores it when resolving runtime settings.
+
+**Unreleased.** Use the [editor schema](../flakefinder.config.schema.json)
+for field suggestions, defaults, and validation. In a config file, point
+`$schema` at the schema file on GitHub. Use a release tag that contains
+the schema in place of `main` to pin it to a specific version.
+
+```json
+{
+  "$schema": "https://raw.githubusercontent.com/DJJW26/flakefinder/main/flakefinder.config.schema.json"
+}
+```
 
 `flakefinder.config.json` (JSONC allowed). The file must hold a JSON
 **object**; `null`, an array, a number or a string is rejected with
@@ -424,7 +481,7 @@ Previously these silently misbehaved (a wrong-case runner fell back to
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `reports` | `string[]` | `[]` | Working-directory globs that support `**`, `*`, and `?`. The CLI skips `node_modules`, `.git`, `dist`, `coverage`, and hidden directories such as `.flakefinder`. Patterns without a `/` match at any depth. **Since 1.2.3.** A literal leading path such as `coverage/junit.xml` can enter a skipped directory. Wildcard walks still skip those directories. |
+| `reports` | `string[]` | `[]` | Working-directory globs that support `**`, `*`, and `?`. The CLI skips `node_modules`, `.git`, `dist`, `coverage`, and hidden directories such as `.flakefinder`. Patterns without a `/` match at any depth. **Since 1.2.3.** A literal leading path such as `coverage/junit.xml` can enter a skipped directory. Wildcard walks still skip those directories. **Unreleased.** CLI globs also support flat alternatives such as `reports/{junit,results}.xml`, up to 64 combinations per pattern. |
 | `reportScopes` | object mapping glob to string | unset | Give separate report families stable test IDs. Scope names may use letters, numbers, `.`, `_`, and `-`. See [Test identity](#test-identity). |
 | `storeDir` | string | `".flakefinder"` | History directory (holds `history.jsonl` and the verdict snapshot); relative to the config file's directory |
 | `maxRuns` | integer 1–100000 | `300` | Keep the last N runs when pruning after a history write. Records that share one `runId` are kept or removed together. |
@@ -741,10 +798,10 @@ after_tests:
   - npx flakefinder ci --fail-on-new-flakes
 ```
 
-It ingests your configured globs, prints the table, emits `::warning`
-annotations (which GitHub Actions renders inline),
-writes `flakefinder-report.json` (attach it as an artifact for `report`
-diffing later), and updates the snapshot that powers new-vs-known detection.
+It ingests your configured globs, prints the table, emits inline annotations
+on GitHub Actions, writes `flakefinder-report.json` by default, and updates
+the snapshot that powers new-vs-known detection. You can attach the JSON
+report as a CI artifact.
 Persist `.flakefinder/` between runs (cache it like any build artifact) to
 keep history-aware verdicts. If you set `storeDir`, persist that directory instead.
 
@@ -820,6 +877,10 @@ a symlinked directory or Windows junction, is silently not matched. This is
 deliberate — following links risks cycles and walking outside the project.
 Point globs at the real path instead. Files passed **explicitly** to
 `ingest <files…>` are read normally, links included.
+
+**Unreleased.** When no report glob matches, `ingest`, `ci`, and `doctor`
+show the search directory and example patterns. They report a missing or
+unusable literal directory prefix when one is found.
 
 ### Test identity
 

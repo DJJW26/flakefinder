@@ -1,8 +1,6 @@
 /**
- * flakefinder — frozen shared contract.
- *
- * Owned by the integrator. All modules code against this file; NEVER edit it
- * without integrator approval. See docs/PLAN.md §4 for the full contract list.
+ * Shared report, history, configuration, and verdict types.
+ * See docs/PLAN.md §4 for compatibility guidance.
  */
 
 /** Status of a single test case in a single run. `fail` and `error` form the "fail family". */
@@ -61,6 +59,8 @@ export interface RunRecord {
   branch?: string;
   /** CI run id when running inside CI. */
   ciRunId?: string;
+  /** Explicit execution environment, shared by reports and attempts of one invocation. */
+  environment?: string;
   results: TestCaseResult[];
 }
 
@@ -72,6 +72,7 @@ export interface Observation {
   status: TestStatus;
   attempt: number;
   commitSha?: string;
+  environment?: string;
   message?: string;
   /** Carried from TestCaseResult when available. */
   durationMs?: number;
@@ -96,6 +97,15 @@ export type Classification =
   | 'gone';
 
 export type TestTag = 'slow' | 'recently-fixed' | 'long-unseen';
+
+export interface EnvironmentVerdict {
+  /** Null identifies records that did not specify an environment. */
+  environment: string | null;
+  classification: Classification;
+  flakeScore: number;
+  runsObserved: number;
+  lastStatus: TestStatus;
+}
 
 /** The engine's verdict for one test. Field semantics: PLAN §5. */
 export interface TestVerdict {
@@ -122,6 +132,9 @@ export interface TestVerdict {
   sameShaFlips: number;
   retryRescues: number;
   directionChanges: number;
+  environments?: EnvironmentVerdict[];
+  /** Explicit environments disagree on the latest observed outcome at one code state. */
+  environmentSpecificFailure?: true;
 }
 
 export type RunnerKind = 'auto' | 'pytest' | 'jest' | 'mocha' | 'go' | 'generic';
@@ -181,6 +194,10 @@ export interface QuarantineEntry {
   suite: string;
   name: string;
   reason: string;
+  owner?: string;
+  issue?: string;
+  /** ISO 8601 deadline. At or after this instant the entry is informational. */
+  expiresAt?: string;
   /** ISO 8601. */
   quarantinedAt: string;
   flakeScore: number;
@@ -194,6 +211,7 @@ export interface DashboardRun {
   runId: string;
   timestamp: string;
   commitSha?: string;
+  environment?: string;
   passCount: number;
   failCount: number;
 }

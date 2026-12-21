@@ -6,12 +6,13 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, statSync } from 'node:fs';
 import path from 'node:path';
-import { discoverReportFiles } from './application/report-discovery.js';
+import { discoverReportFiles, reportDiscoveryHint } from './application/report-discovery.js';
 import { detectRunner, loadConfig, readConfigFile, resolveConfig } from './config.js';
-import { QuarantineManager } from './quarantine/manager.js';
+import { isQuarantineActive, QuarantineManager } from './quarantine/manager.js';
 import { runnerCatalog } from './runner/catalog.js';
 import { HistorySizeError, HistoryStore } from './store/history-store.js';
 import type { QuarantineEntry, ResolvedConfig } from './types.js';
+import { runKey } from './util/run-key.js';
 
 export interface DoctorLine {
   status: 'ok' | 'warn' | 'fail' | 'info';
@@ -79,7 +80,7 @@ export function runDoctor(cwd: string, opts: DoctorOptions = {}): DoctorResult {
     lines.push({
       status: 'warn',
       message: `reports: no files match ${config.reports.length > 0 ? config.reports.join(', ') : '(no globs configured)'}`,
-      hint: 'make the test runner emit machine-readable reports, then set "reports" globs — run: flakefinder init',
+      hint: `${reportDiscoveryHint(cwd, config.reports)} Run flakefinder init for setup guidance.`,
     });
   } else {
     lines.push({
@@ -106,7 +107,7 @@ export function runDoctor(cwd: string, opts: DoctorOptions = {}): DoctorResult {
           hint: `check that ${store.path} is a readable regular file (delete or rename it if it is a directory)`,
         });
       } else {
-        const runCount = new Set(runs.map((run) => run.runId)).size;
+        const runCount = new Set(runs.map(runKey)).size;
         const sizeKb = Math.round(statSync(store.path).size / 1024);
         lines.push({
           status: 'ok',
@@ -187,10 +188,12 @@ export function runDoctor(cwd: string, opts: DoctorOptions = {}): DoctorResult {
       });
       return { lines, ok };
     }
-    const unsupported = runnerCatalog[runner].quarantine === 'none';
+    const now = Date.now();
+    const expired = entries.filter((e) => !isQuarantineActive(e, now)).length;
+    const unsupported = entries.length > expired && runnerCatalog[runner].quarantine === 'none';
     lines.push({
       status: unsupported ? 'warn' : 'ok',
-      message: `quarantine: ${entries.length} entr${entries.length === 1 ? 'y' : 'ies'}${unsupported ? ` — runner "${runner}" cannot auto-exclude them` : ''}`,
+      message: `quarantine: ${entries.length} entr${entries.length === 1 ? 'y' : 'ies'}${expired ? ` (${expired} expired)` : ''}${unsupported ? ` — runner "${runner}" cannot auto-exclude active entries` : ''}`,
     });
   } else {
     lines.push({

@@ -71,6 +71,32 @@ function verdict(testId: string, over: Partial<TestVerdict> = {}): TestVerdict {
 }
 
 describe('QuarantineManager', () => {
+  it('keeps expired records and merges omitted metadata when refreshing an entry', () => {
+    const file = tmpFile();
+    const expiresAt = '2030-01-01T00:00:00Z';
+    const old = {
+      ...entry('a'),
+      extension: 1,
+      owner: 'qa',
+      issue: 'https://example.org/1',
+      expiresAt,
+    };
+    writeFileSync(file, JSON.stringify({ entries: [old, entry('b')] }));
+    const manager = new QuarantineManager(file);
+    manager.add(entry('a', 'updated', { owner: 'dev' }));
+    manager.save();
+    const loaded = new QuarantineManager(file);
+    expect(loaded.active(Date.parse(expiresAt) - 1)).toHaveLength(2);
+    expect(loaded.active(Date.parse(expiresAt)).map((e) => e.testId)).toEqual(['b']);
+    expect(loaded.list()[1]).toEqual({ ...old, owner: 'dev', name: 'updated' });
+  });
+
+  it('reports invalid hand-edited deadlines', () => {
+    const file = tmpFile();
+    writeFileSync(file, JSON.stringify({ entries: [entry('a', 'bad', { expiresAt: 'invalid' })] }));
+    expect(() => new QuarantineManager(file)).toThrow('expiresAt');
+  });
+
   it('starts empty without a file and round-trips through save/load', () => {
     const file = tmpFile();
     const qm = new QuarantineManager(file);
