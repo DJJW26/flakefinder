@@ -175,9 +175,7 @@ function processAlive(pid: number): boolean {
 
 /** @internal exported for tests. */
 export type LockState =
-  | { state: 'missing' }
-  | { state: 'live' }
-  | { state: 'stale'; content: string };
+  { state: 'missing' } | { state: 'live' } | { state: 'stale'; content: string };
 
 /** Is this lock content abandoned? Only a dead/own pid or an unparseable old lock. */
 function contentIsStale(content: string, ageMs: number): boolean {
